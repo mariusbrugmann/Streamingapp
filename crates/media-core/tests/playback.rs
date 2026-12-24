@@ -1330,3 +1330,203 @@ async fn choosing_a_source_after_the_end_stops_the_countdown() {
     wait_ms(11_000).await;
     assert_eq!(r.loaded(), ["first", "first"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn placeholder_does_not_lose_the_place() {
+    // After a lost connection.
+    let r = rig();
+    r.playing(&["1080p a", "1080p b"], 3000.0).await;
+    r.fail().await;
+    r.duration(60.0).await;
+    assert_eq!((r.loaded().len(), r.last_start()), (3, 3000.0));
+
+    // After a quality switch.
+    let r = rig();
+    r.playing(&["1080p", "720p"], 3000.0).await;
+    r.engine().set_quality(Quality::Fixed(720));
+    wait_ms(200).await;
+    r.duration(60.0).await;
+    assert_eq!(r.loaded(), ["1080p", "720p", "1080p"]);
+    assert_eq!(r.last_start(), 3000.0);
+
+    // After a seek while starting.
+    let r = rig();
+    r.play(&["1080p a", "1080p b"]).await;
+    r.engine().seek_to(300.0);
+    settle().await;
+    r.duration(60.0).await;
+    assert_eq!((r.loaded().len(), r.last_start()), (2, 300.0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn changing_back_during_a_switch_returns_to_the_old_source() {
+    for back in [Quality::Auto, Quality::Fixed(1080)] {
+        let r = rig();
+        r.playing(&["1080p", "720p"], 600.0).await;
+        r.engine().set_quality(Quality::Fixed(720));
+        wait_ms(200).await;
+        assert_eq!(r.loaded(), ["1080p", "720p"]);
+        r.engine().set_quality(back);
+        wait_ms(200).await;
+        assert_eq!(r.loaded(), ["1080p", "720p", "1080p"]);
+        assert_eq!((r.last_start(), r.now().quality), (600.0, back));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replaced_source_can_be_used_again() {
+    let r = rig();
+    let title = r.simple(&["1080p", "720p"]);
+    settle().await;
+    let id = id_of(&title, "720p");
+    r.engine().play_best(title, 0.0);
+    settle().await;
+    r.first_frame().await;
+    r.engine().switch_stream(&id);
+    wait_ms(200).await;
+    r.first_frame().await;
+    r.fail().await;
+    r.fail().await;
+    assert_eq!(r.now().phase, Phase::Failed);
+    r.engine().try_next();
+    settle().await;
+    assert_eq!(r.loaded().last().unwrap(), "1080p");
+}
+
+/// Never finds anyone to download from; counts requests still running.
+#[derive(Default)]
+struct EmptyTorrents(Arc<()>);
+
+#[async_trait]
+impl TorrentSource for EmptyTorrents {
+    async fn open(&self, _: &str, _: Option<u32>, _: &[String]) -> Result<Url, FailReason> {
+        let _running = self.0.clone();
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn switching_to_a_torrent_without_peers_gives_up() {
+    let torrents = Arc::new(EmptyTorrents::default());
+    let r = rig_with(Some(torrents.clone()));
+    let mut context = context();
+    context.filters.allow_torrents = true;
+    let reply = json!({"streams": [
+        {"name": "1080p", "url": "https://c.example/film"}, {"name": "720p", "infoHash": HASH}
+    ]});
+    let title = r.title_in(
+        vec![addon("p", Tier::Primary, &fake(0, Ok(reply)))],
+        context,
+    );
+    settle().await;
+    r.engine().play_best(title, 0.0);
+    settle().await;
+    r.first_frame().await;
+    r.engine().set_quality(Quality::Fixed(720));
+    wait_ms(19_000).await;
+    assert_eq!(r.now().phase, Phase::Switching);
+    wait_ms(1100).await;
+    assert_eq!(r.now().phase, Phase::Playing);
+    assert!(r.now().notice.is_some());
+
+    // Changing one's mind stops the search.
+    r.engine().set_quality(Quality::Fixed(720));
+    settle().await;
+    assert_eq!(Arc::strong_count(&torrents.0), 2);
+    r.engine().set_quality(Quality::Auto);
+    settle().await;
+    assert_eq!(Arc::strong_count(&torrents.0), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sources_can_be_tried_again_after_an_outage() {
+    for by_quality in [false, true] {
+        let r = rig();
+        r.playing(&["1080p", "720p"], 600.0).await;
+        for _ in 0..3 {
+            r.fail().await;
+        }
+        assert_eq!((r.now().phase, r.loaded().len()), (Phase::Failed, 3));
+        assert_eq!(r.now().failures.len(), 2);
+        assert!(r.now().offered_stream_id.is_some());
+        if by_quality {
+            r.engine().set_quality(Quality::Fixed(720));
+        } else {
+            r.engine().try_next();
+        }
+        settle().await;
+        let want = if by_quality { "720p" } else { "1080p" };
+        assert_eq!(r.loaded().last().unwrap(), want);
+        assert_eq!(r.last_start(), 600.0);
+        r.first_frame().await;
+        assert_eq!(r.now().phase, Phase::Playing);
+        assert_eq!(r.now().failures.len(), 1, "this one works after all");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn retrying_lists_each_source_once() {
+    let r = rig();
+    r.play(&["1080p"]).await;
+    r.fail().await;
+    r.engine().try_next();
+    settle().await;
+    r.fail().await;
+    assert_eq!((r.loaded().len(), r.now().failures.len()), (2, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn choosing_an_unplayable_source_does_not_interrupt() {
+    let r = rig();
+    let reply = json!({"streams": [
+        {"name": "1080p", "url": "https://c.example/film"}, {"name": "720p", "ytId": "abcdefghijk"}
+    ]});
+    let title = r.title(vec![addon("p", Tier::Primary, &fake(0, Ok(reply)))]);
+    settle().await;
+    let id = id_of(&title, "720p");
+    r.engine().play_best(title, 0.0);
+    settle().await;
+    r.first_frame().await;
+    r.engine().switch_stream(&id);
+    wait_ms(200).await;
+    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Playing, 1));
+    assert!(r.now().notice.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn placeholder_during_a_switch_goes_to_the_new_source() {
+    let r = rig();
+    r.prober.answer("720p", 5000, Err(FailReason::TimedOut));
+    r.play(&["1080p", "720p"]).await;
+    r.first_frame().await;
+    r.engine().set_quality(Quality::Fixed(720));
+    settle().await;
+    r.duration(60.0).await;
+    assert_eq!(r.loaded(), ["1080p", "720p"]);
+    r.first_frame().await;
+    assert_eq!(r.now().phase, Phase::Playing);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ending_twice_at_the_same_place_is_the_end() {
+    // The file claims 3000 s. Only near the end may a second stop count as the end.
+    for (at, shown, ended) in [
+        (2950.0, true, true),
+        (2950.0, false, true),
+        (1000.0, true, false),
+    ] {
+        let r = rig();
+        r.episode(3000.0, true).await;
+        r.at(at).await;
+        r.end().await;
+        assert_eq!(r.now().phase, Phase::Reconnecting);
+        r.duration(3000.0).await;
+        if shown {
+            r.first_frame().await;
+            r.at(at + 1.0).await;
+        }
+        r.end().await;
+        assert_eq!(r.now().phase == Phase::Ended, ended, "{at} {shown}");
+        assert_eq!(r.countdown().is_some(), ended);
+    }
+}

@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::{
     model::{StreamSource, Video},
-    ranking::{Quality, RankContext, Ranked},
+    ranking::{Candidate, Quality, RankContext, Ranked},
 };
 
 /// Good enough to start at once instead of waiting for more addons.
@@ -20,11 +20,12 @@ pub fn acceptable(r: &Ranked, ctx: &RankContext) -> bool {
 
 /// Whether the engine can start it without a click. Hidden sources stay hidden.
 pub fn startable(r: &Ranked, torrents: bool) -> bool {
-    r.hidden_by.is_none() && has_player(r, torrents)
+    r.hidden_by.is_none() && has_player(&r.candidate, torrents)
 }
 
-fn has_player(r: &Ranked, torrents: bool) -> bool {
-    match r.candidate.stream.source {
+/// Whether the engine can play it at all.
+pub fn has_player(candidate: &Candidate, torrents: bool) -> bool {
+    match candidate.stream.source {
         StreamSource::Direct { .. } => true,
         StreamSource::Torrent { .. } => torrents,
         _ => false,
@@ -100,7 +101,7 @@ pub fn quality_options(ranked: &[Ranked], ctx: &RankContext, torrents: bool) -> 
     .into_iter()
     .map(|value| {
         let mut matching = ranked.iter().filter(|r| {
-            has_player(r, torrents)
+            has_player(&r.candidate, torrents)
                 && (value == Quality::Auto
                     || value.is_met_by(r.candidate.facts.resolution, ctx.display_height))
         });
