@@ -57,7 +57,12 @@ async function launch() {
   let state = "";
   for (;;) {
     if (child.exitCode !== null) throw new Error(`The app ended with code ${child.exitCode}`);
-    if (Date.now() > limit) throw new Error(`The page could not be reached. ${state}`);
+    if (Date.now() > limit) {
+      const query = "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | "
+        + "Where-Object CommandLine -NotLike '*--type=*' | ForEach-Object CommandLine";
+      console.log(powershell("-Command", query));
+      throw new Error(`The page could not be reached. ${state}`);
+    }
     // Connecting before the page exists can miss it, so ask for the list first.
     try {
       const list = await fetch(`http://127.0.0.1:${PORT}/json/list`, {

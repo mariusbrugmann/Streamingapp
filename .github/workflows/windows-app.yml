@@ -62,6 +62,12 @@ jobs:
       - name: Try it
         run: |
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Out-Null }
+          # Run as an administrator, as here, the web view ignores the variable the test sets.
+          foreach ($root in 'HKLM:', 'HKCU:') {
+            $key = "$root\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+            New-Item -Force $key | Out-Null
+            Set-ItemProperty $key -Name streamingapp.exe -Value '--remote-debugging-port=9222'
+          }
           node scripts/smoke-app.mjs streamingapp/streamingapp.exe screenshots
       - uses: actions/upload-artifact@v4
         if: always()
