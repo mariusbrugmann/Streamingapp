@@ -6,6 +6,7 @@ pub mod manifest;
 pub mod model;
 pub mod ranking;
 pub mod registry;
+pub mod router;
 #[cfg(windows)]
 pub mod secrets_windows;
 pub mod stream_text;

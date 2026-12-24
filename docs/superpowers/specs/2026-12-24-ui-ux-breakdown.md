@@ -185,7 +185,7 @@ type AddonItem = {
 
 type AddonProgress = {
   installId: string; name: string;
-  status: "waiting" | "done" | "empty" | "timeout" | "error" | "skipped";
+  status: "waiting" | "done" | "empty" | "timeout" | "error" | "skipped" | "unsupported";
   count: number; elapsedMs?: number; message?: string;
 };
 
