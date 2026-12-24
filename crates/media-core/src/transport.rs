@@ -13,6 +13,7 @@ use crate::{
     manifest::{Manifest, ManifestError},
 };
 
+pub(crate) const USER_AGENT: &str = concat!("Streamingapp/", env!("CARGO_PKG_VERSION"));
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_MANIFEST: usize = 2 * 1024 * 1024;
 const MAX_REPLY: usize = 10 * 1024 * 1024;
@@ -103,7 +104,7 @@ pub trait Transport: Send + Sync {
 /// One client should be shared by all addons, so connections are reused.
 pub fn http_client() -> Result<reqwest::Client, TransportError> {
     Ok(reqwest::Client::builder()
-        .user_agent(concat!("Streamingapp/", env!("CARGO_PKG_VERSION")))
+        .user_agent(USER_AGENT)
         .redirect(redirect::Policy::limited(MAX_REDIRECTS))
         // Otherwise a redirect would send the addon's private address to the next server.
         .referer(false)
