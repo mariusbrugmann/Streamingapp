@@ -5,7 +5,7 @@
 // Needs ffmpeg to make the videos.
 
 import { execFileSync } from "node:child_process";
-import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,13 +13,14 @@ import { fileURLToPath } from "node:url";
 
 /** Part of the addon's address, like the private keys real addons have there. */
 export const KEY = "KEY-5f2b91";
-export const SECONDS = 90;
+/** The app remembers no position in videos under 3 minutes. */
+export const SECONDS = 200;
 
 const folder = join(tmpdir(), "test-addon");
 
 function makeVideo(lines) {
   mkdirSync(folder, { recursive: true });
-  const path = join(folder, `${lines}.mkv`);
+  const path = join(folder, `${lines}-${SECONDS}.mkv`);
   if (existsSync(path)) return path;
   const size = `${Math.round((lines * 16) / 9 / 2) * 2}x${lines}`;
   execFileSync("ffmpeg", [
@@ -31,19 +32,40 @@ function makeVideo(lines) {
   return path;
 }
 
-const film = {
-  id: "film", type: "movie", name: "Test film", releaseInfo: "2020", runtime: "2 min",
-  description: "A pattern that moves.",
-};
-const series = {
-  id: "series", type: "series", name: "Test series",
-  videos: [1, 2].map((episode) => ({
-    id: `series:1:${episode}`, title: `Part ${episode}`, season: 1, episode,
-    released: `2020-01-0${episode}T00:00:00.000Z`,
-  })),
-};
+function makePoster() {
+  const path = join(folder, "poster.png");
+  if (!existsSync(path)) {
+    execFileSync("ffmpeg", [
+      "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=200x300", "-frames:v", "1", path,
+    ]);
+  }
+  return readFileSync(path);
+}
+
+/** Bars, because a test can find them in a screenshot. */
+const SUBTITLES = Object.fromEntries([["eng", "Good day"], ["ger", "Guten Tag"]].map(
+  ([language, text]) => {
+    const bar = "█".repeat(28);
+    return [`/subtitle/${language}.srt`, `1\n00:00:00,000 --> 00:05:00,000\n${text}\n${bar}\n${bar}\n`];
+  },
+));
+
+const titles = (poster) => [
+  {
+    id: "film", type: "movie", name: "Test film", releaseInfo: "2020", runtime: "3 min",
+    description: "A pattern that moves.", poster,
+  },
+  {
+    id: "series", type: "series", name: "Test series", poster,
+    videos: [1, 2].map((episode) => ({
+      id: `series:1:${episode}`, title: `Part ${episode}`, season: 1, episode,
+      released: `2020-01-0${episode}T00:00:00.000Z`,
+    })),
+  },
+];
 
 function answers(origin) {
+  const [film, series] = titles(`${origin}/${KEY}/poster.png`);
   const source = (name, path) => ({ name, url: `${origin}/${KEY}/video/${path}` });
   // The dead one looks best, so the app has to notice.
   const streams = [
@@ -57,7 +79,7 @@ function answers(origin) {
   return {
     "/manifest.json": {
       id: "test.addon", version: "1.0.0", name: "Test addon", description: "For tests only.",
-      types: ["movie", "series"], resources: ["catalog", "meta", "stream"],
+      types: ["movie", "series"], resources: ["catalog", "meta", "stream", "subtitles", "player", "library"],
       catalogs: [film, series].map(({ type }) => ({
         type, id: "all", name: "Everything", extra: [{ name: "search" }],
       })),
@@ -73,12 +95,12 @@ function answers(origin) {
 }
 
 /** A search finds everything whose name contains the words. */
-function search(path) {
+function search(path, titles) {
   const [, type, text] = /^\/catalog\/(\w+)\/all\/search=(.*)\.json$/.exec(path) ?? [];
   if (!type) return undefined;
   const words = decodeURIComponent(text).toLowerCase();
   return {
-    metas: [film, series].filter((m) => m.type === type && m.name.toLowerCase().includes(words)),
+    metas: titles.filter((m) => m.type === type && m.name.toLowerCase().includes(words)),
   };
 }
 
@@ -105,12 +127,41 @@ export async function startAddon(port = 7123) {
   const videos = { "1080.mkv": makeVideo(1080), "720.mkv": makeVideo(720) };
   const origin = `http://127.0.0.1:${port}`;
   const known = answers(origin);
+  const subtitles = ["eng", "ger"].map((lang) => ({
+    id: lang, lang, url: `${origin}/${KEY}/subtitle/${lang}.srt`,
+  }));
+  const all = titles(`${origin}/${KEY}/poster.png`);
+  const poster = makePoster();
+  const addon = {
+    address: `${origin}/${KEY}/manifest.json`,
+    /** What the app told it, such as "player start film". */
+    heard: [],
+    /** It takes those messages, but never answers them. */
+    hangs: false,
+    stop() {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
   const server = createServer((request, response) => {
     const path = decodeURIComponent(new URL(request.url, origin).pathname);
     const inside = path.startsWith(`/${KEY}/`) ? path.slice(KEY.length + 1) : "";
     const video = videos[inside.replace(/^\/video\//, "")];
     if (video) return sendVideo(request, response, video);
-    const answer = known[inside] ?? search(inside);
+    if (inside === "/poster.png") {
+      // Like real picture servers, which want pictures to be kept.
+      response.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "max-age=86400" });
+      return response.end(poster);
+    }
+    if (SUBTITLES[inside]) return response.end(SUBTITLES[inside]);
+    const [, resource, id, action] =
+      /^\/(player|library)\/\w+\/(.+)\/action=(\w+).*\.json$/.exec(inside) ?? [];
+    if (resource) {
+      addon.heard.push(`${resource} ${action} ${id}`);
+      if (addon.hangs) return undefined;
+    }
+    const answer = resource ? { success: true }
+      : inside.startsWith("/subtitles/") ? { subtitles } : known[inside] ?? search(inside, all);
     response.writeHead(answer ? 200 : 404, { "Content-Type": "application/json" });
     response.end(JSON.stringify(answer ?? { error: "not found" }));
   });
@@ -118,13 +169,7 @@ export async function startAddon(port = 7123) {
     server.once("error", failed);
     server.listen(port, "127.0.0.1", done);
   });
-  return {
-    address: `${origin}/${KEY}/manifest.json`,
-    stop() {
-      server.closeAllConnections();
-      server.close();
-    },
-  };
+  return addon;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

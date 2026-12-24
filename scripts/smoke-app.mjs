@@ -123,6 +123,36 @@ function showsVideoAndControls(first, second) {
   expect(first.slice(16).flat().filter((colour) => colour === bar).length).toBeGreaterThan(5);
 }
 
+/** How much of the lower half is white. The bars in the test subtitles are. */
+const white = (rows) =>
+  rows.slice(10).flat().filter((colour) => /^(f[0-9a-f]){3}$/.test(colour)).length;
+
+/** Without the controls, which cover part of the picture. */
+async function lookAtPicture(page, name) {
+  await sleep(4500);
+  return look(name);
+}
+
+async function seek(page, seconds) {
+  await wake(page);
+  const bar = await slider(page).boundingBox();
+  await page.mouse.click(bar.x + bar.width * (seconds / SECONDS), bar.y + bar.height / 2);
+  await ready.poll(async () => Math.abs((await position(page)) - seconds)).toBeLessThan(3);
+}
+
+async function chooseSubtitles(page, name) {
+  await wake(page);
+  await button(page, /^Subtitles/).click();
+  await page.getByRole("menuitemradio", { name }).click();
+}
+
+const home = (page) => page.getByRole("link", { name: "Home" }).click();
+const openFilm = async (page) => {
+  await home(page);
+  await page.getByRole("link", { name: /^Test film/ }).first().click({ timeout: 10_000 });
+  await ready(button(page, /^(Play|Resume from)/)).toBeEnabled();
+};
+
 /** Files of the app that contain the private part of the addon's address. */
 function leaks() {
   const forms = [Buffer.from(KEY), Buffer.from(KEY, "utf16le")];
@@ -219,6 +249,28 @@ try {
     await ready(page.getByRole("slider", { name: "Volume" })).toHaveValue("75");
   });
 
+  await step("shows an addon's subtitle, also after a quality change", async () => {
+    await wake(page);
+    await button(page, "Fullscreen").click();
+    await ready(button(page, "Leave fullscreen")).toBeVisible();
+    const without = white(await lookAtPicture(page, "subtitle-off"));
+    await chooseSubtitles(page, /^German/);
+    await ready(button(page, "Subtitles German")).toBeVisible();
+    const withThem = white(await lookAtPicture(page, "subtitle-german"));
+    await wake(page);
+    await button(page, /^Quality/).click();
+    await page.getByRole("menuitemradio", { name: "1080p" }).click();
+    await sleep(4000);
+    await wake(page);
+    await ready(button(page, "Subtitles German")).toBeVisible();
+    const afterwards = white(await lookAtPicture(page, "subtitle-1080p"));
+    console.log(`white points: ${without} without, ${withThem} with, ${afterwards} at 1080p`);
+    expect(withThem).toBeGreaterThan(without + 5);
+    expect(afterwards).toBeGreaterThan(without + 5);
+    await page.keyboard.press("Escape");
+    await ready(button(page, "Fullscreen")).toBeVisible();
+  });
+
   await step("a second launch leaves one window", async () => {
     const second = spawn(app, []);
     const ended = new Promise((done) => second.once("exit", () => done(true)));
@@ -228,10 +280,50 @@ try {
     await ready(button(page, "Pause")).toBeVisible();
   });
 
-  await step("closes mid-video within 2 s, with no process left", close);
+  let stopped = 0;
+  await step("closes mid-video within 2 s, with no process left", async () => {
+    await seek(page, 100);
+    await sleep(35_000);
+    await wake(page);
+    stopped = await position(page);
+    await close();
+  });
 
-  await step("starts again with its addon and volume, and plays a series", async () => {
+  await step("resumes after a restart", async () => {
     page = await launch();
+    await button(page, "Resume Test film").click();
+    await picture(page);
+    await wake(page);
+    const now = await position(page);
+    console.log(`stopped at ${stopped} s, resumed at ${now} s`);
+    expect(Math.abs(now - stopped)).toBeLessThan(5);
+    await page.keyboard.press("Escape");
+  });
+
+  await step("adds the film to the library and hides a source", async () => {
+    await button(page, "Add to library").click();
+    await button(page, "Filters").click();
+    const dialog = page.getByRole("dialog", { name: "Filters" });
+    await dialog.getByLabel("Words to hide").fill("dead");
+    await ready(dialog.getByText("1 of 3 sources is hidden.")).toBeVisible();
+    look("filters");
+    await button(dialog, "Done").click();
+    await close();
+  });
+
+  await step("keeps the library and the filters after a restart", async () => {
+    page = await launch();
+    await page.getByRole("link", { name: "Library" }).click();
+    await page.getByRole("link", { name: /^Test film/ }).click({ timeout: 10_000 });
+    await ready(button(page, "Show 1 hidden")).toBeVisible();
+    await button(page, "Filters").click();
+    await button(page, "Clear all").click();
+    await button(page, "Done").click();
+    await expect(button(page, "Show 1 hidden")).toHaveCount(0);
+    await home(page);
+  });
+
+  await step("still has its addon, volume and subtitle language, and plays a series", async () => {
     await page.getByRole("link", { name: /^Test series/ }).first().click({ timeout: 10_000 });
     await ready(button(page, "Play")).toBeEnabled();
     await button(page, "Play").click();
@@ -239,26 +331,94 @@ try {
     await wake(page);
     await ready(page.getByRole("slider", { name: "Volume" })).toHaveValue("75");
     await ready(page.getByText("S1 E1 · Part 1")).toBeVisible();
+    await ready(button(page, "Subtitles German")).toBeVisible();
   });
 
   await step("goes on to the next episode by itself", async () => {
-    const bar = await slider(page).boundingBox();
-    await page.mouse.click(bar.x + bar.width * ((SECONDS - 6) / SECONDS), bar.y + bar.height / 2);
+    await seek(page, SECONDS - 6);
     await expect(page.getByText("S1 E2 · Part 2").first()).toBeVisible({ timeout: 20_000 });
     const title = page.locator("header.bar", { hasText: "S1 E2 · Part 2" });
     await expect(title).toBeAttached({ timeout: 30_000 });
     await picture(page);
+    await wake(page);
+    await ready(button(page, "Subtitles German")).toBeVisible();
     look("next-episode");
   });
 
-  await step("leaves the player and closes from a page", async () => {
+  await step("opens a subtitle file", async () => {
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "My own.srt", mimeType: "text/plain",
+      buffer: Buffer.from("1\n00:00:00,000 --> 00:05:00,000\nMy own words\n"),
+    });
+    await wake(page);
+    await ready(button(page, /^Subtitles My own/)).toBeVisible();
+    await lookAtPicture(page, "own-subtitle");
+  });
+
+  await step("marks the episode that ended as watched, and closes from a page", async () => {
     await page.keyboard.press("Escape");
     await ready(page).toHaveURL(/#\/title\/series\/series\/series%3A1%3A2$/);
+    const first = page.getByRole("listitem").filter({ hasText: "Part 1" });
+    await ready(first.getByText("Watched", { exact: true })).toBeVisible();
     look("title");
     await close();
   });
 
-  await step("stores no readable addon address", async () => {
+  await step("sends activity only when asked", async () => {
+    expect(addon.heard).toEqual([]);
+    page = await launch();
+    await page.getByRole("link", { name: "Addons" }).click();
+    for (const name of ["Share what I play", "Share library changes"]) {
+      await page.getByLabel(name).click();
+      await button(page, "Share it").click();
+      await ready(page.getByLabel(name)).toBeChecked();
+    }
+    look("sharing");
+    await openFilm(page);
+    await button(page, "In library").click();
+    await button(page, /^(Play|Resume from)/).click();
+    await picture(page);
+    await ready.poll(() => addon.heard).toContain("player start film");
+    await page.keyboard.press("k");
+    await ready(button(page, "Play")).toBeVisible();
+    await sleep(1500);
+    await page.keyboard.press("k");
+    await ready(button(page, "Pause")).toBeVisible();
+    await sleep(1500);
+    await close();
+    console.log(`heard: ${addon.heard.join(", ")}`);
+    expect(addon.heard).toEqual([
+      "library libraryRemove film", "player start film", "player pause film", "player start film",
+      "player stop film",
+    ]);
+  });
+
+  await step("closes within 2 s while an addon does not answer", async () => {
+    addon.heard.length = 0;
+    addon.hangs = true;
+    page = await launch();
+    await button(page, "Resume Test film").click();
+    await picture(page);
+    await ready.poll(() => addon.heard).toContain("player start film");
+    await close();
+  });
+
+  await step("opens fully on the screen", async () => {
+    page = await launch();
+    look("whole-window");
+    const box = await page.evaluate(() => ({
+      left: screenX, top: screenY, right: screenX + innerWidth, bottom: screenY + innerHeight,
+      width: screen.availWidth, height: screen.availHeight,
+    }));
+    console.log(JSON.stringify(box));
+    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.right).toBeLessThanOrEqual(box.width);
+    expect(box.bottom).toBeLessThanOrEqual(box.height);
+    await close();
+  });
+
+  await step("stores no readable address of an addon, video, subtitle or poster", async () => {
     await sleep(2000);
     expect(leaks()).toEqual([]);
   });
