@@ -208,10 +208,18 @@ impl Events {
 }
 
 pub fn player() -> (MpvPlayer, Events) {
+    player_with(&[("ao", "null")])
+}
+
+pub fn player_with(options: &[(&str, &str)]) -> (MpvPlayer, Events) {
     let (tx, rx) = channel();
     let config = PlayerConfig {
         window_handle: None,
-        extra_options: vec![("vo".into(), "null".into()), ("ao".into(), "null".into())],
+        extra_options: [("vo", "null")]
+            .iter()
+            .chain(options)
+            .map(|(name, value)| ((*name).into(), (*value).into()))
+            .collect(),
     };
     let player = MpvPlayer::new(config, move |event| {
         let _ = tx.send(event);

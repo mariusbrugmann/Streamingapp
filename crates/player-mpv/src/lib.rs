@@ -385,6 +385,13 @@ impl Loads {
             sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF => {
                 Some(PlayerEvent::Ended { load_id })
             }
+            // Without a working sound device the video plays silently, but mpv reports its
+            // normal end as this error.
+            sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR
+                if self.showed_frame && end.error == sys::mpv_error_MPV_ERROR_AO_INIT_FAILED =>
+            {
+                Some(PlayerEvent::Ended { load_id })
+            }
             sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR => {
                 let reason = match end.error {
                     _ if self.showed_frame => FailReason::ConnectionLost,

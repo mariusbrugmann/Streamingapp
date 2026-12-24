@@ -253,3 +253,17 @@ fn reports_what_is_downloaded() {
         |e| matches!(e, PlayerEvent::Buffered { until_seconds, .. } if *until_seconds > 2.0),
     );
 }
+
+#[test]
+fn ends_normally_without_a_sound_device() {
+    let server = Server::start();
+    let (player, rx) = player_with(&[("ao", "alsa"), ("audio-device", "alsa/missing")]);
+    let id = player.load(&request(&server.url("/tracks.mkv"))).unwrap();
+    rx.wait_for(first_frame(id));
+    let events = rx.wait_for(|e| matches!(e, PlayerEvent::Ended { .. } | Failed { .. }));
+    let last = events.last().unwrap();
+    assert!(
+        matches!(last, PlayerEvent::Ended { load_id } if *load_id == id),
+        "{last:?}"
+    );
+}
