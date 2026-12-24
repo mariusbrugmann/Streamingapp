@@ -7,4 +7,5 @@ pub mod model;
 pub mod registry;
 #[cfg(windows)]
 pub mod secrets_windows;
+pub mod stream_text;
 pub mod transport;
