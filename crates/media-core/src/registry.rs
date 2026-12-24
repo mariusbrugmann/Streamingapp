@@ -1,8 +1,7 @@
 //! Installed addons, stored in SQLite with their addresses encrypted.
 
 use std::{
-    path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, MutexGuard},
     time::Duration,
 };
 
@@ -12,42 +11,13 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 use crate::{
+    database::Database,
     input::{AddonInput, AddonUrl, Snippet},
     manifest::Manifest,
 };
 
 const SHORTEST_TIMEOUT: Duration = Duration::from_secs(3);
 const LONGEST_TIMEOUT: Duration = Duration::from_secs(5);
-
-const SCHEMA: &str = "
-CREATE TABLE settings (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
-CREATE TABLE addons (
-    install_id TEXT PRIMARY KEY,
-    sealed_input BLOB NOT NULL,
-    address_hash BLOB NOT NULL UNIQUE,
-    manifest_json TEXT NOT NULL
-) STRICT;
-CREATE TABLE profiles (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    active INTEGER NOT NULL,
-    pinned_meta TEXT REFERENCES addons(install_id) ON DELETE SET NULL
-) STRICT;
-CREATE TABLE profile_addons (
-    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
-    install_id TEXT NOT NULL REFERENCES addons(install_id) ON DELETE CASCADE,
-    enabled INTEGER NOT NULL,
-    tier TEXT NOT NULL,
-    sort INTEGER NOT NULL,
-    timeout_ms INTEGER NOT NULL,
-    allow_probe INTEGER NOT NULL,
-    share_playback INTEGER NOT NULL,
-    share_library INTEGER NOT NULL,
-    PRIMARY KEY (profile_id, install_id)
-) STRICT;
-INSERT INTO profiles (name, active) VALUES ('Default', 1);
-PRAGMA user_version = 1;
-";
 
 const ACTIVE: &str = "(SELECT id FROM profiles WHERE active = 1)";
 
@@ -71,8 +41,6 @@ pub enum RegistryError {
     NotFound,
     #[error("The time limit must be between 3 and 5 seconds.")]
     BadTimeout,
-    #[error("This app is older than its saved data. Install the latest version.")]
-    NewerDatabase,
     #[error(transparent)]
     Secret(#[from] SecretError),
     #[error("The saved addons could not be read or changed: {0}")]
@@ -135,27 +103,16 @@ enum StoredInput {
 }
 
 pub struct Registry {
-    db: Mutex<Connection>,
+    db: Database,
     secrets: Arc<dyn SecretBox>,
     hash_key: Vec<u8>,
 }
 
 impl Registry {
-    pub fn open(path: &Path, secrets: Arc<dyn SecretBox>) -> Result<Registry, RegistryError> {
-        let mut db = Connection::open(path)?;
-        db.pragma_update(None, "foreign_keys", true)?;
-        match db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
-            0 => {
-                let tx = db.transaction()?;
-                tx.execute_batch(SCHEMA)?;
-                tx.commit()?;
-            }
-            1 => {}
-            _ => return Err(RegistryError::NewerDatabase),
-        }
-        let hash_key = load_hash_key(&db, secrets.as_ref())?;
+    pub fn new(db: Database, secrets: Arc<dyn SecretBox>) -> Result<Registry, RegistryError> {
+        let hash_key = load_hash_key(&db.lock(), secrets.as_ref())?;
         Ok(Registry {
-            db: Mutex::new(db),
+            db,
             secrets,
             hash_key,
         })
@@ -343,8 +300,7 @@ impl Registry {
     }
 
     fn db(&self) -> MutexGuard<'_, Connection> {
-        // A panic elsewhere cannot leave the connection half-changed: SQLite rolls back.
-        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+        self.db.lock()
     }
 
     /// Recognises a repeated address without storing it in readable form.
@@ -383,23 +339,24 @@ impl Registry {
 }
 
 fn load_hash_key(db: &Connection, secrets: &dyn SecretBox) -> Result<Vec<u8>, RegistryError> {
-    let sealed: Option<Vec<u8>> = db
-        .query_row(
+    let saved = || {
+        db.query_row(
             "SELECT value FROM settings WHERE name = 'hash_key'",
             [],
-            |row| row.get(0),
+            |row| row.get::<_, Vec<u8>>(0),
         )
-        .optional()?;
-    if let Some(sealed) = sealed {
-        return Ok(secrets.open(&sealed)?);
+        .optional()
+    };
+    if saved()?.is_none() {
+        let mut key = vec![0; 32];
+        getrandom::fill(&mut key).map_err(|_| SecretError)?;
+        // Another copy of the app may save its key first; both must then use that one.
+        db.execute(
+            "INSERT OR IGNORE INTO settings (name, value) VALUES ('hash_key', ?)",
+            [secrets.seal(&key)?],
+        )?;
     }
-    let mut key = vec![0; 32];
-    getrandom::fill(&mut key).map_err(|_| SecretError)?;
-    db.execute(
-        "INSERT INTO settings (name, value) VALUES ('hash_key', ?)",
-        [secrets.seal(&key)?],
-    )?;
-    Ok(key)
+    Ok(secrets.open(&saved()?.ok_or(SecretError)?)?)
 }
 
 fn found(changed: usize) -> Result<(), RegistryError> {
@@ -447,7 +404,8 @@ mod tests {
     }
 
     fn open(dir: &TempDir) -> Registry {
-        Registry::open(&dir.path().join("app.db"), Arc::new(FakeBox)).unwrap()
+        let db = Database::open(&dir.path().join("app.db")).unwrap();
+        Registry::new(db, Arc::new(FakeBox)).unwrap()
     }
 
     fn manifest(prefix: &str) -> Manifest {

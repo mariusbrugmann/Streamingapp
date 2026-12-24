@@ -1,0 +1,143 @@
+//! The app's one SQLite file.
+
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
+
+use rusqlite::{Connection, TransactionBehavior};
+
+/// Each entry moves the database up one version. Released entries never change.
+const VERSIONS: [&str; 2] = [
+    "
+CREATE TABLE settings (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
+CREATE TABLE addons (
+    install_id TEXT PRIMARY KEY,
+    sealed_input BLOB NOT NULL,
+    address_hash BLOB NOT NULL UNIQUE,
+    manifest_json TEXT NOT NULL
+) STRICT;
+CREATE TABLE profiles (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    active INTEGER NOT NULL,
+    pinned_meta TEXT REFERENCES addons(install_id) ON DELETE SET NULL
+) STRICT;
+CREATE TABLE profile_addons (
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    install_id TEXT NOT NULL REFERENCES addons(install_id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL,
+    tier TEXT NOT NULL,
+    sort INTEGER NOT NULL,
+    timeout_ms INTEGER NOT NULL,
+    allow_probe INTEGER NOT NULL,
+    share_playback INTEGER NOT NULL,
+    share_library INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, install_id)
+) STRICT;
+INSERT INTO profiles (name, active) VALUES ('Default', 1);",
+    "
+CREATE TABLE start_timings (
+    id INTEGER PRIMARY KEY,
+    install_id TEXT NOT NULL REFERENCES addons(install_id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    chosen_ms INTEGER NOT NULL,
+    load_sent_ms INTEGER NOT NULL,
+    opened_ms INTEGER,
+    first_frame_ms INTEGER,
+    attempts INTEGER NOT NULL
+) STRICT;
+CREATE INDEX start_timings_source ON start_timings (install_id, host, id);",
+];
+
+#[derive(Debug, thiserror::Error)]
+pub enum DatabaseError {
+    #[error("This app is older than its saved data. Install the latest version.")]
+    Newer,
+    #[error("The saved data could not be read or changed: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+/// Copies share one connection.
+#[derive(Clone)]
+pub struct Database(Arc<Mutex<Connection>>);
+
+impl Database {
+    pub fn open(path: &Path) -> Result<Database, DatabaseError> {
+        let mut db = Connection::open(path)?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        // Immediate, so a second copy starting now waits instead of upgrading as well.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let missing = VERSIONS
+            .get(version as usize..)
+            .ok_or(DatabaseError::Newer)?;
+        for upgrade in missing {
+            tx.execute_batch(upgrade)?;
+        }
+        if !missing.is_empty() {
+            tx.pragma_update(None, "user_version", VERSIONS.len() as u32)?;
+        }
+        tx.commit()?;
+        Ok(Database(Arc::new(Mutex::new(db))))
+    }
+
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
+        // A panic elsewhere cannot leave the connection half-changed: SQLite rolls back.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn upgrades_version_1_keeping_data() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("app.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(VERSIONS[0]).unwrap();
+        old.execute_batch(
+            "PRAGMA user_version = 1;
+             INSERT INTO addons VALUES ('a', x'00', x'01', '{}');",
+        )
+        .unwrap();
+        drop(old);
+        let db = Database::open(&path).unwrap();
+        let count = |table: &str| -> i64 {
+            db.lock()
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!((count("addons"), count("start_timings")), (1, 0));
+    }
+
+    #[test]
+    fn opening_a_new_file_twice_at_once() {
+        for _ in 0..20 {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("app.db");
+            thread::scope(|scope| {
+                let open = || Database::open(&path).map(|_| ());
+                let (a, b) = (scope.spawn(open), scope.spawn(open));
+                a.join().unwrap().unwrap();
+                b.join().unwrap().unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn newer_database_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("app.db");
+        let new = Connection::open(&path).unwrap();
+        new.pragma_update(None, "user_version", 99).unwrap();
+        assert!(matches!(Database::open(&path), Err(DatabaseError::Newer)));
+    }
+}
