@@ -434,6 +434,7 @@ export function mockTransport(name: ScenarioName): Transport {
 
   async function handle(command: Command): Promise<Reply> {
     const done: Reply = { type: "done" };
+    if (scenario.startError) throw fail("storage", scenario.startError);
     switch (command.type) {
       case "getSnapshot":
         return { type: "snapshot", snapshot: { addons, catalogs: catalogs(), player } };

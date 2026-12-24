@@ -83,8 +83,11 @@ impl From<RegistryError> for AppError {
 }
 
 impl From<DatabaseError> for AppError {
-    fn from(_: DatabaseError) -> AppError {
-        storage()
+    fn from(error: DatabaseError) -> AppError {
+        match error {
+            DatabaseError::Newer => AppError::new(ErrorCode::Storage, error.to_string()),
+            DatabaseError::Sqlite(_) => storage(),
+        }
     }
 }
 

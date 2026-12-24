@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Notice } from "./parts/Notice.tsx";
 import { moveWithArrows } from "./parts/arrows.ts";
 import { useRestoredPage } from "./restore.ts";
 import { go, paths, replace, usePlace, type Route } from "./router.ts";
@@ -20,6 +21,7 @@ export function App({ extra }: {
   const place = usePlace();
   const { route } = place;
   const ready = useApp((s) => s.ready);
+  const startError = useApp((s) => s.startError);
   const page = useRef<HTMLElement>(null);
   useRestoredPage(page);
 
@@ -29,6 +31,13 @@ export function App({ extra }: {
     if (route.page !== "title" && route.page !== "player") closeTitle(client);
   }, [client, route.page]);
 
+  if (startError) {
+    return (
+      <main ref={page} tabIndex={-1}>
+        <Notice title="The app could not start">{startError.message}</Notice>
+      </main>
+    );
+  }
   return (
     <>
       {route.page !== "player" && (

@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The page may listen to the app's events. Its two commands need no entry here.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

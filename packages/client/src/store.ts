@@ -1,5 +1,5 @@
 import type {
-  AddonItem, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, PlayerSnapshot, StreamSession,
+  AddonItem, AppError, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, PlayerSnapshot, StreamSession,
 } from "./generated/api.ts";
 
 /** Which rows a request fills. Each new request of a kind replaces the one before it. */
@@ -8,6 +8,8 @@ export type RowSet = "home" | "search";
 export type State = {
   /** False until the first snapshot has arrived. */
   ready: boolean;
+  /** Set when the app could not start. No command works then. */
+  startError: AppError | null;
   addons: AddonItem[];
   catalogs: CatalogInfo[];
   player: PlayerSnapshot;
@@ -30,7 +32,7 @@ const KEPT_SESSIONS = 4;
 /** The latest state of everything the app reports. Late and outdated news is dropped. */
 export class Store {
   #state: State = {
-    ready: false, addons: [], catalogs: [], player: idlePlayer, rows: {}, sessions: {},
+    ready: false, startError: null, addons: [], catalogs: [], player: idlePlayer, rows: {}, sessions: {},
     fullscreen: false,
   };
   #listeners = new Set<() => void>();
@@ -48,6 +50,10 @@ export class Store {
   start({ addons, catalogs, player }: AppSnapshot) {
     const listed = this.#addonsChanged ? {} : { addons, catalogs };
     this.#set({ ready: true, ...listed, player: newer(this.#state.player, player) });
+  }
+
+  failToStart(startError: AppError) {
+    this.#set({ startError });
   }
 
   take(event: AppEvent) {

@@ -25,6 +25,15 @@ fn addon_events(r: &common::Rig) -> Vec<usize> {
         .collect()
 }
 
+#[test]
+fn newer_saved_data_asks_for_an_update() {
+    let error = media_app::api::AppError::from(media_core::database::DatabaseError::Newer);
+    assert_eq!(
+        error.message,
+        "This app is older than its saved data. Install the latest version."
+    );
+}
+
 #[tokio::test]
 async fn inspect_then_install() {
     let r = rig();

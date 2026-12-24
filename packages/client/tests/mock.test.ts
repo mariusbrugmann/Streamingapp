@@ -29,7 +29,8 @@ test("every scenario starts and reaches its state", async () => {
   for (const [name, scenario] of Object.entries(scenarios)) {
     const client = await start(name as ScenarioName);
     await visit(client, scenario.route);
-    expect(client.state().ready, name).toBe(true);
+    expect(client.state().startError?.message, name).toBe(scenario.startError);
+    expect(client.state().ready, name).toBe(!scenario.startError);
     if (scenario.phase) expect(client.state().player.phase, name).toBe(scenario.phase);
     if (scenario.rows) {
       const { page, statuses } = scenario.rows;

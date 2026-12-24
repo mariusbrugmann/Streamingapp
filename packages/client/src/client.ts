@@ -93,7 +93,7 @@ export function createClient(transport: Transport): Client {
 
   send({ type: "getSnapshot" }, "snapshot").then(
     ({ snapshot }) => store.start(snapshot),
-    (error: unknown) => console.error("The app did not start:", error),
+    (error: unknown) => store.failToStart(toAppError(error)),
   );
 
   return {

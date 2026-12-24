@@ -24,6 +24,8 @@ export type SourcePlan = {
 
 export type Scenario = {
   about: string;
+  /** Every command fails with this. */
+  startError?: string;
   /** Where in the interface to see it. */
   route: string;
   addons?: AddonItem[];
@@ -82,6 +84,10 @@ const ODD = {
 };
 
 const all = {
+  "start-failed": {
+    about: "The saved data cannot be used", route: "/",
+    startError: "This app is older than its saved data. Install the latest version.",
+  },
   home: {
     about: "A usual start page", route: "/", plans: NORMAL_ROWS,
     rows: { page: "home", statuses: ["ready", "ready", "ready", "ready"] },

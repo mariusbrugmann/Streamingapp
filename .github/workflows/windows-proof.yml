@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - apps/proof/**
+      - apps/desktop/src-tauri/src/layering.rs
       - crates/player-mpv/**
       - crates/media-core/src/player.rs
       - scripts/**

@@ -5,6 +5,9 @@ import {
 
 const unreachable = "The addon could not be reached.";
 const states: Partial<Record<ScenarioName, Shown>> = {
+  "start-failed": {
+    text: ["The app could not start", "This app is older than its saved data."],
+  },
   home: { text: ["Popular", "The Quiet Harbour"], action: "See all Popular" },
   "home-no-addons": { text: "Nothing is installed yet", action: "Install an addon" },
   "home-streams-only": { text: "Nothing to browse yet", action: "Install an addon" },

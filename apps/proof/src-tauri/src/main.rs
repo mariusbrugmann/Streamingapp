@@ -5,6 +5,7 @@
 #[cfg(not(windows))]
 compile_error!("the proof app only runs on Windows");
 
+#[path = "../../../desktop/src-tauri/src/layering.rs"]
 mod layering;
 mod report;
 

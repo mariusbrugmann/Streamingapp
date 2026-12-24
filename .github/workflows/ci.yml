@@ -25,6 +25,7 @@ jobs:
       - run: rustup toolchain install 1.97 --profile minimal && rustup default 1.97
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
+      - run: cargo test -p desktop
   test-windows:
     runs-on: windows-latest
     steps:
