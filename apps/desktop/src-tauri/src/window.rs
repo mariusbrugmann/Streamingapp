@@ -33,6 +33,8 @@ use crate::{
 };
 
 const EXIT_LIMIT: Duration = Duration::from_millis(1500);
+/// For telling addons that playing has stopped. The window is already gone then.
+const LAST_WORDS: Duration = Duration::from_millis(700);
 /// Enough for the page to draw after it has asked for its first data.
 const DRAWING: Duration = Duration::from_millis(100);
 /// A page that never asks for anything is shown too, so that its fault can be seen.
@@ -120,6 +122,9 @@ fn build_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     WebviewWindowBuilder::from_config(app, config)?
         // It would save whatever is typed, and so the private keys in addon links.
         .general_autofill_enabled(false)
+        // Its cache would keep the addresses of posters, which can hold such keys too.
+        .incognito(true)
+        .prevent_overflow()
         .on_navigation(is_own_page)
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()
@@ -209,7 +214,10 @@ fn close(handle: AppHandle) {
         let running = lock(&shell.running).take();
         if let Some(Running { app, player }) = running {
             // First of all the sound. A command still at work can hold on to the app.
-            let _ = tauri::async_runtime::block_on(app.dispatch(Command::Stop));
+            tauri::async_runtime::block_on(async {
+                let _ = app.dispatch(Command::Stop).await;
+                app.finish(LAST_WORDS).await;
+            });
             drop(app);
             // The app lets go of the player a moment later, from its own tasks.
             while Arc::strong_count(&player) > 1 {
