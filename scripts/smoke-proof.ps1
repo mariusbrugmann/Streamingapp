@@ -1,4 +1,4 @@
-# Opens a clip in the built proof app, takes screenshots, and checks that it closes promptly.
+# Repeatedly opens a clip in the built proof app, takes a screenshot, and checks that it closes promptly.
 param([Parameter(Mandatory)][string]$App, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -26,22 +26,31 @@ if ($LASTEXITCODE) { throw 'ffmpeg failed' }
 $server = Start-Process python -ArgumentList '-m', 'http.server', '8123', '--bind', '127.0.0.1', '--directory', $media -PassThru
 $process = $null
 $env:VIDEO_PROOF_TRACE = Join-Path $Out 'trace.txt'
+$runs = 6
 try {
     Start-Sleep 2
-    $process = Start-Process $App -ArgumentList 'http://127.0.0.1:8123/clip.mkv' -PassThru
-    Start-Sleep 12
-    Save-Screen 'playing'
-    if ($process.HasExited) { throw "The app exited with code $($process.ExitCode)" }
-    $process.Refresh()
-    Write-Host "Responding: $($process.Responding)  Window: $($process.MainWindowTitle)"
-    $timer = [Diagnostics.Stopwatch]::StartNew()
-    if (-not $process.CloseMainWindow()) { throw 'The app has no window' }
-    $closed = $process.WaitForExit(5000)
-    $timer.Stop()
-    Save-Screen 'closing'
-    if (-not $closed) { throw 'The app did not close' }
-    Write-Host "Closed in $($timer.ElapsedMilliseconds) ms"
-    if ($timer.ElapsedMilliseconds -gt 2000) { throw 'Closing took over 2 seconds' }
+    # Closing races against several threads, so one good run proves little.
+    foreach ($run in 1..$runs) {
+        Remove-Item $env:VIDEO_PROOF_TRACE -ErrorAction SilentlyContinue
+        $process = Start-Process $App -ArgumentList 'http://127.0.0.1:8123/clip.mkv' -PassThru
+        $deadline = (Get-Date).AddSeconds(30)
+        while (-not ((Test-Path $env:VIDEO_PROOF_TRACE) -and (Select-String -Quiet 'FirstFrame' $env:VIDEO_PROOF_TRACE))) {
+            if ($process.HasExited) { throw "Run ${run}: the app exited with code $($process.ExitCode)" }
+            if ((Get-Date) -gt $deadline) { throw "Run ${run}: no video after 30 seconds" }
+            Start-Sleep -Milliseconds 200
+        }
+        Start-Sleep 2
+        if ($run -eq 1) { Save-Screen 'playing' }
+        $process.Refresh()
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        if (-not $process.CloseMainWindow()) { throw "Run ${run}: the app has no window" }
+        $closed = $process.WaitForExit(5000)
+        $timer.Stop()
+        if (-not $closed) { Save-Screen 'stuck'; throw "Run ${run}: the app did not close" }
+        Write-Host "Run ${run}: closed in $($timer.ElapsedMilliseconds) ms"
+        if ($timer.ElapsedMilliseconds -gt 2000) { throw "Run ${run}: closing took over 2 seconds" }
+        if (Select-String -Quiet 'took too long' $env:VIDEO_PROOF_TRACE) { throw "Run ${run}: closing had to be forced" }
+    }
 } finally {
     if ($process -and -not $process.HasExited) { $process.Kill() }
     $server.Kill()
