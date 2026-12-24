@@ -1,0 +1,172 @@
+import type {
+  AddonChange, AddonItem, AppError, AppEvent, Command, ConfigTarget, Inspection, Meta,
+  Quality, Reply, StreamSession,
+} from "./generated/api.ts";
+import { Store, type RowSet, type State } from "./store.ts";
+
+/** How the interface reaches the app. */
+export interface Transport {
+  /** Rejects with an `AppError`. */
+  send(command: Command): Promise<Reply>;
+  /** Returns a function that stops listening. */
+  listen(onEvent: (event: AppEvent) => void): () => void;
+  setFullscreen(on: boolean): Promise<void>;
+  onFullscreen(listener: (on: boolean) => void): () => void;
+}
+
+type Page = Extract<Reply, { type: "catalog" }>;
+type PageRequest = Omit<Extract<Command, { type: "getCatalog" }>, "type">;
+
+/** Everything the interface can do. Every promise rejects with an `AppError`. */
+export interface Client {
+  state(): State;
+  subscribe(listener: () => void): () => void;
+  close(): void;
+
+  getHome(): Promise<void>;
+  search(text: string): Promise<void>;
+  retryRow(set: RowSet, rowId: string): Promise<void>;
+  getCatalog(page: PageRequest): Promise<Page>;
+  getMeta(kind: string, id: string): Promise<Meta>;
+
+  openStreamSession(
+    metaKind: string, metaId: string, videoId: string | null, name: string,
+  ): Promise<StreamSession>;
+  loadRemaining(sessionId: string): Promise<void>;
+  retryAddon(sessionId: string, installId: string): Promise<void>;
+  closeStreamSession(sessionId: string): Promise<void>;
+
+  playBest(sessionId: string, quality: Quality | null): Promise<void>;
+  playStream(sessionId: string, streamId: string): Promise<void>;
+  tryNext(): Promise<void>;
+  stop(): Promise<void>;
+  playNext(): Promise<void>;
+  playPrevious(): Promise<void>;
+  cancelNext(): Promise<void>;
+  setPaused(paused: boolean): Promise<void>;
+  seek(positionMs: number): Promise<void>;
+  setQuality(quality: Quality): Promise<void>;
+  setVolume(percent: number): Promise<void>;
+  setMuted(muted: boolean): Promise<void>;
+  setSpeed(speed: number): Promise<void>;
+  setFullscreen(on: boolean): Promise<void>;
+  selectAudio(trackId: number): Promise<void>;
+  selectSubtitle(trackId: number | null): Promise<void>;
+
+  /** Shows what an addon offers without saving anything. */
+  inspectAddon(text: string): Promise<Inspection>;
+  installAddon(text: string): Promise<AddonItem>;
+  updateAddon(installId: string, patch: AddonChange): Promise<AddonItem>;
+  reorderAddons(installIds: string[]): Promise<void>;
+  pinMetaAddon(installId: string | null): Promise<void>;
+  openConfiguration(target: ConfigTarget): Promise<void>;
+  refreshAddon(installId: string): Promise<AddonItem>;
+  removeAddon(installId: string): Promise<void>;
+}
+
+export function createClient(transport: Transport): Client {
+  const store = new Store();
+  const stop = [
+    transport.listen((event) => store.take(event)),
+    transport.onFullscreen((on) => store.setFullscreen(on)),
+  ];
+
+  async function send<T extends Reply["type"]>(command: Command, want: T) {
+    let reply: Reply;
+    try {
+      reply = await transport.send(command);
+    } catch (error) {
+      throw toAppError(error);
+    }
+    if (reply.type !== want) throw toAppError(reply);
+    return reply as Extract<Reply, { type: T }>;
+  }
+  const done = async (command: Command) => void (await send(command, "done"));
+  const addon = async (command: Command) => (await send(command, "addon")).addon;
+
+  let requests = 0;
+  const nextRequest = (set: RowSet) => {
+    const id = `${set}-${++requests}`;
+    store.startRows(set, id);
+    return id;
+  };
+
+  send({ type: "getSnapshot" }, "snapshot").then(
+    ({ snapshot }) => store.start(snapshot),
+    (error: unknown) => console.error("The app did not start:", error),
+  );
+
+  return {
+    state: store.state,
+    subscribe: store.subscribe,
+    close: () => stop.forEach((end) => end()),
+
+    async getHome() {
+      const requestId = nextRequest("home");
+      const { rows } = await send({ type: "getHome", requestId }, "home");
+      store.takeRows("home", requestId, rows);
+    },
+    async search(text) {
+      const requestId = nextRequest("search");
+      const { groups } = await send({ type: "search", requestId, text }, "search");
+      store.takeRows("search", requestId, groups);
+    },
+    retryRow: (set, rowId) =>
+      done({ type: "retryRow", requestId: store.requestId(set) ?? "", rowId }),
+    getCatalog: (page) => send({ type: "getCatalog", ...page }, "catalog"),
+    getMeta: async (kind, id) => (await send({ type: "getMeta", kind, id }, "meta")).meta,
+
+    async openStreamSession(metaKind, metaId, videoId, name) {
+      const command = { type: "openStreamSession", metaKind, metaId, videoId, name } as const;
+      const { session } = await send(command, "session");
+      store.takeSession(session);
+      return session;
+    },
+    loadRemaining: (sessionId) => done({ type: "loadRemaining", sessionId }),
+    retryAddon: (sessionId, installId) => done({ type: "retryAddon", sessionId, installId }),
+    closeStreamSession: (sessionId) => done({ type: "closeStreamSession", sessionId }),
+
+    playBest: (sessionId, quality) => done({ type: "playBest", sessionId, quality }),
+    playStream: (sessionId, streamId) => done({ type: "playStream", sessionId, streamId }),
+    tryNext: () => done({ type: "tryNext" }),
+    stop: () => done({ type: "stop" }),
+    playNext: () => done({ type: "playNext" }),
+    playPrevious: () => done({ type: "playPrevious" }),
+    cancelNext: () => done({ type: "cancelNext" }),
+    setPaused: (paused) => done({ type: "setPaused", paused }),
+    seek: (positionMs) => done({ type: "seek", positionMs: Math.max(0, Math.round(positionMs)) }),
+    setQuality: (quality) => done({ type: "setQuality", quality }),
+    setVolume: (percent) =>
+      done({ type: "setVolume", percent: Math.round(Math.min(100, Math.max(0, percent))) }),
+    setMuted: (muted) => done({ type: "setMuted", muted }),
+    setSpeed: (speed) => done({ type: "setSpeed", speed }),
+    setFullscreen: async (on) => {
+      try {
+        await transport.setFullscreen(on);
+      } catch (error) {
+        throw toAppError(error);
+      }
+    },
+    selectAudio: (trackId) => done({ type: "selectAudio", trackId }),
+    selectSubtitle: (trackId) => done({ type: "selectSubtitle", trackId }),
+
+    inspectAddon: async (text) =>
+      (await send({ type: "inspectAddon", text }, "inspection")).inspection,
+    installAddon: (text) => addon({ type: "installAddon", text }),
+    updateAddon: (installId, patch) => addon({ type: "updateAddon", installId, patch }),
+    reorderAddons: (installIds) => done({ type: "reorderAddons", installIds }),
+    pinMetaAddon: (installId) => done({ type: "pinMetaAddon", installId }),
+    openConfiguration: (target) => done({ type: "openConfiguration", target }),
+    refreshAddon: (installId) => addon({ type: "refreshAddon", installId }),
+    removeAddon: (installId) => done({ type: "removeAddon", installId }),
+  };
+}
+
+/** Whatever went wrong, as something that can be shown. */
+export function toAppError(error: unknown): AppError {
+  if (typeof error === "object" && error !== null && "code" in error && "message" in error) {
+    return error as AppError;
+  }
+  console.error(error);
+  return { code: "internal", message: "Something went wrong inside the app.", retryable: false };
+}

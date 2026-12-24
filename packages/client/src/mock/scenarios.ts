@@ -1,0 +1,291 @@
+import type {
+  AddonItem, AddonStatus, CatalogInfo, LoadStatus, MetaPreview, PlayerPhase, PlayerSnapshot,
+  StreamItem, StreamPhase,
+} from "../generated/api.ts";
+import { ADDONS, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
+
+/** What one catalog answers. Without an outcome it never does. */
+export type RowPlan = {
+  afterMs: number;
+  items?: MetaPreview[];
+  error?: string;
+};
+
+/** What one addon answers when asked for sources. */
+export type SourcePlan = {
+  installId: string;
+  name: string;
+  afterMs: number;
+  /** `waiting` never ends. */
+  status: AddonStatus;
+  streams?: StreamItem[];
+  message?: string;
+};
+
+export type Scenario = {
+  about: string;
+  /** Where in the interface to see it. */
+  route: string;
+  addons?: AddonItem[];
+  catalogs?: CatalogInfo[];
+  /** One entry per catalog, for the home page and for search. */
+  plans?: RowPlan[];
+  /** How Discover's list answers. */
+  discover?: "endless" | "never" | "stuckOnMore" | "empty" | "error" | "ends";
+  meta?: "never" | "error";
+  /** The title's own text, when it matters. */
+  title?: MetaPreview;
+  asked?: SourcePlan[];
+  player?: Partial<PlayerSnapshot>;
+
+  /** What the state must become, for tests. */
+  rows?: { page: "home" | "search"; statuses: LoadStatus[] };
+  sources?: { phase: StreamPhase; addons: AddonStatus[] };
+  phase?: PlayerPhase;
+};
+
+const MOVIE = "/title/movie/m1";
+const SERIES = "/title/series/s2";
+const SEARCH = "/search/harbour";
+const streamsOnly = ADDONS.slice(1);
+const shown = (from: number, afterMs = 100): RowPlan => ({ afterMs, items: titles(from, 12) });
+const failed: RowPlan = { afterMs: 300, error: "The addon could not be reached." };
+const empty: RowPlan = { afterMs: 100, items: [] };
+const never: RowPlan = { afterMs: Infinity };
+
+export const NORMAL_ROWS: RowPlan[] = [
+  shown(0),
+  { afterMs: 700, items: titles(12, 12) },
+  { afterMs: 300, items: [2, 5, 8, 11, 14].map(series) },
+  { afterMs: 1100, items: titles(30, 12, "landscape") },
+];
+
+export function ask(
+  installId: string, status: AddonStatus, streams: StreamItem[] = [], change: Partial<SourcePlan> = {},
+): SourcePlan {
+  const name = ADDONS.find((a) => a.installId === installId)?.name ?? installId;
+  return { installId, name, afterMs: installId === "quick" ? 200 : 900, status, streams, ...change };
+}
+
+export const NORMAL_SOURCES = (): SourcePlan[] => [
+  ask("quick", "done", SOURCES.quick()),
+  ask("slow", "done", SOURCES.slow()),
+];
+
+const late = { message: "The addon did not reply in time." };
+const broken = { message: "The addon replied with error 500." };
+
+const ODD = {
+  ...title(1),
+  name: `<img src=x onerror="window.hacked=true"> <b>Bold</b> 🎬👨‍👩‍👧 مدينة الملح`,
+  description: `${"Unbreakable".repeat(40)}\n<script>window.hacked=true</script>\nשלום עולם`,
+};
+
+const all = {
+  home: {
+    about: "A usual start page", route: "/", plans: NORMAL_ROWS,
+    rows: { page: "home", statuses: ["ready", "ready", "ready", "ready"] },
+  },
+  "home-no-addons": {
+    about: "First start", route: "/", addons: [], catalogs: [], plans: [],
+    rows: { page: "home", statuses: [] },
+  },
+  "home-streams-only": {
+    about: "Nothing supplies titles", route: "/", addons: streamsOnly, catalogs: [], plans: [],
+    rows: { page: "home", statuses: [] },
+  },
+  "home-loading": {
+    about: "One row is there, the others are not", route: "/",
+    plans: [shown(0), never, never, never],
+    rows: { page: "home", statuses: ["ready", "loading", "loading", "loading"] },
+  },
+  "home-row-failed": {
+    about: "One row failed. Trying again works", route: "/",
+    plans: [failed, shown(12), shown(0), shown(24)],
+    rows: { page: "home", statuses: ["error", "ready", "ready", "ready"] },
+  },
+  "home-row-empty": {
+    about: "An empty row is hidden", route: "/", plans: [shown(0), empty, shown(12), empty],
+    rows: { page: "home", statuses: ["ready", "empty", "ready", "empty"] },
+  },
+  "home-all-failed": {
+    about: "Offline", route: "/", plans: [failed, failed, failed, failed],
+    rows: { page: "home", statuses: ["error", "error", "error", "error"] },
+  },
+  "home-odd-text": {
+    about: "Hostile names, and a picture that cannot be loaded", route: "/",
+    plans: [
+      { afterMs: 50, items: [ODD, { ...title(3), poster: "https://nowhere.invalid/x.jpg" },
+        { ...title(4), poster: null }] },
+      shown(12), empty, empty,
+    ],
+    rows: { page: "home", statuses: ["ready", "ready", "empty", "empty"] },
+  },
+
+  discover: { about: "Browsing one list", route: "/discover/details/movie/popular" },
+  "discover-no-catalogs": {
+    about: "No list to browse", route: "/discover", addons: streamsOnly, catalogs: [],
+  },
+  "discover-loading": { about: "Loading", route: "/discover", discover: "never" },
+  "discover-loading-more": {
+    about: "The second page takes forever", route: "/discover", discover: "stuckOnMore",
+  },
+  "discover-end": { about: "A short list", route: "/discover", discover: "ends" },
+  "discover-empty": { about: "An empty list", route: "/discover", discover: "empty" },
+  "discover-error": { about: "The list failed", route: "/discover", discover: "error" },
+
+  "search-before": { about: "Nothing typed yet", route: "/search" },
+  "search-no-addon": {
+    about: "No addon can search", route: SEARCH, catalogs: [], plans: [],
+    rows: { page: "search", statuses: [] },
+  },
+  "search-partial": {
+    about: "Some results, others on the way", route: SEARCH,
+    plans: [shown(0), never, empty, never],
+    rows: { page: "search", statuses: ["ready", "loading", "empty", "loading"] },
+  },
+  "search-none": {
+    about: "Nothing found", route: SEARCH, plans: [empty, empty, empty, empty],
+    rows: { page: "search", statuses: ["empty", "empty", "empty", "empty"] },
+  },
+  "search-some-failed": {
+    about: "Results, and an addon that failed", route: SEARCH,
+    plans: [shown(0), failed, empty, empty],
+    rows: { page: "search", statuses: ["ready", "error", "empty", "empty"] },
+  },
+  "search-all-failed": {
+    about: "Every addon failed", route: SEARCH, plans: [failed, failed, failed, failed],
+    rows: { page: "search", statuses: ["error", "error", "error", "error"] },
+  },
+
+  detail: {
+    about: "A film, ready to play", route: MOVIE,
+    sources: { phase: "complete", addons: ["done", "done"] },
+  },
+  "detail-series": {
+    about: "A series", route: SERIES,
+    sources: { phase: "complete", addons: ["done", "done"] },
+  },
+  "detail-loading": { about: "Details take forever", route: MOVIE, meta: "never" },
+  "detail-failed": {
+    about: "No details, but sources", route: MOVIE, meta: "error",
+    sources: { phase: "complete", addons: ["done", "done"] },
+  },
+  "detail-unreleased": {
+    about: "An episode that is not out", route: `${SERIES}/e2-6`,
+    asked: [ask("quick", "empty"), ask("slow", "empty")],
+    sources: { phase: "complete", addons: ["empty", "empty"] },
+  },
+  "detail-no-date": { about: "An episode without a date", route: `${SERIES}/e2-7` },
+  "detail-odd-text": {
+    about: "Hostile text", route: MOVIE, title: ODD,
+    asked: [ask("quick", "done", [
+      stream(ODD.name, { description: ODD.description }), stream("720p"),
+    ])],
+  },
+
+  "sources-no-addons": {
+    about: "No addon offers sources", route: MOVIE, addons: ADDONS.slice(0, 1), asked: [],
+    sources: { phase: "complete", addons: [] },
+  },
+  "sources-unsupported": {
+    about: "No addon covers this title", route: MOVIE,
+    asked: [ask("quick", "unsupported"), ask("slow", "unsupported")],
+    sources: { phase: "complete", addons: ["unsupported", "unsupported"] },
+  },
+  "sources-finding": {
+    about: "Nothing yet", route: MOVIE, asked: [ask("quick", "waiting"), ask("slow", "waiting")],
+    sources: { phase: "fetching", addons: ["waiting", "waiting"] },
+  },
+  "sources-streaming": {
+    about: "First results, others on the way", route: MOVIE,
+    asked: [ask("quick", "done", SOURCES.quick()), ask("slow", "waiting")],
+    sources: { phase: "fetching", addons: ["done", "waiting"] },
+  },
+  "sources-timeout": {
+    about: "One addon was too slow", route: MOVIE,
+    asked: [ask("quick", "done", SOURCES.quick()), ask("slow", "timeout", [], late)],
+    sources: { phase: "complete", addons: ["done", "timeout"] },
+  },
+  "sources-enough": {
+    about: "Enough found, so a slow addon was skipped", route: MOVIE,
+    asked: [ask("quick", "done", SOURCES.quick()), ask("slow", "skipped", SOURCES.slow())],
+    sources: { phase: "enough", addons: ["done", "skipped"] },
+  },
+  "sources-hidden": {
+    about: "Filters hide everything", route: MOVIE,
+    asked: [ask("quick", "done", SOURCES.quick().map((s) => ({ ...s, hiddenBy: "File size" })))],
+    sources: { phase: "complete", addons: ["done"] },
+  },
+  "sources-none": {
+    about: "Every addon answered with nothing", route: MOVIE,
+    asked: [ask("quick", "empty"), ask("slow", "empty")],
+    sources: { phase: "complete", addons: ["empty", "empty"] },
+  },
+  "sources-all-failed": {
+    about: "Every addon failed", route: MOVIE,
+    asked: [ask("quick", "error", [], broken), ask("slow", "timeout", [], late)],
+    sources: { phase: "complete", addons: ["error", "timeout"] },
+  },
+  "sources-unplayable": {
+    about: "Only sources this version cannot play", route: MOVIE,
+    asked: [ask("quick", "done", SOURCES.slow().slice(2))],
+    sources: { phase: "complete", addons: ["done"] },
+  },
+
+  "player-choosing": { about: "Looking for the best source", route: "/player", phase: "choosing" },
+  "player-opening": { about: "Opening it", route: "/player", phase: "opening" },
+  "player-fallback": {
+    about: "The first source failed", route: "/player", phase: "fallback", player: { attempt: 2 },
+  },
+  "player-playing": { about: "Playing", route: "/player", phase: "playing" },
+  "player-paused": {
+    about: "Paused", route: "/player", phase: "paused", player: { paused: true },
+  },
+  "player-buffering": {
+    about: "Waiting for data", route: "/player", phase: "buffering",
+    player: { bufferingPercent: 40 },
+  },
+  "player-switching": {
+    about: "Changing quality while the old video plays", route: "/player", phase: "switching",
+  },
+  "player-reconnecting": {
+    about: "The connection was lost", route: "/player", phase: "reconnecting",
+  },
+  "player-notice": {
+    about: "A switch did not work", route: "/player", phase: "playing",
+    player: { notice: "The server did not respond in time." },
+  },
+  "player-chosen-failed": {
+    about: "The chosen source failed", route: "/player", phase: "failed",
+    player: { offeredStreamId: "offered" },
+  },
+  "player-all-failed": { about: "Every source failed", route: "/player", phase: "failed" },
+  "player-next-soon": {
+    about: "The next episode is about to start", route: "/player", phase: "playing",
+    player: {
+      positionMs: 6_700_000,
+      next: { videoId: "e1-2", label: "S1 E2 · Weather Permitting", startsInMs: 8000 },
+    },
+  },
+  "player-ended": { about: "The end", route: "/player", phase: "ended" },
+  "player-ended-next": {
+    about: "The end, with another episode", route: "/player", phase: "ended",
+    player: { next: { videoId: "e1-2", label: "S1 E2 · Weather Permitting", startsInMs: null } },
+  },
+
+  addons: { about: "Some addons", route: "/addons" },
+  "addons-none": { about: "None installed", route: "/addons", addons: [], catalogs: [], plans: [] },
+  "addons-health": {
+    about: "Unreachable, changed and waiting for its settings", route: "/addons",
+    addons: [
+      addon("a", "Gone Quiet", { health: "unreachable" }),
+      addon("b", "Grown", { health: "changed", resources: ["stream", "subtitles"], order: 2 }),
+      addon("c", "Undecided", { health: "needsConfiguration", configurable: true, order: 3 }),
+    ],
+  },
+} satisfies Record<string, Scenario>;
+
+export type ScenarioName = keyof typeof all;
+export const scenarios: Record<ScenarioName, Scenario> = all;
+export { CATALOGS };

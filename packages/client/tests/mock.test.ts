@@ -1,0 +1,111 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { createClient, type Client } from "../src/index.ts";
+import { mockTransport, scenarios, type ScenarioName } from "../src/mock/index.ts";
+
+beforeEach(() => void vi.useFakeTimers());
+afterEach(() => void vi.useRealTimers());
+
+async function start(name: ScenarioName): Promise<Client> {
+  const client = createClient(mockTransport(name));
+  await vi.advanceTimersByTimeAsync(50);
+  return client;
+}
+
+/** Opens what the scenario's page would open. */
+async function visit(client: Client, route: string) {
+  const [, page, first = "", second = ""] = route.split("/").map(decodeURIComponent);
+  const ignore = () => {};
+  if (page === "") client.getHome().catch(ignore);
+  if (page === "search") client.search(first).catch(ignore);
+  if (page === "title") {
+    const video = route.split("/")[4] ?? null;
+    client.getMeta(first, second).catch(ignore);
+    client.openStreamSession(first, second, video, "Title").catch(ignore);
+  }
+  await vi.advanceTimersByTimeAsync(4000);
+}
+
+test("every scenario starts and reaches its state", async () => {
+  for (const [name, scenario] of Object.entries(scenarios)) {
+    const client = await start(name as ScenarioName);
+    await visit(client, scenario.route);
+    expect(client.state().ready, name).toBe(true);
+    if (scenario.phase) expect(client.state().player.phase, name).toBe(scenario.phase);
+    if (scenario.rows) {
+      const { page, statuses } = scenario.rows;
+      const seen = client.state().rows[page]?.map((row) => row.status);
+      expect(seen, name).toEqual(statuses);
+    }
+    if (scenario.sources) {
+      const session = Object.values(client.state().sessions)[0];
+      expect(session?.phase, name).toBe(scenario.sources.phase);
+      expect(session?.addons.map((addon) => addon.status), name).toEqual(scenario.sources.addons);
+    }
+  }
+});
+
+async function playing(client: Client) {
+  const session = await soon(client.openStreamSession("movie", "m1", null, "Film"));
+  await vi.advanceTimersByTimeAsync(3000);
+  await client.playBest(session.sessionId, null);
+  expect(client.state().player.phase).toBe("choosing");
+  await vi.advanceTimersByTimeAsync(2000);
+  return session.sessionId;
+}
+
+async function soon<T>(result: Promise<T>): Promise<T> {
+  await vi.advanceTimersByTimeAsync(1000);
+  return result;
+}
+
+test("the mock plays, pauses, seeks, switches and fails like the engine", async () => {
+  const client = await start("home");
+  const player = () => client.state().player;
+  const sessionId = await playing(client);
+  expect(player().phase).toBe("playing");
+  expect(player().title?.name).toBeTruthy();
+  const before = player().positionMs;
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(player().positionMs - before).toBeGreaterThanOrEqual(1500);
+  expect(player().positionMs - before).toBeLessThanOrEqual(2500);
+
+  await client.setPaused(true);
+  const paused = player().positionMs;
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(player()).toMatchObject({ phase: "paused", paused: true, positionMs: paused });
+  await client.setPaused(false);
+
+  await client.seek(600_000);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(player().positionMs).toBeGreaterThanOrEqual(600_000);
+
+  const first = player().streamId;
+  await client.setQuality(720);
+  expect(player().phase).toBe("switching");
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(player().phase).toBe("playing");
+  expect(player().streamId).not.toBe(first);
+  expect(player().positionMs).toBeGreaterThanOrEqual(600_000);
+
+  const dead = client.state().sessions[sessionId]?.streams.find((s) => s.name?.includes("dead"));
+  await client.stop();
+  expect(player()).toMatchObject({ phase: "idle", sessionId: null, title: null });
+  await client.playStream(sessionId, dead?.streamId ?? "");
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(player().phase).toBe("failed");
+  expect(player().offeredStreamId).toBeTruthy();
+  await client.tryNext();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(player().phase).toBe("playing");
+});
+
+test("the mock installs only what was reviewed", async () => {
+  const client = await start("addons-none");
+  const text = "https://good.example/manifest.json";
+  const seen = await soon(client.inspectAddon(text));
+  expect(client.state().addons).toEqual([]);
+  await soon(client.installAddon(text));
+  expect(client.state().addons.map((addon) => addon.name)).toEqual([seen.name]);
+  const again = client.installAddon(text).catch((error: unknown) => error);
+  expect(await soon(again)).toMatchObject({ code: "alreadyInstalled" });
+});
