@@ -1350,10 +1350,35 @@ async fn ending_before_the_first_frame_is_a_failure() {
     // Further than this shorter cut goes.
     r.engine().play_best(title, 5000.0);
     settle().await;
-    r.duration(4000.0).await;
-    r.end().await;
+    let (load_id, seconds) = (1, 4000.0);
+    r.send(Event::Duration { load_id, seconds });
+    r.send(Event::Ended { load_id });
+    settle().await;
     assert_eq!(r.now().phase, Phase::Fallback);
     assert_eq!((r.loaded().len(), r.last_start()), (2, 5000.0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cut_that_ends_before_the_position_is_a_failure() {
+    // The last one is long enough to show a picture, but not to go on watching.
+    for length in [4000.0, 5000.0, 5000.5] {
+        let r = rig();
+        let title = r.simple(&["1080p a", "1080p b"]);
+        settle().await;
+        r.engine().play_best(title, 5000.0);
+        settle().await;
+        // mpv still shows a picture before it notices the end.
+        let (load_id, seconds) = (1, length);
+        r.send(Event::Opened { load_id });
+        r.send(Event::Duration { load_id, seconds });
+        r.send(Event::FirstFrame { load_id });
+        r.send(Event::Ended { load_id });
+        settle().await;
+        let now = r.now();
+        assert_eq!((now.phase, now.duration_ms), (Phase::Fallback, None));
+        assert_eq!((r.loaded().len(), r.last_start()), (2, 5000.0));
+        assert!(now.failures[0].message.contains("shorter"), "{now:?}");
+    }
 }
 
 fn without(word: &str) -> Filters {

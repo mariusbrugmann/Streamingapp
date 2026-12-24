@@ -76,6 +76,27 @@ async fn cut_connection_resumes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_shorter_cut_is_passed_over() {
+    let routes = HashMap::from([
+        ("/short", Route::Clip(clip(20, 180, 200))),
+        ("/long", Route::Clip(clip(60, 180, 200))),
+    ]);
+    let site = Site::start(routes, Link::default());
+    let sources = [("1080p", site.url("/short")), ("720p", site.url("/long"))];
+    let setup = Setup::new();
+    let title = title(&sources, Quality::Auto, false).await;
+    setup.engine.play_best(title, 40.0);
+    let playing = setup
+        .until("picture", 10, |s| s.phase == Phase::Playing)
+        .await;
+    assert_eq!(playing.failures.len(), 1, "{playing:?}");
+    assert!(
+        (40_000..43_000).contains(&playing.position_ms),
+        "{playing:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn switches_quality() {
     let routes = HashMap::from([
         ("/small", Route::Clip(clip(20, 180, 200))),

@@ -293,6 +293,70 @@ async fn a_failed_source_does_not_lose_the_position() {
     assert_eq!(seconds(saved(&r.dir, "movie", "m", "m")), 100);
 }
 
+/// What mpv really reports when it has to begin after the end of a file.
+fn too_short(r: &Rig) {
+    let load_id = loaded(r).len() as u64;
+    r.say(PlayerEvent::Opened { load_id });
+    r.say(PlayerEvent::Position {
+        load_id,
+        seconds: 5000.0,
+    });
+    r.say(PlayerEvent::Duration {
+        load_id,
+        seconds: 4800.0,
+    });
+    r.say(PlayerEvent::FirstFrame { load_id });
+    r.say(PlayerEvent::Ended { load_id });
+}
+
+#[tokio::test]
+async fn a_shorter_cut_does_not_lose_the_position() {
+    for all_are_short in [true, false] {
+        let r = rig();
+        let _addon = library(&r).await;
+        watched_to(&r, 5000).await;
+        tokio::time::resume();
+        let id = open(&r, "movie", "m", None).await.session_id;
+        complete(&r, &id).await;
+        r.play(&id).await;
+        too_short(&r);
+        player(&r, |p| p.phase != PlayerPhase::Opening).await;
+        if all_are_short {
+            for _ in 0..8 {
+                too_short(&r);
+                a_while().await;
+            }
+            player(&r, |p| p.phase == PlayerPhase::Failed).await;
+        }
+        stop(&r).await;
+        let state = saved(&r.dir, "movie", "m", "m").unwrap();
+        assert_eq!((state.watched, state.position_ms), (false, 5_000_000));
+    }
+}
+
+/// The real app has several threads, on which two commands and the news can meet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn playing_twice_at_once_does_not_block() {
+    let r = rig();
+    let _addon = library(&r).await;
+    let id = open(&r, "movie", "m", None).await.session_id;
+    complete(&r, &id).await;
+    let (done, finished) = std::sync::mpsc::channel();
+    // A blocked app would also block a timer in the same runtime.
+    std::thread::spawn(move || {
+        let limit = Duration::from_secs(20);
+        if finished.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("the app is stuck");
+            std::process::exit(1);
+        }
+    });
+    for _ in 0..1500 {
+        r.ok(json!({"type": "playBest", "sessionId": id, "quality": null}))
+            .await;
+    }
+    done.send(()).unwrap();
+}
+
 const FILM: &str = r#"{"metaKind": "movie", "metaId": "m"}"#;
 
 /// A command about the film or the series.

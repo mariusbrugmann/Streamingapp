@@ -19,15 +19,15 @@ export const SECONDS = 200;
 
 const folder = join(tmpdir(), "test-addon");
 
-function makeVideo(lines) {
+function makeVideo(lines, seconds = SECONDS) {
   mkdirSync(folder, { recursive: true });
-  const path = join(folder, `${lines}-${SECONDS}.mkv`);
+  const path = join(folder, `${lines}-${seconds}.mkv`);
   if (existsSync(path)) return path;
   const size = `${Math.round((lines * 16) / 9 / 2) * 2}x${lines}`;
   execFileSync("ffmpeg", [
     "-loglevel", "error", "-y",
-    "-f", "lavfi", "-i", `testsrc2=duration=${SECONDS}:size=${size}:rate=24`,
-    "-f", "lavfi", "-i", `sine=duration=${SECONDS}`,
+    "-f", "lavfi", "-i", `testsrc2=duration=${seconds}:size=${size}:rate=24`,
+    "-f", "lavfi", "-i", `sine=duration=${seconds}`,
     "-c:v", "libx264", "-preset", "ultrafast", "-g", "24", "-c:a", "aac", "-shortest", path,
   ]);
   return path;
@@ -125,7 +125,7 @@ function sendVideo(request, response, path) {
 
 /** Returns the address to install and a function that stops the server. */
 export async function startAddon(port = 7123) {
-  const videos = { "1080.mkv": makeVideo(1080), "720.mkv": makeVideo(720) };
+  const videos = { "1080.mkv": makeVideo(1080), "720.mkv": makeVideo(720), "short.mkv": makeVideo(720, 60) };
   const origin = `http://127.0.0.1:${port}`;
   const known = answers(origin);
   const subtitles = ["eng", "ger"].map((lang) => ({
@@ -139,6 +139,8 @@ export async function startAddon(port = 7123) {
     heard: [],
     /** It takes those messages, but never answers them. */
     hangs: false,
+    /** The best-looking source is a version of one minute. */
+    offersShort: false,
     stop() {
       server.closeAllConnections();
       server.close();
@@ -166,6 +168,11 @@ export async function startAddon(port = 7123) {
     }
     const answer = resource ? { success: true }
       : inside.startsWith("/subtitles/") ? { subtitles } : known[inside] ?? search(inside, all);
+    if (addon.offersShort && answer?.streams) {
+      answer.streams[0] = {
+        name: "Short 1080p WEB-DL cached", url: `${origin}/${KEY}/video/short.mkv`,
+      };
+    }
     response.writeHead(answer ? 200 : 404, { "Content-Type": "application/json" });
     response.end(JSON.stringify(answer ?? { error: "not found" }));
   });

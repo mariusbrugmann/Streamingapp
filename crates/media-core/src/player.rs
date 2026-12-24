@@ -185,6 +185,8 @@ pub enum FailReason {
     NotVideo,
     #[error("This source is a short placeholder, not the title.")]
     Placeholder,
+    #[error("This version is shorter, and ends before your place in it.")]
+    TooShort,
     #[error("The connection was lost.")]
     ConnectionLost,
     #[error("The torrent could not be opened.")]

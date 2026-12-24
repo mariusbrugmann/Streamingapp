@@ -85,19 +85,29 @@ impl Recorder {
         }
     }
 
-    /// Must be called for every change. `watching` is asked once per video.
-    pub fn follow(&self, now: &PlaybackSnapshot, watching: impl FnOnce(&str) -> Option<Watching>) {
+    /// Must be called for every change. `watching` is only asked about a new video.
+    pub fn follow(&self, now: &PlaybackSnapshot, watching: impl Fn(&str) -> Option<Watching>) {
+        let is_new =
+            |s: &Option<Sitting>| s.as_ref().map(|s| &s.session_id) != now.session_id.as_ref();
+        let mut found = None;
         let mut current = lock(&self.sitting);
-        if current.as_ref().map(|s| &s.session_id) != now.session_id.as_ref() {
+        if is_new(&current) {
+            // It locks the open titles. Whoever starts a video holds those, and then waits for
+            // `sitting`, so it must be free meanwhile.
+            drop(current);
+            found = now.session_id.as_deref().and_then(&watching);
+            current = lock(&self.sitting);
+        }
+        if is_new(&current) {
             if let Some(mut old) = current.take() {
                 self.save(&mut old);
                 let stop = old.signal.stop();
                 self.tell(&old, stop);
             }
-            *current = now.session_id.as_ref().map(|id| {
-                let watching = watching(id).filter(|w| w.info.kind != "tv");
-                Sitting::new(id, watching)
-            });
+            *current = now
+                .session_id
+                .as_ref()
+                .map(|id| Sitting::new(id, found.filter(|w| w.info.kind != "tv")));
         }
         if let Some(sitting) = current.as_mut().filter(|sitting| !sitting.left) {
             match sitting.take(now) {
@@ -186,8 +196,18 @@ impl Sitting {
         self.playing =
             matches!(phase, PlaybackPhase::Playing | PlaybackPhase::Switching) && !now.paused;
         self.position_ms = now.position_ms;
-        // Unknown while another source opens, which is about as long.
-        self.duration_ms = now.duration_ms.or(self.duration_ms);
+        // That of a source which never showed a picture says nothing about this video.
+        let shown = matches!(
+            phase,
+            PlaybackPhase::Playing
+                | PlaybackPhase::Paused
+                | PlaybackPhase::Buffering
+                | PlaybackPhase::Switching
+                | PlaybackPhase::Ended
+        );
+        if shown && now.duration_ms.is_some() {
+            self.duration_ms = now.duration_ms;
+        }
         let ended = phase == PlaybackPhase::Ended;
         let just_paused = now.paused && !self.paused;
         let just_ended = ended && !self.ended;

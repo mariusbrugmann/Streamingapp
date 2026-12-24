@@ -822,15 +822,20 @@ impl Worker {
                     .title
                     .runtime
                     .is_some_and(|runtime| runtime > PLACEHOLDER_IF_RUNTIME_OVER);
-                if long_title && seconds > 0.0 && seconds < PLACEHOLDER_UNDER {
-                    // Time spent in the placeholder does not count.
-                    current.position = current.began_at;
-                    if current.switch.is_some() {
-                        return self.lost(FailReason::Placeholder);
-                    }
-                    return self.source_failed(FailReason::Placeholder);
+                let reason = if long_title && seconds > 0.0 && seconds < PLACEHOLDER_UNDER {
+                    FailReason::Placeholder
+                } else if matches!(current.stage, Stage::Starting { .. }) && current.is_too_short()
+                {
+                    FailReason::TooShort
+                } else {
+                    return Publish::Now;
+                };
+                // Time spent in a placeholder does not count.
+                current.position = current.began_at;
+                if current.switch.is_some() {
+                    return self.lost(reason);
                 }
-                Publish::Now
+                self.source_failed(reason)
             }
             PlayerEvent::Buffering { buffering, .. } => {
                 current.buffering = buffering;
@@ -860,6 +865,14 @@ impl Worker {
             }
             PlayerEvent::Ended { .. } if matches!(current.stage, Stage::Starting { .. }) => {
                 self.source_failed(FailReason::NotVideo)
+            }
+            // Its length can become known late.
+            PlayerEvent::Ended { .. }
+                if current.is_too_short() && current.position + 1.0 >= current.began_at =>
+            {
+                current.position = current.began_at;
+                current.switch = None;
+                self.source_failed(FailReason::TooShort)
             }
             PlayerEvent::Ended { .. } if current.ended_early() => {
                 self.lost(FailReason::ConnectionLost)
@@ -987,6 +1000,8 @@ impl Worker {
         let Some(current) = &mut self.current else {
             return Publish::No;
         };
+        // The next one can be another cut.
+        current.duration = None;
         if let Some(source) = current.source.take() {
             let id = &source.candidate.stream_id;
             current.failures.retain(|failure| failure.stream_id != *id);
@@ -1474,6 +1489,17 @@ impl Current {
     fn ended_early(&self) -> bool {
         self.duration
             .is_some_and(|duration| duration - self.position > END_TOLERANCE)
+    }
+
+    /// Whether the file ends before the place where it had to begin, or right after it. mpv
+    /// shows a picture then all the same, and reports the end.
+    fn is_too_short(&self) -> bool {
+        // The same file, opened again after its connection broke close to the end, is fine.
+        self.began_at > 0.0
+            && self.stopped_near_end_at.is_none()
+            && self
+                .duration
+                .is_some_and(|all| all > 0.0 && all <= self.began_at + 1.0)
     }
 
     fn use_quality(&mut self, quality: Quality) {

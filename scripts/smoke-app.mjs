@@ -413,6 +413,21 @@ try {
     await close();
   });
 
+  await step("passes over a version that is too short to go on with", async () => {
+    addon.hangs = false;
+    addon.offersShort = true;
+    page = await launch();
+    await button(page, "Resume Test film").click();
+    await picture(page);
+    await sleep(1500);
+    await wake(page);
+    expect(await position(page)).toBeGreaterThan(100);
+    await button(page, "Sources").click();
+    await ready(page.getByText("This version is shorter", { exact: false }).first()).toBeVisible();
+    look("too-short");
+    await close();
+  }, { goOn: true });
+
   await step("opens fully on the screen", async () => {
     page = await launch();
     look("whole-window");
