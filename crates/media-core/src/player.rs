@@ -20,6 +20,31 @@ pub trait Player: Send + Sync {
     fn set_paused(&self, paused: bool) -> Result<(), PlayerError>;
     fn seek_to(&self, seconds: f64) -> Result<(), PlayerError>;
     fn stop(&self) -> Result<(), PlayerError>;
+    /// From 0 to 100.
+    fn set_volume(&self, percent: u8) -> Result<(), PlayerError>;
+    fn set_muted(&self, muted: bool) -> Result<(), PlayerError>;
+    fn set_speed(&self, speed: f64) -> Result<(), PlayerError>;
+    /// Applies to the current file only. `None` turns this kind off.
+    fn select_track(&self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayerError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrackKind {
+    Audio,
+    Subtitle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    /// Unique within its kind.
+    pub id: i64,
+    pub kind: TrackKind,
+    /// The file's own text, which is untrusted.
+    pub label: String,
+    pub language: Option<String>,
+    pub selected: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -64,14 +89,57 @@ impl fmt::Debug for LoadRequest {
     rename_all_fields = "camelCase"
 )]
 pub enum PlayerEvent {
-    Opened { load_id: u64 },
-    FirstFrame { load_id: u64 },
-    Position { load_id: u64, seconds: f64 },
-    Duration { load_id: u64, seconds: f64 },
-    Paused { paused: bool },
-    Buffering { load_id: u64, buffering: bool },
-    Ended { load_id: u64 },
-    Failed { load_id: u64, reason: FailReason },
+    Opened {
+        load_id: u64,
+    },
+    FirstFrame {
+        load_id: u64,
+    },
+    Position {
+        load_id: u64,
+        seconds: f64,
+    },
+    Duration {
+        load_id: u64,
+        seconds: f64,
+    },
+    Paused {
+        paused: bool,
+    },
+    Buffering {
+        load_id: u64,
+        buffering: bool,
+    },
+    /// How much of the pause for loading is over, from 0 to 100.
+    BufferingPercent {
+        load_id: u64,
+        percent: u8,
+    },
+    /// The position up to which the file has been downloaded.
+    Buffered {
+        load_id: u64,
+        until_seconds: f64,
+    },
+    Tracks {
+        load_id: u64,
+        tracks: Vec<Track>,
+    },
+    Volume {
+        percent: u8,
+    },
+    Muted {
+        muted: bool,
+    },
+    Speed {
+        speed: f64,
+    },
+    Ended {
+        load_id: u64,
+    },
+    Failed {
+        load_id: u64,
+        reason: FailReason,
+    },
 }
 
 /// Provides torrents as addresses the player can open.

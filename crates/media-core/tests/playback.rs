@@ -17,7 +17,10 @@ use media_core::{
         Engine, OpenTitle, PlaybackPhase as Phase, PlaybackSnapshot, TitleOpener,
         choose::next_video,
     },
-    player::{FailReason, LoadRequest, Player, PlayerError, PlayerEvent as Event, TorrentSource},
+    player::{
+        FailReason, LoadRequest, Player, PlayerError, PlayerEvent as Event, TorrentSource, Track,
+        TrackKind,
+    },
     prepare::Preparer,
     probe::ProbeOk,
     ranking::{Filters, Quality, RankContext},
@@ -72,6 +75,22 @@ impl Player for FakePlayer {
     }
     fn stop(&self) -> Result<(), PlayerError> {
         self.called("stop".into());
+        Ok(())
+    }
+    fn set_volume(&self, percent: u8) -> Result<(), PlayerError> {
+        self.called(format!("volume {percent}"));
+        Ok(())
+    }
+    fn set_muted(&self, muted: bool) -> Result<(), PlayerError> {
+        self.called(format!("muted {muted}"));
+        Ok(())
+    }
+    fn set_speed(&self, speed: f64) -> Result<(), PlayerError> {
+        self.called(format!("speed {speed}"));
+        Ok(())
+    }
+    fn select_track(&self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayerError> {
+        self.called(format!("{kind:?} {id:?}"));
         Ok(())
     }
 }
@@ -1592,4 +1611,196 @@ async fn reopening_waits_briefly() {
     r.engine().stop();
     wait_ms(1000).await;
     assert_eq!((r.now().phase, r.loaded().len()), (Phase::Idle, 1));
+}
+
+fn track(kind: TrackKind, id: i64, language: &str, selected: bool) -> Track {
+    Track {
+        id,
+        kind,
+        label: format!("{language} {id}"),
+        language: (!language.is_empty()).then(|| language.to_owned()),
+        selected,
+    }
+}
+
+impl Rig {
+    fn calls(&self) -> Vec<String> {
+        self.player.calls.lock().unwrap().clone()
+    }
+
+    /// Reports the latest load's tracks: English and German sound, English subtitles.
+    async fn tracks(&self) {
+        let load_id = self.loaded().len() as u64;
+        let tracks = vec![
+            track(TrackKind::Audio, 1, "eng", true),
+            track(TrackKind::Audio, 2, "deu", false),
+            track(TrackKind::Subtitle, 1, "eng", true),
+        ];
+        self.send(Event::Tracks { load_id, tracks });
+        settle().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn controls_reach_the_player_and_snapshot() {
+    let r = rig();
+    let start = r.now();
+    assert_eq!((start.volume, start.muted, start.speed), (100, false, 1.0));
+    r.engine().set_volume(40);
+    r.engine().set_muted(true);
+    settle().await;
+    r.playing(&["1080p"], 5.0).await;
+    r.tracks().await;
+    r.engine().set_speed(1.5);
+    r.engine().select_track(TrackKind::Audio, Some(2));
+    r.engine().select_track(TrackKind::Subtitle, None);
+    settle().await;
+    let want = [
+        "volume 40",
+        "muted true",
+        "speed 1.5",
+        "Audio Some(2)",
+        "Subtitle None",
+    ];
+    assert_eq!(r.calls(), want);
+    r.send(Event::Volume { percent: 41 });
+    r.send(Event::Muted { muted: true });
+    r.send(Event::Speed { speed: 1.5 });
+    settle().await;
+    let now = r.now();
+    assert_eq!((now.volume, now.muted, now.speed), (41, true, 1.5));
+    assert_eq!(now.tracks.len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn out_of_range_values_are_limited() {
+    let r = rig();
+    r.engine().set_volume(150);
+    for speed in [9.0, 0.01, f64::NAN] {
+        r.engine().set_speed(speed);
+    }
+    settle().await;
+    assert_eq!(
+        r.calls(),
+        ["volume 100", "speed 4", "speed 0.25", "speed 1"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn speed_resets_for_a_new_title() {
+    let r = rig();
+    r.playing(&["1080p", "720p"], 600.0).await;
+    r.send(Event::Speed { speed: 2.0 });
+    r.fail().await;
+    r.first_frame().await;
+    r.engine().set_quality(Quality::Fixed(720));
+    wait_ms(500).await;
+    assert!(
+        !r.calls().iter().any(|c| c.starts_with("speed")),
+        "same title"
+    );
+    r.play(&["1080p"]).await;
+    assert!(r.calls().contains(&"speed 1".to_owned()));
+
+    // The next episode is part of the same evening.
+    let r = rig();
+    r.episode(3000.0, true).await;
+    r.send(Event::Speed { speed: 2.0 });
+    r.engine().play_next();
+    wait_ms(100).await;
+    assert_eq!(r.loaded().len(), 2);
+    assert!(!r.calls().iter().any(|c| c.starts_with("speed")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn chosen_languages_survive_a_source_change() {
+    let r = rig();
+    r.episode(3000.0, true).await;
+    r.tracks().await;
+    r.engine().select_track(TrackKind::Audio, Some(2));
+    r.engine().select_track(TrackKind::Subtitle, None);
+    settle().await;
+    let chosen = ["Audio Some(2)", "Subtitle None"];
+    let picks = |r: &Rig| -> Vec<String> {
+        let calls = r.calls().into_iter();
+        calls
+            .filter(|c| c.starts_with("Audio") || c.starts_with("Subtitle"))
+            .collect()
+    };
+    r.fail().await;
+    r.tracks().await;
+    r.tracks().await;
+    assert_eq!(picks(&r), [chosen, chosen].concat(), "once per file");
+    r.first_frame().await;
+    r.engine().play_next();
+    wait_ms(100).await;
+    r.tracks().await;
+    assert_eq!(picks(&r), [chosen, chosen, chosen].concat());
+    // Another title starts fresh.
+    r.play(&["1080p"]).await;
+    r.tracks().await;
+    assert_eq!(picks(&r).len(), 6);
+}
+
+#[tokio::test(start_paused = true)]
+async fn missing_language_keeps_the_files_default() {
+    let r = rig();
+    r.playing(&["1080p"], 600.0).await;
+    r.tracks().await;
+    r.engine().select_track(TrackKind::Audio, Some(2));
+    settle().await;
+    r.fail().await;
+    let load_id = r.loaded().len() as u64;
+    let tracks = vec![track(TrackKind::Audio, 1, "eng", true)];
+    r.send(Event::Tracks { load_id, tracks });
+    settle().await;
+    assert_eq!(
+        r.calls().iter().filter(|c| c.starts_with("Audio")).count(),
+        1
+    );
+    assert_eq!(r.now().tracks.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_choice_means_no_track_command() {
+    let r = rig();
+    r.playing(&["1080p"], 600.0).await;
+    r.tracks().await;
+    r.fail().await;
+    r.tracks().await;
+    assert!(r.calls().is_empty(), "{:?}", r.calls());
+}
+
+#[tokio::test(start_paused = true)]
+async fn buffer_updates_share_the_position_limit() {
+    let r = rig();
+    r.playing(&["1080p"], 1.0).await;
+    let before = r.now().revision;
+    for n in 0..100 {
+        let until_seconds = 10.0 + f64::from(n);
+        r.send(Event::Buffered {
+            load_id: 1,
+            until_seconds,
+        });
+        wait_ms(10).await;
+    }
+    let updates = r.now().revision - before;
+    assert!((3..=5).contains(&updates), "{updates}");
+    assert!(r.now().buffered_ms > 80_000);
+    r.send(Event::Buffering {
+        load_id: 1,
+        buffering: true,
+    });
+    r.send(Event::BufferingPercent {
+        load_id: 1,
+        percent: 30,
+    });
+    wait_ms(260).await;
+    assert_eq!(r.now().buffering_percent, Some(30));
+    r.send(Event::Buffering {
+        load_id: 1,
+        buffering: false,
+    });
+    settle().await;
+    assert_eq!(r.now().buffering_percent, None);
 }

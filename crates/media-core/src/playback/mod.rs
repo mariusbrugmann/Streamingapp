@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     history::{StartHistory, StartTiming},
     model::Video,
-    player::{Player, PlayerEvent, TorrentSource},
+    player::{Player, PlayerEvent, TorrentSource, Track, TrackKind},
     prepare::Preparer,
     ranking::{Quality, RankContext},
     router::StreamSession,
@@ -84,6 +84,14 @@ pub struct PlaybackSnapshot {
     pub max_attempts: u32,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
+    /// The position up to which the video has been downloaded.
+    pub buffered_ms: u64,
+    /// Only while the phase is `Buffering`.
+    pub buffering_percent: Option<u8>,
+    pub volume: u8,
+    pub muted: bool,
+    pub speed: f64,
+    pub tracks: Vec<Track>,
     /// Every source that failed for this title, in order.
     pub failures: Vec<StreamFailure>,
     /// What [`Engine::try_next`] would play.
@@ -114,6 +122,10 @@ enum Command {
     Stop,
     SetPaused(bool),
     SeekTo(f64),
+    SetVolume(u8),
+    SetMuted(bool),
+    SetSpeed(f64),
+    SelectTrack(TrackKind, Option<i64>),
     SetQuality(Quality),
     SwitchStream(String),
     SetSeries(Series),
@@ -171,6 +183,27 @@ impl Engine {
 
     pub fn seek_to(&self, seconds: f64) {
         self.send(Command::SeekTo(seconds));
+    }
+
+    /// Limited to 100.
+    pub fn set_volume(&self, percent: u8) {
+        self.send(Command::SetVolume(percent.min(100)));
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.send(Command::SetMuted(muted));
+    }
+
+    /// Limited to between 0.25 and 4. Lasts for the title and the episodes after it.
+    pub fn set_speed(&self, speed: f64) {
+        let speed = if speed.is_nan() { 1.0 } else { speed };
+        self.send(Command::SetSpeed(speed.clamp(0.25, 4.0)));
+    }
+
+    /// `None` turns this kind off. The language is kept when the source changes, and for
+    /// the episodes after this one.
+    pub fn select_track(&self, kind: TrackKind, id: Option<i64>) {
+        self.send(Command::SelectTrack(kind, id));
     }
 
     /// Moves to the best source at this quality, at the same position. Applies to the

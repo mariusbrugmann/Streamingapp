@@ -6,6 +6,7 @@ use common::*;
 use media_core::player::{
     LoadRequest, Player, PlayerError,
     PlayerEvent::{self, Failed, FirstFrame, Opened, Position},
+    Track, TrackKind,
 };
 
 #[test]
@@ -173,4 +174,82 @@ fn starts_at_position() {
         unreachable!()
     };
     assert!((seconds - 1.5).abs() < 0.5, "{seconds}");
+}
+
+fn tracks(events: &Events, wanted: impl Fn(&[Track]) -> bool) -> Vec<Track> {
+    let seen =
+        events.wait_for(|e| matches!(e, PlayerEvent::Tracks { tracks, .. } if wanted(tracks)));
+    match seen.last() {
+        Some(PlayerEvent::Tracks { tracks, .. }) => tracks.clone(),
+        _ => unreachable!("wait_for ends with the wanted event"),
+    }
+}
+
+fn selected(tracks: &[Track], kind: TrackKind) -> Option<i64> {
+    tracks
+        .iter()
+        .find(|t| t.kind == kind && t.selected)
+        .map(|t| t.id)
+}
+
+#[test]
+fn lists_and_selects_tracks() {
+    let server = Server::start();
+    let (player, rx) = player();
+    let load = || player.load(&request(&server.url("/tracks.mkv"))).unwrap();
+    load();
+    let all = tracks(&rx, |t| {
+        t.len() == 4 && selected(t, TrackKind::Audio) == Some(1)
+    });
+    let about: Vec<_> = all
+        .iter()
+        .map(|t| (t.kind, t.label.as_str(), t.language.as_deref()))
+        .collect();
+    assert_eq!(
+        about,
+        [
+            (TrackKind::Audio, "eng", Some("eng")),
+            (TrackKind::Audio, "Kommentar, \"alt\"", Some("ger")),
+            (TrackKind::Subtitle, "eng", Some("eng")),
+            (TrackKind::Subtitle, "Track 2", None),
+        ]
+    );
+    player.select_track(TrackKind::Audio, Some(2)).unwrap();
+    tracks(&rx, |t| selected(t, TrackKind::Audio) == Some(2));
+    player.select_track(TrackKind::Subtitle, Some(2)).unwrap();
+    tracks(&rx, |t| selected(t, TrackKind::Subtitle) == Some(2));
+    player.select_track(TrackKind::Subtitle, None).unwrap();
+    tracks(&rx, |t| selected(t, TrackKind::Subtitle).is_none());
+    // The choice belongs to that file.
+    let id = load();
+    rx.wait_for(first_frame(id));
+    player.set_volume(99).unwrap();
+    let seen = rx.collect_for(Duration::from_millis(500));
+    let changed = seen.iter().any(|e| {
+        matches!(
+            e, PlayerEvent::Tracks { tracks, .. } if selected(tracks, TrackKind::Audio) == Some(2)
+        )
+    });
+    assert!(!changed, "{seen:?}");
+}
+
+#[test]
+fn volume_and_speed_are_reported() {
+    let (player, rx) = player();
+    player.set_volume(35).unwrap();
+    rx.wait_for(|e| *e == PlayerEvent::Volume { percent: 35 });
+    player.set_muted(true).unwrap();
+    rx.wait_for(|e| *e == PlayerEvent::Muted { muted: true });
+    player.set_speed(1.5).unwrap();
+    rx.wait_for(|e| *e == PlayerEvent::Speed { speed: 1.5 });
+}
+
+#[test]
+fn reports_what_is_downloaded() {
+    let server = Server::start();
+    let (player, rx) = player();
+    player.load(&request(&server.url("/clip.mkv"))).unwrap();
+    rx.wait_for(
+        |e| matches!(e, PlayerEvent::Buffered { until_seconds, .. } if *until_seconds > 2.0),
+    );
 }

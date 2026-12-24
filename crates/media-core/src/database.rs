@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 /// Each entry moves the database up one version. Released entries never change.
 const VERSIONS: [&str; 2] = [
@@ -83,6 +83,31 @@ impl Database {
         Ok(Database(Arc::new(Mutex::new(db))))
     }
 
+    pub fn setting(&self, name: &str) -> Result<Option<String>, DatabaseError> {
+        let db = self.lock();
+        let value = db.query_row(
+            "SELECT CAST(value AS TEXT) FROM settings WHERE name = ?",
+            [name],
+            |row| row.get(0),
+        );
+        Ok(value.optional()?)
+    }
+
+    pub fn set_setting(&self, name: &str, value: &str) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "INSERT INTO settings VALUES (?1, CAST(?2 AS BLOB))
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+            [name, value],
+        )?;
+        Ok(())
+    }
+
+    /// The local date, written `YYYY-MM-DD`.
+    pub fn today(&self) -> Result<String, DatabaseError> {
+        let db = self.lock();
+        Ok(db.query_row("SELECT date('now', 'localtime')", [], |row| row.get(0))?)
+    }
+
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
         // A panic elsewhere cannot leave the connection half-changed: SQLite rolls back.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -139,5 +164,25 @@ mod tests {
         let new = Connection::open(&path).unwrap();
         new.pragma_update(None, "user_version", 99).unwrap();
         assert!(matches!(Database::open(&path), Err(DatabaseError::Newer)));
+    }
+
+    #[test]
+    fn settings_are_kept() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("app.db");
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.setting("volume").unwrap(), None);
+        db.set_setting("volume", "40").unwrap();
+        db.set_setting("volume", "50").unwrap();
+        let reopened = Database::open(&path).unwrap();
+        assert_eq!(reopened.setting("volume").unwrap().as_deref(), Some("50"));
+    }
+
+    #[test]
+    fn today_is_a_date() {
+        let dir = TempDir::new().unwrap();
+        let db = Database::open(&dir.path().join("app.db")).unwrap();
+        let today = db.today().unwrap();
+        assert_eq!((today.len(), &today[4..5], &today[7..8]), (10, "-", "-"));
     }
 }

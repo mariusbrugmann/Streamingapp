@@ -39,6 +39,38 @@ pub fn clip() -> &'static [u8] {
     })
 }
 
+/// The same picture with two audio and two subtitle tracks.
+fn clip_with_tracks() -> &'static [u8] {
+    static CLIP: OnceLock<Vec<u8>> = OnceLock::new();
+    CLIP.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let subtitles = dir.path().join("a.srt");
+        fs::write(&subtitles, "1\n00:00:00,000 --> 00:00:02,000\nHello\n").unwrap();
+        let path = dir.path().join("clip.mkv");
+        let status = Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc=duration=3:size=320x180:rate=25")
+            .args(["-f", "lavfi", "-i", "sine=duration=3", "-i"])
+            .arg(&subtitles)
+            .args([
+                "-map", "0", "-map", "1", "-map", "1", "-map", "2", "-map", "2",
+            ])
+            .args([
+                "-metadata:s:a:0",
+                "language=eng",
+                "-metadata:s:a:1",
+                "language=ger",
+            ])
+            .args(["-metadata:s:a:1", "title=Kommentar, \"alt\""])
+            .args(["-metadata:s:s:0", "language=eng"])
+            .arg(&path)
+            .status()
+            .expect("ffmpeg must be installed");
+        assert!(status.success());
+        fs::read(path).unwrap()
+    })
+}
+
 pub type Requests = Arc<Mutex<Vec<Vec<String>>>>;
 
 pub struct Server {
@@ -101,7 +133,7 @@ fn answer(mut stream: TcpStream, seen: &Requests) -> std::io::Result<()> {
     }
     seen.lock().unwrap().push(headers);
     match path.as_str() {
-        "/clip.mkv" => {}
+        "/clip.mkv" | "/tracks.mkv" => {}
         "/forbidden" => {
             return stream.write_all(
                 b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -119,7 +151,10 @@ fn answer(mut stream: TcpStream, seen: &Requests) -> std::io::Result<()> {
             );
         }
     }
-    let body = clip();
+    let body = match path.as_str() {
+        "/tracks.mkv" => clip_with_tracks(),
+        _ => clip(),
+    };
     let from = start.unwrap_or(0).min(body.len());
     let status = match start {
         Some(_) => format!(

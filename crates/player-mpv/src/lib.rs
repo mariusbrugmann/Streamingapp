@@ -18,7 +18,10 @@ use std::{
 
 use libmpv2::{Format, Mpv};
 use libmpv2_sys as sys;
-use media_core::player::{FailReason, LoadRequest, Player, PlayerError, PlayerEvent};
+use media_core::player::{
+    FailReason, LoadRequest, Player, PlayerError, PlayerEvent, Track, TrackKind,
+};
+use serde_json::Value;
 
 /// Applied to every player. See the design document, section 9.
 const BASE_OPTIONS: &[(&str, &str)] = &[
@@ -35,6 +38,8 @@ const BASE_OPTIONS: &[(&str, &str)] = &[
     ("demuxer-max-back-bytes", "50MiB"),
     ("hwdec", "auto-safe"),
     ("network-timeout", "10"),
+    // Track numbers mean nothing in another file.
+    ("reset-on-next-file", "aid,sid"),
     // After a dropped connection FFmpeg tries again at once, then after 1 and 3 seconds.
     // Its usual limit of 7 would freeze the picture for 11 seconds before another source
     // can take over.
@@ -96,6 +101,13 @@ impl MpvPlayer {
             ("duration", Format::Double),
             ("pause", Format::Flag),
             ("paused-for-cache", Format::Flag),
+            ("cache-buffering-state", Format::Int64),
+            ("demuxer-cache-time", Format::Double),
+            ("volume", Format::Double),
+            ("mute", Format::Flag),
+            ("speed", Format::Double),
+            // As text, mpv writes this list as JSON.
+            ("track-list", Format::String),
         ] {
             mpv.observe_property(name, format, 0).map_err(mpv_error)?;
         }
@@ -152,6 +164,31 @@ impl Player for MpvPlayer {
 
     fn stop(&self) -> Result<(), PlayerError> {
         self.mpv.command("stop", &[]).map_err(mpv_error)
+    }
+
+    fn set_volume(&self, percent: u8) -> Result<(), PlayerError> {
+        self.mpv
+            .set_property("volume", f64::from(percent.min(100)))
+            .map_err(mpv_error)
+    }
+
+    fn set_muted(&self, muted: bool) -> Result<(), PlayerError> {
+        self.mpv.set_property("mute", muted).map_err(mpv_error)
+    }
+
+    fn set_speed(&self, speed: f64) -> Result<(), PlayerError> {
+        self.mpv.set_property("speed", speed).map_err(mpv_error)
+    }
+
+    fn select_track(&self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayerError> {
+        let property = match kind {
+            TrackKind::Audio => "aid",
+            TrackKind::Subtitle => "sid",
+        };
+        let value = id.map_or("no".to_owned(), |id| id.to_string());
+        self.mpv
+            .set_property(property, value.as_str())
+            .map_err(mpv_error)
     }
 }
 
@@ -440,6 +477,14 @@ fn property_event(property: &sys::mpv_event_property, current: Option<u64>) -> O
         sys::mpv_format_MPV_FORMAT_DOUBLE => {
             let seconds = unsafe { *property.data.cast::<f64>() };
             match name.to_bytes() {
+                b"volume" => Some(PlayerEvent::Volume {
+                    percent: seconds.round().clamp(0.0, 100.0) as u8,
+                }),
+                b"speed" => Some(PlayerEvent::Speed { speed: seconds }),
+                b"demuxer-cache-time" => current.map(|load_id| PlayerEvent::Buffered {
+                    load_id,
+                    until_seconds: seconds,
+                }),
                 b"time-pos" => current.map(|load_id| PlayerEvent::Position { load_id, seconds }),
                 b"duration" => current.map(|load_id| PlayerEvent::Duration { load_id, seconds }),
                 _ => None,
@@ -448,6 +493,7 @@ fn property_event(property: &sys::mpv_event_property, current: Option<u64>) -> O
         sys::mpv_format_MPV_FORMAT_FLAG => {
             let on = unsafe { *property.data.cast::<c_int>() } != 0;
             match name.to_bytes() {
+                b"mute" => Some(PlayerEvent::Muted { muted: on }),
                 b"pause" => Some(PlayerEvent::Paused { paused: on }),
                 b"paused-for-cache" => current.map(|load_id| PlayerEvent::Buffering {
                     load_id,
@@ -456,6 +502,50 @@ fn property_event(property: &sys::mpv_event_property, current: Option<u64>) -> O
                 _ => None,
             }
         }
+        sys::mpv_format_MPV_FORMAT_INT64 => {
+            let percent = unsafe { *property.data.cast::<i64>() }.clamp(0, 100);
+            current.map(|load_id| PlayerEvent::BufferingPercent {
+                load_id,
+                percent: percent as u8,
+            })
+        }
+        sys::mpv_format_MPV_FORMAT_STRING => {
+            let text = unsafe { CStr::from_ptr(*property.data.cast::<*const c_char>()) };
+            current.map(|load_id| PlayerEvent::Tracks {
+                load_id,
+                tracks: read_tracks(&text.to_string_lossy()),
+            })
+        }
         _ => None,
     }
+}
+
+fn read_tracks(json: &str) -> Vec<Track> {
+    let list: Vec<Value> = serde_json::from_str(json).unwrap_or_default();
+    let text = |track: &Value, key: &str| {
+        track[key]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_owned)
+    };
+    list.iter()
+        .filter_map(|track| {
+            let kind = match track["type"].as_str()? {
+                "audio" => TrackKind::Audio,
+                "sub" => TrackKind::Subtitle,
+                _ => return None,
+            };
+            let id = track["id"].as_i64()?;
+            let language = text(track, "lang").filter(|language| language != "und");
+            Some(Track {
+                id,
+                kind,
+                label: text(track, "title")
+                    .or_else(|| language.clone())
+                    .unwrap_or_else(|| format!("Track {id}")),
+                language,
+                selected: track["selected"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect()
 }

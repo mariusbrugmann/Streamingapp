@@ -18,7 +18,7 @@ use super::{
 use crate::{
     history::{StartHistory, StartRecord, StartTiming},
     model::{StreamSource, Video},
-    player::{FailReason, LoadRequest, Player, PlayerEvent, TorrentSource},
+    player::{FailReason, LoadRequest, Player, PlayerEvent, TorrentSource, Track, TrackKind},
     ranking::{Candidate, Follow, Quality, RankContext, Ranked},
     router::{AddonStatus, SessionSnapshot},
 };
@@ -59,6 +59,9 @@ pub(super) fn spawn(
         history,
         current: None,
         paused: false,
+        volume: 100,
+        muted: false,
+        speed: 1.0,
         revision: 0,
     };
     let (updates_in, updates) = watch::channel(worker.snapshot());
@@ -72,6 +75,9 @@ struct Worker {
     history: StartHistory,
     current: Option<Current>,
     paused: bool,
+    volume: u8,
+    muted: bool,
+    speed: f64,
     revision: u64,
 }
 
@@ -112,6 +118,34 @@ struct Current {
     notice: Option<String>,
     series: Option<Series>,
     next: Option<Next>,
+    tracks: Vec<Track>,
+    chosen_tracks: ChosenTracks,
+    /// Whether the chosen languages were applied to the current file.
+    tracks_applied: bool,
+    buffered_until: f64,
+    buffering_percent: Option<u8>,
+}
+
+/// What the user picked, by language, because track numbers differ between files.
+#[derive(Clone, Default)]
+struct ChosenTracks {
+    audio: Option<TrackChoice>,
+    subtitle: Option<TrackChoice>,
+}
+
+#[derive(Clone, PartialEq)]
+enum TrackChoice {
+    Off,
+    Language(String),
+}
+
+impl ChosenTracks {
+    fn slot(&mut self, kind: TrackKind) -> &mut Option<TrackChoice> {
+        match kind {
+            TrackKind::Audio => &mut self.audio,
+            TrackKind::Subtitle => &mut self.subtitle,
+        }
+    }
 }
 
 struct Next {
@@ -193,13 +227,14 @@ enum Input {
     Task(Done),
     SourcesChanged,
     TimeUp,
+    PublishDue,
 }
 
 /// Whether a change is worth telling the interface about right now.
 #[derive(PartialEq)]
 enum Publish {
     Now,
-    /// Only the position moved.
+    /// Something that changes many times a second, such as the position.
     Soon,
     No,
 }
@@ -212,6 +247,8 @@ impl Worker {
         updates: watch::Sender<PlaybackSnapshot>,
     ) {
         let mut published = Instant::now();
+        // Set while a change waits, so that the last one is never lost.
+        let mut publish_at = None;
         loop {
             let deadline = self.current.as_ref().and_then(Current::deadline);
             let (tasks, sources) = match &mut self.current {
@@ -228,6 +265,7 @@ impl Worker {
                 done = next_done(tasks) => Input::Task(done),
                 () = changed(sources) => Input::SourcesChanged,
                 () = reached(deadline) => Input::TimeUp,
+                () = reached(publish_at) => Input::PublishDue,
             };
             let publish = match input {
                 Input::Command(command) => self.obey(command),
@@ -239,11 +277,14 @@ impl Worker {
                     Publish::Now
                 }
                 Input::TimeUp => self.time_up(),
+                Input::PublishDue => Publish::Now,
             };
-            let due = publish == Publish::Now
-                || (publish == Publish::Soon && published.elapsed() >= POSITION_EVERY);
-            if due {
+            if publish == Publish::Soon {
+                publish_at = Some(published + POSITION_EVERY);
+            }
+            if publish == Publish::Now || publish_at.is_some_and(|at| at <= Instant::now()) {
                 published = Instant::now();
+                publish_at = None;
                 self.revision += 1;
                 updates.send_replace(self.snapshot());
             }
@@ -258,7 +299,25 @@ impl Worker {
                 title,
                 stream_id,
                 start_seconds,
-            } => return self.play(*title, stream_id, start_seconds),
+            } => {
+                if self.speed != 1.0 {
+                    self.set_speed(1.0);
+                }
+                return self.play(*title, stream_id, start_seconds);
+            }
+            Command::SetVolume(percent) => {
+                // The player reports what it did, so a failure shows as no change.
+                if self.player.set_volume(percent).is_ok() {
+                    self.volume = percent;
+                }
+            }
+            Command::SetMuted(muted) => {
+                if self.player.set_muted(muted).is_ok() {
+                    self.muted = muted;
+                }
+            }
+            Command::SetSpeed(speed) => self.set_speed(speed),
+            Command::SelectTrack(kind, id) => self.select_track(kind, id),
             Command::TryNext => return self.try_next(),
             Command::Stop => self.stop(),
             Command::SetPaused(paused) => self.set_paused(paused),
@@ -324,6 +383,11 @@ impl Worker {
             notice: None,
             series: None,
             next: None,
+            tracks: Vec::new(),
+            chosen_tracks: ChosenTracks::default(),
+            tracks_applied: false,
+            buffered_until: 0.0,
+            buffering_percent: None,
         });
         match (stream_id, picked) {
             (None, _) => self.choose(),
@@ -343,6 +407,7 @@ impl Worker {
         };
         current.open_next();
         let context = current.next_context();
+        let chosen_tracks = current.chosen_tracks.clone();
         let (Some(series), Some(mut title)) = (
             current.series.take(),
             current.next.take().and_then(|next| next.title),
@@ -358,6 +423,7 @@ impl Worker {
         self.play(title, None, 0.0);
         if let Some(current) = &mut self.current {
             current.set_series(series);
+            current.chosen_tracks = chosen_tracks;
         }
         Publish::Now
     }
@@ -435,6 +501,58 @@ impl Worker {
             let _ = self.player.seek_to(seconds);
         }
         Publish::Now
+    }
+
+    fn set_speed(&mut self, speed: f64) {
+        if self.player.set_speed(speed).is_ok() {
+            self.speed = speed;
+        }
+    }
+
+    fn select_track(&mut self, kind: TrackKind, id: Option<i64>) {
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        *current.chosen_tracks.slot(kind) = match id {
+            None => Some(TrackChoice::Off),
+            Some(id) => current
+                .tracks
+                .iter()
+                .find(|track| track.kind == kind && track.id == id)
+                .and_then(|track| track.language.clone())
+                .map(TrackChoice::Language),
+        };
+        // The player reports the new track list.
+        let _ = self.player.select_track(kind, id);
+    }
+
+    /// Finds the chosen languages in a new file. Without a match the file's own
+    /// default stays.
+    fn apply_chosen_tracks(&mut self) {
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        if current.tracks_applied || current.tracks.is_empty() {
+            return;
+        }
+        current.tracks_applied = true;
+        for kind in [TrackKind::Audio, TrackKind::Subtitle] {
+            let id = match current.chosen_tracks.slot(kind) {
+                None => continue,
+                Some(TrackChoice::Off) => None,
+                Some(TrackChoice::Language(language)) => {
+                    let found = current
+                        .tracks
+                        .iter()
+                        .find(|t| t.kind == kind && t.language.as_ref() == Some(language));
+                    match found {
+                        Some(track) => Some(track.id),
+                        None => continue,
+                    }
+                }
+            };
+            let _ = self.player.select_track(kind, id);
+        }
     }
 
     /// Starts a source if it is time to.
@@ -560,6 +678,10 @@ impl Worker {
             return Publish::No;
         };
         current.timing.load_sent_ms = current.since_pressed();
+        current.tracks.clear();
+        current.tracks_applied = false;
+        current.buffered_until = 0.0;
+        current.buffering_percent = None;
         current.seek_when_shown = None;
         current.began_at = current.position;
         let loaded = self.player.load(&LoadRequest {
@@ -587,10 +709,18 @@ impl Worker {
     }
 
     fn react(&mut self, event: PlayerEvent) -> Publish {
-        if let PlayerEvent::Paused { paused } = event {
-            self.paused = paused;
-            return Publish::Now;
+        match event {
+            PlayerEvent::Paused { paused } => self.paused = paused,
+            PlayerEvent::Volume { percent } => self.volume = percent,
+            PlayerEvent::Muted { muted } => self.muted = muted,
+            PlayerEvent::Speed { speed } => self.speed = speed,
+            event => return self.react_to_file(event),
         }
+        Publish::Now
+    }
+
+    /// Handles news about one load.
+    fn react_to_file(&mut self, event: PlayerEvent) -> Publish {
         let Some(current) = &mut self.current else {
             return Publish::No;
         };
@@ -629,6 +759,20 @@ impl Worker {
             }
             PlayerEvent::Buffering { buffering, .. } => {
                 current.buffering = buffering;
+                current.buffering_percent = None;
+                Publish::Now
+            }
+            PlayerEvent::BufferingPercent { percent, .. } => {
+                current.buffering_percent = current.buffering.then_some(percent);
+                Publish::Soon
+            }
+            PlayerEvent::Buffered { until_seconds, .. } => {
+                current.buffered_until = until_seconds;
+                Publish::Soon
+            }
+            PlayerEvent::Tracks { tracks, .. } => {
+                current.tracks = tracks;
+                self.apply_chosen_tracks();
                 Publish::Now
             }
             PlayerEvent::Ended { .. } if current.ends_here() => {
@@ -653,7 +797,10 @@ impl Worker {
                 self.lost(reason)
             }
             PlayerEvent::Failed { reason, .. } => self.load_failed(reason),
-            PlayerEvent::Paused { .. } => Publish::No,
+            PlayerEvent::Paused { .. }
+            | PlayerEvent::Volume { .. }
+            | PlayerEvent::Muted { .. }
+            | PlayerEvent::Speed { .. } => Publish::No,
         }
     }
 
@@ -1113,6 +1260,12 @@ impl Worker {
             max_attempts: MAX_ATTEMPTS,
             position_ms: current.map_or(0, |c| millis(c.position)),
             duration_ms: current.and_then(|c| c.duration).map(millis),
+            buffered_ms: current.map_or(0, |c| millis(c.buffered_until)),
+            buffering_percent: current.and_then(|c| c.buffering_percent),
+            volume: self.volume,
+            muted: self.muted,
+            speed: self.speed,
+            tracks: current.map_or(Vec::new(), |c| c.tracks.clone()),
             failures: current.map_or(Vec::new(), |c| c.failures.clone()),
             offered_stream_id: current
                 .filter(|c| matches!(c.stage, Stage::Failed))
@@ -1292,9 +1445,15 @@ fn load_id(event: &PlayerEvent) -> Option<u64> {
         | PlayerEvent::Position { load_id, .. }
         | PlayerEvent::Duration { load_id, .. }
         | PlayerEvent::Buffering { load_id, .. }
+        | PlayerEvent::BufferingPercent { load_id, .. }
+        | PlayerEvent::Buffered { load_id, .. }
+        | PlayerEvent::Tracks { load_id, .. }
         | PlayerEvent::Ended { load_id }
         | PlayerEvent::Failed { load_id, .. } => Some(*load_id),
-        PlayerEvent::Paused { .. } => None,
+        PlayerEvent::Paused { .. }
+        | PlayerEvent::Volume { .. }
+        | PlayerEvent::Muted { .. }
+        | PlayerEvent::Speed { .. } => None,
     }
 }
 
