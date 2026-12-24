@@ -1,6 +1,6 @@
 # Media client design
 
-Status: awaiting approval. Companion: [UI/UX breakdown](2026-12-24-ui-ux-breakdown.md).
+Status: approved 2026-12-24; then changed from closed to open source at the owner's request (sections 1, 2, 12, 13). Companion: [UI/UX breakdown](2026-12-24-ui-ux-breakdown.md).
 
 Items marked **[call]** were not decided by the owner. They are proposals and can be changed.
 
@@ -12,7 +12,7 @@ A Windows media client that speaks the Stremio addon protocol. It ships empty, r
 - Full addon support, including configured debrid addons, HTTPS links and torrents.
 - Measurably faster starts than Stremio on the same PC, link and network.
 - Core logic that knows nothing about the UI, so a new design can replace the template.
-- Public, closed-source release.
+- Public, open-source release.
 
 **Not in v1:** accounts, cloud sync, downloads, casting, TV programme guide, Mac/Linux builds.
 
@@ -33,7 +33,7 @@ A Windows media client that speaks the Stremio addon protocol. It ships empty, r
 | Preparation | Fetch sources when a title opens; test only the top link |
 | Extras | Library/watchlist, source filters, addon profiles |
 | Basics | Resume, next episode, track choice, source switching, startup timing |
-| Audience | Public, closed source |
+| Audience | Public, open source, GPL-3.0-or-later **[call]** |
 
 ## 3. Approaches considered
 
@@ -218,23 +218,24 @@ SQLite in the user's app-data folder: `addons`, `profiles`, `profile_addons`, `l
 
 ## 12. Licences and legal
 
-This affects a closed-source release:
+The app is licensed **GPL-3.0-or-later [call]**. That matches the media components it builds on, and anyone distributing a changed version must share their source. A permissive licence such as MIT would allow closed forks, but would rule out the GPL parts below.
 
 | Component | Licence | Consequence |
 |---|---|---|
-| libmpv + FFmpeg | GPL by default; LGPL builds exist | Ship an LGPL build of both as separate, replaceable DLLs, with notices and source offer |
-| `libmpv2` Rust crate | LGPL-2.1 | Avoid: Rust links it statically. Write small bindings that load the DLL |
-| `librqbit` | Apache-2.0 | Fine with notices |
-| `stremio-shell-ng` | GPL-3.0 | Learn from its public description; copy no code |
+| libmpv + FFmpeg | GPL or LGPL, by build | Either works. The Windows build is one `libmpv-2.dll` with FFmpeg inside; publish the matching source with each release |
+| `libmpv2` Rust crate | LGPL-2.1 | Usable; no need to write bindings |
+| `librqbit` | Apache-2.0 | Compatible with GPLv3 |
+| `stremio-shell-ng` | GPL-3.0 | Code may be reused with attribution; the combined work is then GPL-3.0 |
 | Stremio addon SDK, `stremio-core` | MIT | Reuse allowed with notices |
 
+- The mpv builds considered are deleted after 30 days, so releases pin a copy by SHA-256 hosted with this project.
 - CI checks dependency licences.
 - Use an original name and logo. "Compatible with Stremio addons" is a description, not a brand.
-- Matching Stremio's structure does not guarantee the same legal position. Bundled torrents, codec patents and local law need a lawyer's review before public release. This document is not legal advice.
+- Matching Stremio's structure does not guarantee the same legal position. Being open source does not settle it either: bundled torrents, codec patents and local law need a lawyer's review before public release. This document is not legal advice.
 
 ## 13. Release
 
-Signed installer, WebView2 check, signed updates with user approval, third-party notices page. The owner must buy a code-signing certificate and choose where updates are hosted.
+Signed installer, WebView2 check, signed updates with user approval, third-party notices page. Updates are hosted on GitHub Releases. Avoiding Windows' unknown-publisher warning needs a code-signing certificate, bought or from a programme for open-source projects. The repository also gets a README, contribution guide, and issue templates that ask people not to post private addon links.
 
 ## 14. Testing
 
