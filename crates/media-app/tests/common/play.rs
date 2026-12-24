@@ -136,3 +136,15 @@ impl Rig {
         player(self, |p| p.phase == PlayerPhase::Opening).await;
     }
 }
+
+/// Long enough for something unwanted to have happened.
+pub async fn a_while() {
+    tokio::time::sleep(Duration::from_millis(150)).await;
+}
+
+/// Lets this much time pass at once.
+pub async fn skip(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}

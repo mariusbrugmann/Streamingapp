@@ -29,13 +29,13 @@ message: string,
  */
 retryable: boolean, };
 
-export type AppEvent = { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, };
+export type AppEvent = { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, };
 
 export type AppSnapshot = { addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, player: PlayerSnapshot, library: Array<LibraryItem>, 
 /**
  * Newest first.
  */
-continueWatching: Array<WatchItem>, };
+continueWatching: Array<WatchItem>, filters: Filters, };
 
 /**
  * A catalog that can be browsed.
@@ -67,7 +67,7 @@ name: string, inLibrary: boolean, } | { "type": "setWatched", metaKind: string, 
 /**
  * Used when no addon has details.
  */
-name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "openStreamSession", metaKind: string, metaId: string, 
+name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "openStreamSession", metaKind: string, metaId: string, 
 /**
  * Left out, the addon's suggestion or the first released episode is used.
  */
@@ -112,6 +112,25 @@ percent: number, };
 export type ConfigTarget = { "type": "installed", installId: string, } | { "type": "text", text: string, };
 
 export type ErrorCode = "badAddress" | "unreachable" | "notAManifest" | "badJson" | "manifestHasNoAddress" | "needsConfiguration" | "alreadyInstalled" | "notFound" | "invalidValue" | "nothingToPlay" | "storage" | "internal";
+
+/**
+ * Which sources are hidden. Anything left out sets no limit.
+ */
+export type Filters = { 
+/**
+ * In lines, such as 1080.
+ */
+minResolution: number | null, maxResolution: number | null, maxSizeBytes: number | null, minMbps: number | null, maxMbps: number | null, 
+/**
+ * Codes such as `"eng"`. Sources in these come first; others are not hidden.
+ */
+languages: Array<string>, hdr: HdrRule, 
+/**
+ * Such as `"AV1"`.
+ */
+blockedCodecs: Array<string>, blockedReleases: Array<ReleaseType>, blockedWords: Array<string>, };
+
+export type HdrRule = "any" | "only" | "never";
 
 export type Health = "ok" | "unreachable" | "needsConfiguration" | "changed";
 
@@ -218,6 +237,8 @@ export type QualityOption = { value: Quality, available: boolean,
  * Why it is not available.
  */
 reason: string | null, };
+
+export type ReleaseType = "cam" | "telesync" | "telecine" | "screener" | "webRip" | "webDl" | "bluRay" | "remux";
 
 export type Reply = { "type": "done" } | { "type": "snapshot", snapshot: AppSnapshot, } | { "type": "inspection", inspection: Inspection, } | { "type": "addon", addon: AddonItem, } | { "type": "home", rows: Array<CatalogRow>, } | { "type": "catalog", 
 /**

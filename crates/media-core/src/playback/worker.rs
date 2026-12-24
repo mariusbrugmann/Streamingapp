@@ -23,7 +23,7 @@ use crate::{
     player::{
         FailReason, LoadRequest, Player, PlayerEvent, SubtitleFile, TorrentSource, Track, TrackKind,
     },
-    ranking::{Candidate, Follow, Quality, RankContext, Ranked},
+    ranking::{Candidate, Filters, Follow, Quality, RankContext, Ranked},
     router::{AddonStatus, SessionSnapshot},
 };
 
@@ -344,6 +344,15 @@ impl Worker {
             Command::SetPaused(paused) => self.set_paused(paused),
             Command::SeekTo(seconds) => return self.seek_to(seconds.max(0.0)),
             Command::SetQuality(quality) => return self.set_quality(quality),
+            Command::SetFilters(filters) => {
+                if let Some(current) = &mut self.current {
+                    current.title.set_filters(filters.clone());
+                    let next = current.next.as_mut().and_then(|next| next.title.as_mut());
+                    if let Some(title) = next {
+                        title.set_filters(filters);
+                    }
+                }
+            }
             Command::SwitchStream(stream_id) => return self.switch_stream(&stream_id),
             Command::SetSeries(series) => {
                 if let Some(current) = &mut self.current {
@@ -1367,6 +1376,13 @@ impl Worker {
                     }),
                 }),
         }
+    }
+}
+
+impl OpenTitle {
+    fn set_filters(&mut self, filters: Filters) {
+        self.context.filters = filters;
+        self.session.set_context(self.context.clone());
     }
 }
 

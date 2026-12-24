@@ -12,6 +12,7 @@ use media_core::{
 
 use crate::{
     Emit,
+    activity::{Activity, LibraryAction},
     api::{AppError, AppEvent, LibraryItem, Reply, TitleState, WatchItem, WatchState},
     browse::{Browser, preview},
     recorder::now_ms,
@@ -24,6 +25,7 @@ pub struct Shelf {
     library: Library,
     browser: Arc<Browser>,
     database: Database,
+    activity: Arc<Activity>,
     emit: Emit,
 }
 
@@ -42,11 +44,18 @@ pub fn title_info(kind: &str, id: &str, name: &str, meta: Option<&Meta>) -> Titl
 }
 
 impl Shelf {
-    pub fn new(library: Library, browser: Arc<Browser>, database: Database, emit: Emit) -> Shelf {
+    pub fn new(
+        library: Library,
+        browser: Arc<Browser>,
+        database: Database,
+        activity: Arc<Activity>,
+        emit: Emit,
+    ) -> Shelf {
         Shelf {
             library,
             browser,
             database,
+            activity,
             emit,
         }
     }
@@ -95,6 +104,12 @@ impl Shelf {
             self.make_known(kind, id, name).await?;
         }
         self.library.set_added(kind, id, added, now_ms())?;
+        let action = if added {
+            LibraryAction::Add
+        } else {
+            LibraryAction::Remove
+        };
+        self.activity.library(action, kind, id);
         self.changed(kind, id)?;
         Ok(Reply::Done)
     }
@@ -112,6 +127,14 @@ impl Shelf {
         }
         self.library
             .set_watched(kind, id, video_ids, watched, now_ms())?;
+        // A film is its own only video, which goes without saying.
+        let episodes = if video_ids == [id] { &[] } else { video_ids };
+        let action = if watched {
+            LibraryAction::Watched(episodes)
+        } else {
+            LibraryAction::Unwatched(episodes)
+        };
+        self.activity.library(action, kind, id);
         self.changed(kind, id)?;
         Ok(Reply::Done)
     }

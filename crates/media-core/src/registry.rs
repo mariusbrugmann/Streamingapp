@@ -14,6 +14,7 @@ use crate::{
     database::Database,
     input::{AddonInput, AddonUrl, Snippet},
     manifest::Manifest,
+    ranking::Filters,
 };
 
 const SHORTEST_TIMEOUT: Duration = Duration::from_secs(3);
@@ -309,6 +310,24 @@ impl Registry {
         )?)
     }
 
+    pub fn filters(&self) -> Result<Filters, RegistryError> {
+        let text: String = self.db().query_row(
+            "SELECT filters_json FROM profiles WHERE active = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        // Showing every source is better than not starting.
+        Ok(serde_json::from_str(&text).unwrap_or_default())
+    }
+
+    pub fn set_filters(&self, filters: &Filters) -> Result<(), RegistryError> {
+        self.db().execute(
+            "UPDATE profiles SET filters_json = ? WHERE active = 1",
+            [to_json(filters)?],
+        )?;
+        Ok(())
+    }
+
     /// Enabled addons able to describe the title, in the order to ask them.
     pub fn meta_candidates(
         &self,
@@ -416,7 +435,27 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::input::parse_input;
+    use crate::{input::parse_input, ranking::HdrRule};
+
+    #[test]
+    fn damaged_filters_count_as_none() {
+        let dir = TempDir::new().unwrap();
+        let registry = open(&dir);
+        let filters = Filters {
+            max_resolution: Some(1080),
+            hdr: HdrRule::Only,
+            ..Filters::default()
+        };
+        registry.set_filters(&filters).unwrap();
+        assert_eq!(registry.filters().unwrap(), filters);
+        for damaged in ["{", "[]", "{\"hdr\": \"sometimes\"}"] {
+            registry
+                .db()
+                .execute("UPDATE profiles SET filters_json = ?", [damaged])
+                .unwrap();
+            assert_eq!(registry.filters().unwrap(), Filters::default());
+        }
+    }
 
     /// Reversible and obviously not plain text.
     struct FakeBox;

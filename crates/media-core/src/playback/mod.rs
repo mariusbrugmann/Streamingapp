@@ -17,7 +17,7 @@ use crate::{
     model::Video,
     player::{Player, PlayerEvent, SubtitleFile, TorrentSource, Track, TrackKind},
     prepare::Preparer,
-    ranking::{Quality, RankContext},
+    ranking::{Filters, Quality, RankContext},
     router::StreamSession,
 };
 
@@ -153,6 +153,7 @@ enum Command {
     SetSubtitleScale(f64),
     Prefer(ChosenTracks),
     SetQuality(Quality),
+    SetFilters(Filters),
     SwitchStream(String),
     SetSeries(Series),
     PlayNext,
@@ -270,6 +271,12 @@ impl Engine {
     /// current title only.
     pub fn set_quality(&self, quality: Quality) {
         self.send(Command::SetQuality(quality));
+    }
+
+    /// Changes what may be chosen from now on, also for the episodes after this one. What
+    /// plays goes on.
+    pub fn set_filters(&self, filters: Filters) {
+        self.send(Command::SetFilters(filters));
     }
 
     /// Moves to this source, at the same position.

@@ -1356,6 +1356,41 @@ async fn ending_before_the_first_frame_is_a_failure() {
     assert_eq!((r.loaded().len(), r.last_start()), (2, 5000.0));
 }
 
+fn without(word: &str) -> Filters {
+    Filters {
+        blocked_words: vec![word.into()],
+        ..Filters::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn new_filters_leave_what_plays_alone() {
+    let r = rig();
+    r.playing(&["1080p a", "720p dub", "720p b"], 5.0).await;
+    r.engine().set_filters(without("1080p"));
+    wait_ms(5000).await;
+    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Playing, 1));
+    r.engine().set_filters(without("dub"));
+    r.engine().set_quality(Quality::Fixed(720));
+    wait_ms(1000).await;
+    assert_eq!(r.loaded(), ["1080p-a", "720p-b"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn new_filters_reach_the_next_episode() {
+    let r = rig();
+    let opener = r.episode(3000.0, true).await;
+    r.engine().set_filters(without("nothing"));
+    r.at(2700.0).await;
+    let context = opener.opened.lock().unwrap()[0].1.clone();
+    assert_eq!(context.filters, without("nothing"));
+    // Also when its sources are already here.
+    r.engine().set_filters(without("1080p g"));
+    r.engine().play_next();
+    wait_ms(2000).await;
+    assert_eq!(r.loaded(), ["first", "next-x"]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn play_next_works_before_anything_was_prepared() {
     let r = rig();

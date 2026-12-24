@@ -3,7 +3,7 @@ import type {
   AddonItem, AppError, AppEvent, CatalogRow, Command, ErrorCode, Inspection, MetaPreview,
   PlayerSnapshot, Quality, Reply, StreamSession, Track, Warning,
 } from "../generated/api.ts";
-import { idlePlayer } from "../store.ts";
+import { idlePlayer, noFilters } from "../store.ts";
 import { ADDONS, EPISODES, SOURCES, addon, details, series, title, titles } from "./data.ts";
 import {
   CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, REOPENING, scenarios, type RowPlan, type ScenarioName,
@@ -50,6 +50,7 @@ export function mockTransport(name: ScenarioName): Transport {
   const fullscreenListeners = new Set<(on: boolean) => void>();
   const emit = (event: AppEvent) => listeners.forEach((listener) => listener(event));
 
+  let filters = noFilters;
   let addons: AddonItem[] = scenario.addons ?? ADDONS;
   const plans = scenario.plans ?? NORMAL_ROWS;
   const catalogs = () => {
@@ -460,6 +461,7 @@ export function mockTransport(name: ScenarioName): Transport {
       case "getSnapshot":
         return { type: "snapshot", snapshot: {
           addons, catalogs: catalogs(), player, library: [], continueWatching: [],
+          filters,
         } };
       case "getHome":
         return { type: "home", rows: rows("home", command.requestId) };
@@ -482,6 +484,10 @@ export function mockTransport(name: ScenarioName): Transport {
       case "setInLibrary":
       case "setWatched":
       case "removeFromContinue":
+        return done;
+      case "setFilters":
+        filters = command.filters;
+        emit({ type: "filtersChanged", filters });
         return done;
       case "openStreamSession":
         await wait(scenario.meta === "never" ? Infinity : 100);

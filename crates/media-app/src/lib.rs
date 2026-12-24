@@ -3,6 +3,7 @@
 //! The interface sends a [`Command`] and gets a [`Reply`]; anything that happens later
 //! arrives as an [`AppEvent`]. Addresses, headers and keys stay on this side.
 
+mod activity;
 mod addons;
 pub mod api;
 mod browse;
@@ -16,6 +17,7 @@ pub mod text;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use media_core::{
@@ -33,6 +35,7 @@ use tokio::sync::mpsc;
 use url::Url;
 
 use crate::{
+    activity::Activity,
     addons::Addons,
     api::{AppError, AppEvent, AppSnapshot, Command, Reply},
     browse::{Browser, Page},
@@ -65,6 +68,8 @@ pub struct App {
     browser: Arc<Browser>,
     shelf: Arc<Shelf>,
     sessions: Sessions,
+    activity: Arc<Activity>,
+    emit: Emit,
 }
 
 impl App {
@@ -97,15 +102,22 @@ impl App {
             services.prober,
             services.display_height,
             library.clone(),
+            addons.filters()?,
             emit.clone(),
         ));
+        let activity = Arc::new(Activity::new(addons.clone()));
         let shelf = Arc::new(Shelf::new(
             library.clone(),
             browser.clone(),
             services.database.clone(),
+            activity.clone(),
             emit.clone(),
         ));
-        let recorder = Arc::new(Recorder::new(library.clone(), shelf.clone()));
+        let recorder = Arc::new(Recorder::new(
+            library.clone(),
+            shelf.clone(),
+            activity.clone(),
+        ));
         let subtitles = Arc::new(Subtitles::new(
             addons.clone(),
             titles.clone(),
@@ -119,7 +131,7 @@ impl App {
             titles.clone(),
             recorder.clone(),
             subtitles.clone(),
-            emit,
+            emit.clone(),
         );
         Ok(App {
             sessions: Sessions::new(
@@ -134,7 +146,15 @@ impl App {
             addons,
             browser,
             shelf,
+            activity,
+            emit,
         })
+    }
+
+    /// Saves the position and lets the last events out. To be called before closing.
+    pub async fn finish(&self, limit: Duration) {
+        self.sessions.save();
+        self.activity.finish(limit).await;
     }
 
     pub async fn dispatch(&self, command: Command) -> Result<Reply, AppError> {
@@ -148,6 +168,7 @@ impl App {
                         player: self.sessions.player(),
                         library,
                         continue_watching,
+                        filters: self.addons.filters()?.into(),
                     },
                 })
             }
@@ -210,6 +231,14 @@ impl App {
             }
             Command::RemoveFromContinue { meta_kind, meta_id } => {
                 self.shelf.remove_from_continue(&meta_kind, &meta_id)
+            }
+            Command::SetFilters { filters } => {
+                let filters = filters.check()?;
+                self.addons.set_filters(&filters)?;
+                self.sessions.set_filters(&filters);
+                let filters = filters.into();
+                (self.emit)(AppEvent::FiltersChanged { filters });
+                Ok(Reply::Done)
             }
             command => self.sessions.dispatch(command).await,
         }

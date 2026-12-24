@@ -1,5 +1,6 @@
 import type {
-  AddonItem, AppError, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, PlayerSnapshot, StreamSession,
+  AddonItem, AppError, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, Filters,
+  PlayerSnapshot, StreamSession,
 } from "./generated/api.ts";
 
 /** Which rows a request fills. Each new request of a kind replaces the one before it. */
@@ -26,6 +27,11 @@ export const idlePlayer: PlayerSnapshot = {
   subtitleSize: 100, quality: "auto", qualities: [], audioTracks: [],
   subtitleTracks: [], title: null, next: null, previous: null, timing: null, failures: [],
   offeredStreamId: null, chosenByUser: false, notice: null, error: null,
+};
+
+export const noFilters: Filters = {
+  minResolution: null, maxResolution: null, maxSizeBytes: null, minMbps: null, maxMbps: null,
+  languages: [], hdr: "any", blockedCodecs: [], blockedReleases: [], blockedWords: [],
 };
 
 const KEPT_SESSIONS = 4;

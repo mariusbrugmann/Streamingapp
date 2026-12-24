@@ -57,6 +57,8 @@ pub struct Titles {
     prober: Arc<dyn Prober>,
     display_height: u16,
     library: Library,
+    /// For every title. Always changed while `open` is locked.
+    filters: Mutex<Filters>,
     emit: Emit,
     open: Mutex<Open>,
 }
@@ -152,6 +154,7 @@ impl Titles {
         prober: Arc<dyn Prober>,
         display_height: u16,
         library: Library,
+        filters: Filters,
         emit: Emit,
     ) -> Titles {
         Titles {
@@ -160,6 +163,7 @@ impl Titles {
             prober,
             display_height,
             library,
+            filters: Mutex::new(filters),
             emit,
             open: Mutex::default(),
         }
@@ -255,7 +259,7 @@ impl Titles {
             // Torrents are listed with a note, not hidden: there is no switch for them yet.
             filters: Filters {
                 allow_torrents: true,
-                ..Filters::default()
+                ..lock(&self.filters).clone()
             },
             plays: Plays::default(),
         }
@@ -441,10 +445,7 @@ impl Sessions {
             }
             Command::TryNext => self.engine.try_next(),
             Command::Stop => {
-                // The newest position may not have been reported yet.
-                let now = self.engine.updates().borrow().clone();
-                self.recorder.follow(&now, |id| self.titles.watching(id));
-                self.recorder.leave();
+                self.save();
                 let mut open = lock(&self.titles.open);
                 self.engine.stop();
                 open.playing = None;
@@ -485,6 +486,30 @@ impl Sessions {
             _ => unreachable!("App::dispatch handles every other command"),
         }
         Ok(Reply::Done)
+    }
+
+    /// Saves the position of what plays, as the last one.
+    pub fn save(&self) {
+        // The newest position may not have been reported yet.
+        let now = self.engine.updates().borrow().clone();
+        self.recorder.follow(&now, |id| self.titles.watching(id));
+        self.recorder.leave();
+    }
+
+    /// Applies to every open title at once.
+    pub fn set_filters(&self, filters: &Filters) {
+        let mut open = lock(&self.titles.open);
+        let filters = Filters {
+            allow_torrents: true,
+            ..filters.clone()
+        };
+        *lock(&self.titles.filters) = filters.clone();
+        for entry in open.entries.values_mut() {
+            entry.context.filters = filters.clone();
+            entry.session.set_context(entry.context.clone());
+        }
+        // Last, because the engine may have changed the quality of its own titles.
+        self.engine.set_filters(filters);
     }
 
     async fn open(

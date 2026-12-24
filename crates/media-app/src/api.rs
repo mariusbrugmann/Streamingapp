@@ -8,6 +8,7 @@ use media_core::{
     database::DatabaseError,
     history,
     input::InputError,
+    language::code,
     playback::{self, choose},
     ranking,
     registry::{self, RegistryError},
@@ -186,6 +187,10 @@ pub enum Command {
     RemoveFromContinue {
         meta_kind: String,
         meta_id: String,
+    },
+    /// Applies at once, but never stops what plays.
+    SetFilters {
+        filters: Filters,
     },
     /// Starts collecting sources.
     OpenStreamSession {
@@ -374,6 +379,9 @@ pub enum AppEvent {
     TitleStateChanged {
         state: TitleState,
     },
+    FiltersChanged {
+        filters: Filters,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -386,6 +394,144 @@ pub struct AppSnapshot {
     pub library: Vec<LibraryItem>,
     /// Newest first.
     pub continue_watching: Vec<WatchItem>,
+    pub filters: Filters,
+}
+
+/// Which sources are hidden. Anything left out sets no limit.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "api.ts")]
+pub struct Filters {
+    /// In lines, such as 1080.
+    pub min_resolution: Option<u16>,
+    pub max_resolution: Option<u16>,
+    pub max_size_bytes: Option<u64>,
+    pub min_mbps: Option<f64>,
+    pub max_mbps: Option<f64>,
+    /// Codes such as `"eng"`. Sources in these come first; others are not hidden.
+    pub languages: Vec<String>,
+    pub hdr: HdrRule,
+    /// Such as `"AV1"`.
+    pub blocked_codecs: Vec<String>,
+    pub blocked_releases: Vec<ReleaseType>,
+    pub blocked_words: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum HdrRule {
+    #[default]
+    Any,
+    Only,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum ReleaseType {
+    Cam,
+    Telesync,
+    Telecine,
+    Screener,
+    WebRip,
+    WebDl,
+    BluRay,
+    Remux,
+}
+
+/// Both sides use the same names, which a test checks.
+macro_rules! same_names {
+    ($name:ident, $core:path, $($variant:ident),+) => {
+        impl From<$core> for $name {
+            fn from(value: $core) -> $name {
+                use $core as Core;
+                match value { $(Core::$variant => $name::$variant),+ }
+            }
+        }
+        impl From<$name> for $core {
+            fn from(value: $name) -> $core {
+                use $core as Core;
+                match value { $($name::$variant => Core::$variant),+ }
+            }
+        }
+    };
+}
+same_names!(HdrRule, ranking::HdrRule, Any, Only, Never);
+same_names!(
+    ReleaseType,
+    media_core::stream_text::ReleaseType,
+    Cam,
+    Telesync,
+    Telecine,
+    Screener,
+    WebRip,
+    WebDl,
+    BluRay,
+    Remux
+);
+
+impl From<ranking::Filters> for Filters {
+    fn from(f: ranking::Filters) -> Filters {
+        Filters {
+            min_resolution: f.min_resolution,
+            max_resolution: f.max_resolution,
+            max_size_bytes: f.max_size_bytes,
+            min_mbps: f.min_mbps,
+            max_mbps: f.max_mbps,
+            languages: f.languages,
+            hdr: f.hdr.into(),
+            blocked_codecs: f.blocked_codecs,
+            blocked_releases: f.blocked_releases.into_iter().map(Into::into).collect(),
+            blocked_words: f.blocked_words,
+        }
+    }
+}
+
+impl Filters {
+    /// Tidies lists, and refuses limits that nothing or everything could meet.
+    pub fn check(self) -> Result<ranking::Filters, AppError> {
+        let invalid = |message: &str| Err(AppError::new(ErrorCode::InvalidValue, message));
+        let rates = [self.min_mbps, self.max_mbps];
+        if rates.iter().flatten().any(|n| !n.is_finite() || *n <= 0.0)
+            || self.max_size_bytes == Some(0)
+        {
+            return invalid("Limits must be above zero.");
+        }
+        let above = |low: Option<f64>, high: Option<f64>| low.zip(high).is_some_and(|(l, h)| l > h);
+        let lines = [self.min_resolution, self.max_resolution].map(|n| n.map(f64::from));
+        if above(lines[0], lines[1]) || above(self.min_mbps, self.max_mbps) {
+            return invalid("The lowest value allowed is above the highest.");
+        }
+        let languages: Vec<String> = self.languages.iter().filter_map(|l| code(l)).collect();
+        Ok(ranking::Filters {
+            min_resolution: self.min_resolution,
+            max_resolution: self.max_resolution,
+            max_size_bytes: self.max_size_bytes,
+            min_mbps: self.min_mbps,
+            max_mbps: self.max_mbps,
+            languages: tidy(&languages),
+            hdr: self.hdr.into(),
+            blocked_codecs: tidy(&self.blocked_codecs),
+            blocked_releases: self.blocked_releases.into_iter().map(Into::into).collect(),
+            blocked_words: tidy(&self.blocked_words),
+            allow_torrents: false,
+        })
+    }
+}
+
+/// Short, not empty, each only once, and not too many.
+fn tidy(words: &[String]) -> Vec<String> {
+    let mut tidied: Vec<String> = Vec::new();
+    for word in words {
+        let word: String = word.trim().chars().take(50).collect();
+        let known = |old: &String| old.to_lowercase() == word.to_lowercase();
+        if !word.is_empty() && tidied.len() < 100 && !tidied.iter().any(known) {
+            tidied.push(word);
+        }
+    }
+    tidied
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]

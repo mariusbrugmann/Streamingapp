@@ -3,7 +3,7 @@ import { createClient, type Transport } from "../src/index.ts";
 import type {
   AppEvent, CatalogRow, Command, PlayerSnapshot, Reply, StreamSession,
 } from "../src/index.ts";
-import { idlePlayer } from "../src/store.ts";
+import { idlePlayer, noFilters } from "../src/store.ts";
 
 type Answer = (command: Command) => Reply | Promise<Reply>;
 
@@ -17,6 +17,7 @@ function wire(answer: Answer) {
       if (command.type === "getSnapshot") {
         return { type: "snapshot", snapshot: {
           addons: [], catalogs: [], player: idlePlayer, library: [], continueWatching: [],
+          filters: noFilters,
         } };
       }
       return answer(command);

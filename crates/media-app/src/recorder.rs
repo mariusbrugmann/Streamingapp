@@ -1,4 +1,4 @@
-//! Follows playback and saves how far each video was watched.
+//! Follows playback, saves how far each video was watched, and tells addons that may know.
 
 use std::{
     sync::{Arc, Mutex},
@@ -12,7 +12,11 @@ use media_core::{
 };
 use tokio::time::Instant;
 
-use crate::{library::Shelf, lock};
+use crate::{
+    activity::{Activity, PlayerAction},
+    library::Shelf,
+    lock,
+};
 
 /// Playing for less than this is only a look, and changes nothing.
 const COUNTS_AFTER: Duration = Duration::from_secs(30);
@@ -21,6 +25,10 @@ const SAVE_EVERY: Duration = Duration::from_secs(10);
 const LONGEST_GAP: Duration = Duration::from_secs(2);
 /// Shorter films and episodes are clips that some addons show while a file is missing.
 const SHORTEST_MS: u64 = 180_000;
+
+/// A position this far from the expected one means that the user jumped there.
+const JUMP_MS: u64 = 2000;
+const JUMPS_EVERY: Duration = Duration::from_secs(1);
 
 /// The video behind a session.
 pub struct Watching {
@@ -33,6 +41,7 @@ pub struct Watching {
 pub struct Recorder {
     library: Library,
     shelf: Arc<Shelf>,
+    activity: Arc<Activity>,
     sitting: Mutex<Option<Sitting>>,
 }
 
@@ -52,13 +61,26 @@ struct Sitting {
     ended: bool,
     position_ms: u64,
     duration_ms: Option<u64>,
+    signal: Signal,
+}
+
+/// What addons last heard about this video.
+#[derive(Default)]
+struct Signal {
+    told: Option<PlayerAction>,
+    told_at: Option<Instant>,
+    /// When something was last on screen, where, and how fast it moved on.
+    seen: Option<(Instant, u64, f64)>,
+    /// A jump that nobody was told about yet.
+    jumped: bool,
 }
 
 impl Recorder {
-    pub fn new(library: Library, shelf: Arc<Shelf>) -> Recorder {
+    pub fn new(library: Library, shelf: Arc<Shelf>, activity: Arc<Activity>) -> Recorder {
         Recorder {
             library,
             shelf,
+            activity,
             sitting: Mutex::default(),
         }
     }
@@ -69,20 +91,24 @@ impl Recorder {
         if current.as_ref().map(|s| &s.session_id) != now.session_id.as_ref() {
             if let Some(mut old) = current.take() {
                 self.save(&mut old);
+                let stop = old.signal.stop();
+                self.tell(&old, stop);
             }
             *current = now.session_id.as_ref().map(|id| {
                 let watching = watching(id).filter(|w| w.info.kind != "tv");
                 Sitting::new(id, watching)
             });
         }
-        if let Some(sitting) = current.as_mut().filter(|sitting| !sitting.left)
-            && let Some(tell) = sitting.take(now)
-        {
-            if tell {
-                self.save(sitting);
-            } else {
-                sitting.save(&self.library);
+        if let Some(sitting) = current.as_mut().filter(|sitting| !sitting.left) {
+            match sitting.take(now) {
+                Some(true) => self.save(sitting),
+                Some(false) => {
+                    sitting.save(&self.library);
+                }
+                None => {}
             }
+            let action = sitting.signal.take(now);
+            self.tell(sitting, action);
         }
     }
 
@@ -90,6 +116,8 @@ impl Recorder {
     pub fn leave(&self) {
         if let Some(sitting) = lock(&self.sitting).as_mut().filter(|s| !s.left) {
             self.save(sitting);
+            let stop = sitting.signal.stop();
+            self.tell(sitting, stop);
             sitting.left = true;
         }
     }
@@ -98,6 +126,20 @@ impl Recorder {
     pub fn begin(&self) {
         self.leave();
         *lock(&self.sitting) = None;
+    }
+
+    fn tell(&self, sitting: &Sitting, action: Option<PlayerAction>) {
+        if let (Some(action), Some(watching)) = (action, &sitting.watching)
+            && !sitting.is_clip()
+        {
+            self.activity.player(
+                action,
+                &watching.info.kind,
+                &watching.video_id,
+                sitting.position_ms,
+                sitting.duration_ms.unwrap_or(0),
+            );
+        }
     }
 
     /// Also tells the interface, which is not worth doing for every position.
@@ -128,6 +170,7 @@ impl Sitting {
             ended: false,
             position_ms: 0,
             duration_ms: None,
+            signal: Signal::default(),
         }
     }
 
@@ -167,6 +210,12 @@ impl Sitting {
         self.ended || is_finished(self.position_ms, self.duration_ms)
     }
 
+    fn is_clip(&self) -> bool {
+        let kind = self.watching.as_ref().map(|w| w.info.kind.as_str());
+        matches!(kind, Some("movie" | "series"))
+            && self.duration_ms.is_some_and(|all| all < SHORTEST_MS)
+    }
+
     /// Returns whether it was worth saving.
     fn save(&mut self, library: &Library) -> bool {
         let Some(watching) = &self.watching else {
@@ -174,9 +223,7 @@ impl Sitting {
         };
         let info = &watching.info;
         let finished = self.is_finished();
-        let clip = matches!(info.kind.as_str(), "movie" | "series")
-            && self.duration_ms.is_some_and(|all| all < SHORTEST_MS);
-        if self.left || clip || (self.played < COUNTS_AFTER && !finished) {
+        if self.left || self.is_clip() || (self.played < COUNTS_AFTER && !finished) {
             return false;
         }
         self.saved_at = Instant::now();
@@ -195,6 +242,54 @@ impl Sitting {
         };
         // Losing a position is better than disturbing playback.
         library.record(&info.kind, &info.id, &state).is_ok()
+    }
+}
+
+impl Signal {
+    /// What to tell now, if anything.
+    fn take(&mut self, now: &PlaybackSnapshot) -> Option<PlayerAction> {
+        if now.phase == PlaybackPhase::Ended {
+            return self.stop();
+        }
+        let at = Instant::now();
+        let shown = matches!(
+            now.phase,
+            PlaybackPhase::Playing | PlaybackPhase::Paused | PlaybackPhase::Buffering
+        );
+        if !shown {
+            // Changing the source is nobody else's business.
+            return None;
+        }
+        let jumped = self.seen.is_some_and(|(since, from, speed)| {
+            let moved = (at - since).as_secs_f64() * 1000.0 * speed;
+            let furthest = from as f64 + moved + JUMP_MS as f64;
+            now.position_ms as f64 > furthest || now.position_ms + JUMP_MS < from
+        });
+        let speed = if now.paused { 0.0 } else { now.speed };
+        self.seen = Some((at, now.position_ms, speed));
+        let action = if now.paused {
+            PlayerAction::Pause
+        } else {
+            PlayerAction::Start
+        };
+        // Nothing has begun while the first picture stands still.
+        if self.told.is_none() && now.paused {
+            return None;
+        }
+        self.jumped |= jumped;
+        let again = self.jumped && self.told_at.is_none_or(|told| at - told >= JUMPS_EVERY);
+        if self.told == Some(action) && !again {
+            return None;
+        }
+        self.jumped = false;
+        self.told = Some(action);
+        self.told_at = Some(at);
+        self.told
+    }
+
+    fn stop(&mut self) -> Option<PlayerAction> {
+        self.jumped = false;
+        self.told.take().map(|_| PlayerAction::Stop)
     }
 }
 

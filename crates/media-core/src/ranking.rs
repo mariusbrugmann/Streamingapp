@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{
     model::{RawStream, StreamSource},
@@ -59,7 +59,8 @@ impl Serialize for Quality {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum HdrRule {
     #[default]
     Any,
@@ -67,7 +68,9 @@ pub enum HdrRule {
     Never,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Saved with the profile, so new fields need a default.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Filters {
     pub min_resolution: Option<u16>,
     pub max_resolution: Option<u16>,
@@ -80,7 +83,9 @@ pub struct Filters {
     pub blocked_codecs: Vec<String>,
     pub blocked_releases: Vec<ReleaseType>,
     pub blocked_words: Vec<String>,
-    /// Off until the user has accepted that torrents expose their IP address.
+    /// Off until the user has accepted that torrents expose their IP address. Not saved: there
+    /// is no switch for it yet.
+    #[serde(skip)]
     pub allow_torrents: bool,
 }
 

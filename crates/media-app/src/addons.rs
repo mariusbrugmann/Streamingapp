@@ -9,6 +9,7 @@ use std::{
 use media_core::{
     input::{AddonInput, parse_input},
     manifest::Manifest,
+    ranking::Filters,
     registry::{AddonPatch, InstalledAddon, Registry, RegistryError},
     transport::{HttpTransport, SnippetTransport, Transport, TransportError},
 };
@@ -71,6 +72,14 @@ impl Addons {
         let mut addons = self.registry.list()?;
         addons.retain(|addon| addon.enabled);
         Ok(addons)
+    }
+
+    pub fn filters(&self) -> Result<Filters, AppError> {
+        Ok(self.registry.filters()?)
+    }
+
+    pub fn set_filters(&self, filters: &Filters) -> Result<(), AppError> {
+        Ok(self.registry.set_filters(filters)?)
     }
 
     /// Everything that can be browsed.
