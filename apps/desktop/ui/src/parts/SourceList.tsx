@@ -1,0 +1,245 @@
+import { useMemo, useRef, useState } from "react";
+import type { AddonProgress, StreamItem, StreamSession } from "@app/client";
+import { facts } from "../format.ts";
+import { attempt, useApp, useClient } from "../state.ts";
+import { Choice } from "./Choice.tsx";
+import { InstallLink } from "./Notice.tsx";
+import { report } from "./report.ts";
+
+const SORTS = {
+  recommended: "Recommended", quality: "Quality", size: "Size", addon: "Addon",
+} as const;
+type Sort = keyof typeof SORTS;
+
+const compare: Record<Sort, (a: StreamItem, b: StreamItem) => number> = {
+  recommended: () => 0,
+  quality: (a, b) => (b.resolution ?? 0) - (a.resolution ?? 0),
+  size: (a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0),
+  addon: (a, b) => (a.addonNames[0] ?? "").localeCompare(b.addonNames[0] ?? ""),
+};
+
+export function SourceList({ session, play }: {
+  session: StreamSession;
+  play: (streamId: string) => void;
+}) {
+  const client = useClient();
+  const failures = useApp((s) => s.player.failures);
+  const playing = useApp((s) => s.player.streamId);
+  const [sort, setSort] = useState<Sort>("recommended");
+  const [from, setFrom] = useState("");
+  const [showHidden, setShowHidden] = useState(false);
+  const list = useRef<HTMLUListElement>(null);
+
+  const all = useMemo(() => {
+    const chosen = session.streams.filter(
+      (item) => (showHidden || !item.hiddenBy) && (!from || item.addonNames.includes(from)),
+    );
+    return sort === "recommended" ? chosen : [...chosen].sort(compare[sort]);
+  }, [session, sort, from, showHidden]);
+
+  // From when the pointer or focus enters the list until it leaves this part of the page,
+  // the order stays as it was.
+  const [inside, setInside] = useState({ pointer: false, focus: false });
+  const held = inside.pointer || inside.focus;
+  const choices = `${session.sessionId}/${sort}/${from}/${showHidden}`;
+  const [frozen, setFrozen] = useState<{ ids: string[]; choices: string } | null>(null);
+  const isFrozen = held && frozen?.choices === choices;
+  if (held && !isFrozen) setFrozen({ ids: all.map((item) => item.streamId), choices });
+  if (!held && frozen) setFrozen(null);
+
+  const known = new Map(session.streams.map((item) => [item.streamId, item]));
+  const shown = isFrozen
+    ? frozen.ids.flatMap((id) => known.get(id) ?? [])
+    : all;
+  const waiting = all.length - shown.filter((item) => all.includes(item)).length;
+  const showNew = () => {
+    setFrozen({ ids: all.map((item) => item.streamId), choices });
+    list.current?.focus();
+  };
+  /** Someone who asks for more wants to see it at once. */
+  const ask = (request: Promise<void>) => {
+    setInside({ pointer: false, focus: false });
+    void attempt(request);
+  };
+
+  const addonNames = [...new Set(session.streams.flatMap((item) => item.addonNames))].sort();
+  return (
+    <section
+      className="sources"
+      aria-label="Sources for this title"
+      onPointerLeave={() => setInside((now) => ({ ...now, pointer: false }))}
+      onBlur={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        setInside((now) => ({ ...now, focus: false }));
+      }}
+    >
+      <header>
+        <h2>Sources</h2>
+        <CopyReport session={session} />
+        <Choice
+          label="Sort"
+          value={sort}
+          options={Object.entries(SORTS).map(([value, name]) => ({ value: value as Sort, name }))}
+          onChange={setSort}
+        />
+        <Choice
+          label="From"
+          value={from}
+          options={[{ value: "", name: "All addons" },
+            ...addonNames.map((name) => ({ value: name, name }))]}
+          onChange={setFrom}
+        />
+      </header>
+      <ul className="progress" aria-label="Addons asked">
+        {session.addons.map((addon) => (
+          <Progress
+            key={addon.installId}
+            addon={addon}
+            retry={() => ask(client.retryAddon(session.sessionId, addon.installId))}
+          />
+        ))}
+      </ul>
+      <div className="status" role="status">
+        {waiting > 0 ? (
+          <button type="button" className="primary" onClick={showNew}>
+            Show {waiting} new {waiting === 1 ? "source" : "sources"}
+          </button>
+        ) : (
+          <Status
+            session={session}
+            showHidden={showHidden ? undefined : () => setShowHidden(true)}
+            loadRest={() => ask(client.loadRemaining(session.sessionId))}
+          />
+        )}
+      </div>
+      <ul
+        className="list"
+        aria-label="Sources"
+        ref={list}
+        tabIndex={-1}
+        onPointerEnter={() => setInside((now) => ({ ...now, pointer: true }))}
+        onFocus={() => setInside((now) => ({ ...now, focus: true }))}
+      >
+        {shown.map((item) => (
+          <Source
+            key={item.streamId}
+            item={item}
+            failure={failures.find((f) => f.streamId === item.streamId)?.message}
+            picked={item.streamId === session.pickedStreamId}
+            playing={item.streamId === playing}
+            play={() => play(item.streamId)}
+          />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** One line at most, so that the list below never moves. */
+function Status({ session, showHidden, loadRest }: {
+  session: StreamSession;
+  showHidden?: () => void;
+  loadRest: () => void;
+}) {
+  const { addons, streams, hiddenCount, phase } = session;
+  const hidden = hiddenCount > 0 && showHidden && (
+    <button type="button" onClick={showHidden}>Show {hiddenCount} hidden</button>
+  );
+  if (!addons.length && !streams.length) {
+    return <><span>None of your addons offer sources.</span><InstallLink /></>;
+  }
+  if (phase === "fetching") return <><span>Finding sources</span>{hidden}</>;
+  if (streams.length && hiddenCount === streams.length && showHidden) {
+    return <><span>All {hiddenCount} sources are hidden by your filters.</span>{hidden}</>;
+  }
+  if (phase === "enough") {
+    return (
+      <>
+        <span>Enough good sources found.</span>
+        <button type="button" onClick={loadRest}>Load the rest</button>
+        {hidden}
+      </>
+    );
+  }
+  if (streams.length) return <><span>{streams.length} found</span>{hidden}</>;
+  if (addons.every((a) => a.status === "unsupported")) {
+    return <span>None of your addons cover this title.</span>;
+  }
+  if (addons.every((a) => a.status === "error" || a.status === "timeout" || a.status === "unsupported")) {
+    return <span>No addon could be asked.</span>;
+  }
+  return <span>No sources found.</span>;
+}
+
+const WORDS: Record<AddonProgress["status"], string> = {
+  waiting: "Waiting", done: "", empty: "Nothing found", timeout: "Too slow", error: "Failed",
+  skipped: "Not needed", unsupported: "Does not cover this title",
+};
+
+function Progress({ addon, retry }: { addon: AddonProgress; retry: () => void }) {
+  const failed = addon.status === "error" || addon.status === "timeout";
+  const text = addon.message || WORDS[addon.status] || `${addon.count} found`;
+  return (
+    <li className={failed ? "bad" : undefined}>
+      <span className="addon">{addon.name}</span>
+      <span className="said" title={text}>{text}</span>
+      {failed && (
+        <button type="button" aria-label={`Retry ${addon.name}`} onClick={retry}>Retry</button>
+      )}
+      {!failed && addon.elapsedMs !== null && (
+        <span className="dim">{(addon.elapsedMs / 1000).toFixed(1)} s</span>
+      )}
+    </li>
+  );
+}
+
+function Source({ item, failure, picked, playing, play }: {
+  item: StreamItem;
+  failure?: string;
+  picked: boolean;
+  playing: boolean;
+  play: () => void;
+}) {
+  const about = (
+    <>
+      <span className="facts">
+        {facts(item).map((fact, n) => <span key={n}>{fact}</span>)}
+        {item.labelledCached && <span className="good">Ready at its host</span>}
+      </span>
+      {item.name && <span className="name">{item.name}</span>}
+      {item.description && <span className="text">{item.description}</span>}
+      {!item.description && item.filename && <span className="text">{item.filename}</span>}
+      <span className="why dim">
+        {[playing ? "Playing now" : picked && "Best pick", ...item.reasons.slice(1),
+          item.probe === "running" && "Testing the link", `From ${item.addonNames.join(", ")}`]
+          .filter(Boolean).map((text, n) => <span key={n}>{text}</span>)}
+      </span>
+      {item.hiddenBy && <span className="bad">Hidden by: {item.hiddenBy}</span>}
+      {item.unsupportedReason && <span className="bad">{item.unsupportedReason}</span>}
+      {failure && <span className="bad">Did not play: {failure}</span>}
+    </>
+  );
+  return (
+    <li>
+      {item.unsupportedReason
+        ? <div className="source unplayable">{about}</div>
+        : <button type="button" className="source" onClick={play}>{about}</button>}
+    </li>
+  );
+}
+
+function CopyReport({ session }: { session: StreamSession }) {
+  const client = useClient();
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    const text = report(client.state(), session);
+    if (!(await attempt(navigator.clipboard.writeText(text)))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 3000);
+  };
+  return (
+    <button type="button" className="copy" onClick={() => void copy()}>
+      {copied ? "Copied" : "Copy report"}
+    </button>
+  );
+}

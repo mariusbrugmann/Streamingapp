@@ -40,8 +40,9 @@ pub struct Browser {
     home: Arc<Mutex<Rows>>,
     search: Arc<Mutex<Rows>>,
     paging: Mutex<Paging>,
-    /// The latest details, so that opening a title never asks for them twice.
-    details: Mutex<VecDeque<(String, String, Details)>>,
+    /// The latest details, so that opening a title never asks for them twice. Missing ones
+    /// could not be found.
+    details: Mutex<VecDeque<(String, String, Option<Details>)>>,
 }
 
 /// What an addon says about a title.
@@ -191,24 +192,26 @@ impl Browser {
     }
 
     pub async fn meta(&self, kind: &str, id: &str) -> Result<Reply, AppError> {
-        let found = self.look_up(kind, id).await?;
-        let meta = Box::new(describe(&found.meta, &found.install_id));
+        let found = self.look_up(kind, id).await;
         let mut details = lock(&self.details);
         details.retain(|(k, i, _)| (k.as_str(), i.as_str()) != (kind, id));
-        details.push_front((kind.to_owned(), id.to_owned(), found));
+        details.push_front((kind.to_owned(), id.to_owned(), found.as_ref().ok().cloned()));
         details.truncate(4);
+        let found = found?;
+        let meta = Box::new(describe(&found.meta, &found.install_id));
         Ok(Reply::Meta { meta })
     }
 
-    /// The details most recently shown for this title, or fresh ones.
-    pub async fn details(&self, kind: &str, id: &str) -> Result<Details, AppError> {
+    /// What the last request for this title found, or else what is found now. A failed one is
+    /// not repeated, because its sources would have to wait for it again.
+    pub async fn details(&self, kind: &str, id: &str) -> Option<Details> {
         let shown = lock(&self.details)
             .iter()
             .find(|(k, i, _)| (k.as_str(), i.as_str()) == (kind, id))
             .map(|(_, _, found)| found.clone());
         match shown {
-            Some(found) => Ok(found),
-            None => self.look_up(kind, id).await,
+            Some(found) => found,
+            None => self.look_up(kind, id).await.ok(),
         }
     }
 

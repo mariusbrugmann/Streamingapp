@@ -193,6 +193,25 @@ async fn series_opens_first_released_episode() {
 }
 
 #[tokio::test]
+async fn failed_details_are_not_asked_for_twice() {
+    let r = rig();
+    let library = library(&r).await;
+    let get = json!({"type": "getMeta", "kind": "movie", "id": "gone"});
+    r.error(get.clone()).await;
+    let asked = library.asked().await.len();
+    open(&r, "movie", "gone", None).await;
+    let after = library.asked().await;
+    assert!(
+        !after[asked..].iter().any(|at| at.starts_with("/meta")),
+        "{after:?}"
+    );
+    // Asking for them again is a new try.
+    let details = json!({"meta": {"id": "gone", "type": "movie", "name": "Back"}});
+    library.reply("/meta/movie/gone.json", details).await;
+    assert!(matches!(r.ok(get).await, Reply::Meta { meta } if meta.preview.name == "Back"));
+}
+
+#[tokio::test]
 async fn embedded_streams_ask_no_addon() {
     let r = rig();
     let library = library(&r).await;

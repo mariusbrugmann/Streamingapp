@@ -404,7 +404,7 @@ impl Sessions {
         name: String,
     ) -> Result<Reply, AppError> {
         // Without details the sources may still be found.
-        let details = self.browser.details(&kind, &id).await.ok();
+        let details = self.browser.details(&kind, &id).await;
         let (meta, install_id) = details.map(|d| (d.meta, d.install_id)).unzip();
         let name = meta.as_ref().map_or(name, |meta| meta.preview.name.clone());
         let today = self.database.today()?;
