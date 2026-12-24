@@ -71,6 +71,7 @@ export function InstallDialog({ close, show }: {
             ref={input}
             rows={3}
             spellCheck={false}
+            autoComplete="off"
             value={text}
             readOnly={step.at === "checking"}
             onChange={(event) => setText(event.target.value)}

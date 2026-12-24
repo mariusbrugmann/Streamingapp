@@ -118,6 +118,8 @@ fn bring_forward(app: &AppHandle) {
 fn build_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let config = &app.config().app.windows[0];
     WebviewWindowBuilder::from_config(app, config)?
+        // It would save whatever is typed, and so the private keys in addon links.
+        .general_autofill_enabled(false)
         .on_navigation(is_own_page)
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()
