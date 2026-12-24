@@ -35,6 +35,10 @@ const BASE_OPTIONS: &[(&str, &str)] = &[
     ("demuxer-max-back-bytes", "50MiB"),
     ("hwdec", "auto-safe"),
     ("network-timeout", "10"),
+    // After a dropped connection FFmpeg tries again at once, then after 1 and 3 seconds.
+    // Its usual limit of 7 would freeze the picture for 11 seconds before another source
+    // can take over.
+    ("stream-lavf-o", "reconnect_delay_max=3"),
 ];
 
 const WAIT_SECONDS: f64 = 0.1;

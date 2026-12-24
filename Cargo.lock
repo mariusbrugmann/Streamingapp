@@ -2612,7 +2612,9 @@ dependencies = [
  "libmpv2",
  "libmpv2-sys",
  "media-core",
+ "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

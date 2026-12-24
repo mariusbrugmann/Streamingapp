@@ -6,7 +6,7 @@ A Windows media client for the open [Stremio addon protocol](https://github.com/
 
 **Status:** early development. There is no usable app yet. What exists:
 
-- `crates/media-core`: installs addons, asks them for sources in parallel, and filters and ranks the results
+- `crates/media-core`: installs addons, asks them for sources in parallel, filters and ranks the results, starts the best one and falls back when it fails
 - `crates/player-mpv`: playback through mpv
 - `crates/addon-cli`: a command-line tool for trying addons
 - `apps/proof`: a test app for web controls over mpv video on Windows ([checklist](docs/proof/checklist.md))
@@ -34,6 +34,19 @@ Tests for `player-mpv` need Linux with `libmpv-dev` and `ffmpeg`.
 ```bash
 cargo test
 ```
+
+To measure how quickly a tested link starts:
+
+```bash
+cargo run --release -p player-mpv --example start_times
+```
+
+| Measured 24 December 2026, 30 starts | Median | 95% within |
+|---|---|---|
+| Play to handing the link to the player | 0 ms | 0 ms |
+| Play to first frame | 374 ms | 377 ms |
+
+These come from a test server on the same Linux machine, set to 100 ms latency and 50 Mbps, playing 1080p at 8 Mbps without a window. Real links and Windows have not been measured yet.
 
 ## Reporting problems
 
