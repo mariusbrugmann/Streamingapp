@@ -1,6 +1,6 @@
 //! Fetches addon responses over HTTP, or from a pasted snippet.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, fmt, time::Duration};
 
 use async_trait::async_trait;
 use percent_encoding::percent_decode_str;
@@ -77,11 +77,20 @@ impl Request {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Reply {
     pub body: Value,
     /// How long the addon allows reuse, if it says.
     pub max_age: Option<Duration>,
+}
+
+/// Leaves out the body, which can hold private links.
+impl fmt::Debug for Reply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reply")
+            .field("max_age", &self.max_age)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Apart from the manifest, time limits are the caller's: they depend on the addon's tier.
@@ -96,6 +105,8 @@ pub fn http_client() -> Result<reqwest::Client, TransportError> {
     Ok(reqwest::Client::builder()
         .user_agent(concat!("Streamingapp/", env!("CARGO_PKG_VERSION")))
         .redirect(redirect::Policy::limited(MAX_REDIRECTS))
+        // Otherwise a redirect would send the addon's private address to the next server.
+        .referer(false)
         .build()?)
 }
 
@@ -341,5 +352,30 @@ mod tests {
             t.get(&absent).await.unwrap_err(),
             TransportError::Status(404)
         );
+    }
+
+    #[tokio::test]
+    async fn redirects_do_not_reveal_the_addon_address() {
+        let target = MockServer::start().await;
+        Mock::given(path("/moved"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&target)
+            .await;
+        let moved = format!("{}/moved", target.uri());
+        reply_with(ResponseTemplate::new(302).insert_header("location", moved.as_str()))
+            .await
+            .unwrap();
+        let received = target.received_requests().await.unwrap();
+        assert_eq!(received.len(), 1);
+        assert!(received[0].headers.get("referer").is_none());
+    }
+
+    #[test]
+    fn printing_a_reply_hides_its_body() {
+        let reply = Reply {
+            body: json!({"streams": [{"url": "https://SECRET"}]}),
+            max_age: None,
+        };
+        assert!(!format!("{reply:?}").contains("SECRET"));
     }
 }

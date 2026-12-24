@@ -194,6 +194,8 @@ struct Slot {
     elapsed: Option<Duration>,
     message: Option<String>,
     task: Option<AbortHandle>,
+    /// The user asked for this addon again, so it is not skipped.
+    wanted: bool,
 }
 
 impl Slot {
@@ -212,6 +214,7 @@ impl Slot {
             elapsed: None,
             message: None,
             task: None,
+            wanted: false,
         }
     }
 
@@ -296,21 +299,33 @@ impl Worker {
         match command {
             Command::LoadRemaining => {
                 self.may_skip = false;
-                for index in 0..self.slots.len() {
-                    if self.slots[index].status == AddonStatus::Skipped {
-                        self.start(index, true);
-                    }
-                }
+                self.start_skipped();
             }
             Command::Retry(install_id) => {
                 let index = self.slots.iter().position(|slot| {
                     slot.addon.install_id == install_id && slot.status != AddonStatus::Unsupported
                 });
                 if let Some(index) = index {
+                    self.slots[index].wanted = true;
                     self.start(index, false);
                 }
             }
-            Command::SetContext(ctx) => self.ctx = *ctx,
+            Command::SetContext(ctx) => {
+                self.ctx = *ctx;
+                // What was enough for one quality may not be for another.
+                self.enough = self.has_enough(&rank(self.candidates(), &self.ctx));
+                if !self.enough {
+                    self.start_skipped();
+                }
+            }
+        }
+    }
+
+    fn start_skipped(&mut self) {
+        for index in 0..self.slots.len() {
+            if self.slots[index].status == AddonStatus::Skipped {
+                self.start(index, true);
+            }
         }
     }
 
@@ -415,7 +430,10 @@ impl Worker {
 
     fn skip_backups(&mut self) {
         for slot in &mut self.slots {
-            if slot.addon.tier == Tier::Backup && slot.status == AddonStatus::Waiting {
+            if slot.addon.tier == Tier::Backup
+                && slot.status == AddonStatus::Waiting
+                && !slot.wanted
+            {
                 if let Some(task) = slot.task.take() {
                     task.abort();
                 }

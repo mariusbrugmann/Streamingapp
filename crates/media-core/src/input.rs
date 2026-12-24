@@ -44,7 +44,12 @@ pub struct AddonUrl(Url);
 
 impl AddonUrl {
     pub fn parse(text: &str) -> Result<AddonUrl, InputError> {
-        let text = text.trim();
+        // Copying from a web page or chat can add these; none belongs in an address.
+        let text: String = text
+            .chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '\u{200b}'..='\u{200d}' | '\u{feff}'))
+            .collect();
+        let text = text.trim_matches(['"', '\'']);
         if text.is_empty() {
             return Err(InputError::Empty);
         }
@@ -155,11 +160,18 @@ fn is_private(url: &Url) -> bool {
 }
 
 /// An addon pasted as JSON, with its answers included. Keys are request paths.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snippet {
     pub manifest: Value,
     #[serde(default)]
     pub responses: BTreeMap<String, Value>,
+}
+
+/// Leaves out the content, which can hold private links.
+impl fmt::Debug for Snippet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Snippet({} responses)", self.responses.len())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -173,12 +185,18 @@ pub fn parse_input(text: &str) -> Result<AddonInput, InputError> {
     if !text.starts_with('{') {
         return AddonUrl::parse(text).map(AddonInput::Url);
     }
-    let bad_json = |e: serde_json::Error| InputError::BadJson(e.to_string());
-    let value: Value = serde_json::from_str(text).map_err(bad_json)?;
+    // The parser's own messages can quote the pasted text, which may be private.
+    let value: Value = serde_json::from_str(text).map_err(|e| {
+        InputError::BadJson(format!(
+            "there is a mistake at line {}, column {}.",
+            e.line(),
+            e.column()
+        ))
+    })?;
     if value.get("manifest").is_some_and(Value::is_object) {
         return serde_json::from_value(value)
             .map(AddonInput::Snippet)
-            .map_err(bad_json);
+            .map_err(|_| InputError::BadJson("\"responses\" must be an object.".to_owned()));
     }
     match value.get("transportUrl").and_then(Value::as_str) {
         Some(address) => AddonUrl::parse(address).map(AddonInput::Url),
@@ -304,5 +322,29 @@ mod tests {
             parse_input("https://a.example"),
             Ok(AddonInput::Url(_))
         ));
+    }
+
+    #[test]
+    fn ignores_spaces_and_quotes_added_by_copying() {
+        for text in [
+            "https://a.example/key/ manifest.json",
+            "\"https://a.example/key/manifest.json\"",
+            "\u{200b}https://a.example/key/\u{feff}configure",
+        ] {
+            let url = AddonUrl::parse(text).unwrap();
+            assert_eq!(
+                url.expose(),
+                "https://a.example/key/manifest.json",
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_never_prints_pasted_values() {
+        let bad = parse_input(r#"{"manifest": {}, "responses": "https://SECRET"}"#).unwrap_err();
+        assert!(!format!("{bad} {bad:?}").contains("SECRET"), "{bad}");
+        let good = parse_input(r#"{"manifest": {"x": "SECRET"}, "responses": {"/a": "SECRET"}}"#);
+        assert!(!format!("{good:?}").contains("SECRET"));
     }
 }

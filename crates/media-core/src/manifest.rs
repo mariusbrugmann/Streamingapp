@@ -159,9 +159,28 @@ fn read_catalog(item: &Value) -> Option<Catalog> {
                 options: json::strings(extra, "options").unwrap_or_default(),
             })
         })
-        .unwrap_or_default(),
+        .unwrap_or_else(|| read_older_extra(item)),
         id,
     })
+}
+
+/// Older addons list names only, in two fields.
+fn read_older_extra(item: &Value) -> Vec<Extra> {
+    let required = json::strings(item, "extraRequired").unwrap_or_default();
+    let mut names = json::strings(item, "extraSupported").unwrap_or_default();
+    for name in &required {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+        .into_iter()
+        .map(|name| Extra {
+            is_required: required.contains(&name),
+            name,
+            options: Vec::new(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -277,5 +296,16 @@ mod tests {
         }}));
         let hints = m.behavior_hints;
         assert!(hints.adult && hints.p2p && hints.configurable && hints.configuration_required);
+    }
+
+    #[test]
+    fn reads_older_catalog_fields() {
+        let m = manifest(json!({"catalogs": [
+            {"type": "movie", "id": "find", "extraSupported": ["search", "skip"], "extraRequired": ["search"]},
+            {"type": "movie", "id": "top", "extraSupported": ["skip"]}
+        ]}));
+        let ids = |list: Vec<&Catalog>| list.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(m.home_catalogs()), ["top"]);
+        assert_eq!(ids(m.search_catalogs()), ["find"]);
     }
 }

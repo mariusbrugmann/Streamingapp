@@ -24,7 +24,16 @@ const HEALTHY_TORRENT_MS: u32 = 8000;
 const OTHER_TORRENT_MS: u32 = 20_000;
 const HEALTHY_SEEDERS: u32 = 20;
 /// Lowest believable bitrate for each resolution, in Mbps.
-const LOWEST_MBPS: [(u16, f64); 4] = [(2160, 8.0), (1440, 4.0), (1080, 2.0), (720, 1.0)];
+const LOWEST_MBPS: [(u16, f64); 6] = [
+    (2160, 8.0),
+    (1440, 4.0),
+    (1080, 2.0),
+    (720, 1.0),
+    (576, 0.8),
+    (480, 0.6),
+];
+/// Newer codecs reach the same quality with roughly this share of the bitrate.
+const EFFICIENT_CODEC_SHARE: f64 = 0.6;
 /// Largest share of the measured connection speed a source may need.
 const USABLE_THROUGHPUT: f64 = 0.7;
 
@@ -280,12 +289,18 @@ fn hidden_by(c: &Candidate, bitrate: Option<f64>, filters: &Filters) -> Option<S
 }
 
 fn looks_low_quality(r: &Ranked) -> bool {
-    let resolution = r.candidate.facts.resolution;
+    let facts = &r.candidate.facts;
+    let efficient = matches!(facts.video_codec.as_deref(), Some("HEVC" | "AV1"));
+    let share = if efficient {
+        EFFICIENT_CODEC_SHARE
+    } else {
+        1.0
+    };
     LOWEST_MBPS
         .iter()
-        .find(|(height, _)| Some(*height) == resolution)
+        .find(|(height, _)| Some(*height) == facts.resolution)
         .zip(r.bitrate_mbps)
-        .is_some_and(|((_, lowest), bitrate)| bitrate < *lowest)
+        .is_some_and(|((_, lowest), bitrate)| bitrate < lowest * share)
 }
 
 fn too_heavy(r: &Ranked, ctx: &RankContext) -> bool {
@@ -358,7 +373,8 @@ fn sort_key(r: &Ranked, ctx: &RankContext) -> impl Ord + use<> {
             matches!(c.stream.source, StreamSource::YouTube { .. }),
             misses_chosen_quality,
             !r.is_fast(),
-            looks_low_quality(r) || too_heavy(r, ctx),
+            // An unknown resolution is a doubt too, never an advantage.
+            looks_low_quality(r) || too_heavy(r, ctx) || resolution.is_none(),
         ),
         (
             distance,
@@ -746,5 +762,25 @@ mod tests {
         let mut c = source("x", 1080, 0);
         c.history_ms = None;
         c
+    }
+
+    #[test]
+    fn low_quality_or_unidentified_sources_do_not_beat_a_sound_one() {
+        let mut ctx = context();
+        ctx.display_height = 1080;
+        let mut unlabelled = source("unlabelled", 0, 800);
+        unlabelled.facts.resolution = None;
+        let mut efficient = sized("1080", 1080, 1_600_000_000);
+        efficient.facts.video_codec = Some("HEVC".into());
+        let r = rank(
+            vec![
+                sized("480", 480, GB / 2),
+                unlabelled,
+                sized("720", 720, 800_000_000),
+                efficient,
+            ],
+            &ctx,
+        );
+        assert_eq!(order(&r), ["1080", "720", "480", "unlabelled"]);
     }
 }

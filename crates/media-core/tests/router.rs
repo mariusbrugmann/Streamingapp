@@ -396,3 +396,55 @@ async fn only_matching_enabled_addons_are_asked() {
     assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
     assert_eq!(finished(&open(vec![])).await.addons.len(), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn retry_works_after_enough_results() {
+    // One backup failed before the primaries finished, the other was skipped.
+    let failed = fake(10, Err(TransportError::Status(500)));
+    let skipped = fake(1000, streams(&["1080p z"]));
+    let session = open(vec![
+        addon("p", Tier::Primary, &fake(100, streams(&GOOD))),
+        addon("failed", Tier::Backup, &failed),
+        addon("skipped", Tier::Backup, &skipped),
+    ]);
+    let enough = until(&session, |s| s.phase == Phase::Enough).await;
+    assert_eq!(status(&enough, "failed"), AddonStatus::Error);
+    session.retry("failed");
+    session.retry("skipped");
+    let done = finished(&session).await;
+    assert_eq!(status(&done, "failed"), AddonStatus::Error);
+    assert_eq!(status(&done, "skipped"), AddonStatus::Done);
+    assert_eq!(failed.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn choosing_another_quality_asks_skipped_addons() {
+    let session = open(vec![
+        addon("p", Tier::Primary, &fake(100, streams(&GOOD))),
+        addon("b", Tier::Backup, &fake(1000, streams(&["2160p z"]))),
+    ]);
+    until(&session, |s| s.phase == Phase::Enough).await;
+    session.set_context(RankContext {
+        quality: Quality::Fixed(2160),
+        ..context()
+    });
+    let done = finished(&session).await;
+    assert_eq!(names(&done)[0], "2160p z");
+}
+
+#[tokio::test(start_paused = true)]
+async fn unrelated_context_change_keeps_addons_skipped() {
+    let backup = fake(1000, streams(&["1080p z"]));
+    let session = open(vec![
+        addon("p", Tier::Primary, &fake(100, streams(&GOOD))),
+        addon("b", Tier::Backup, &backup),
+    ]);
+    let before = until(&session, |s| s.phase == Phase::Enough).await;
+    session.set_context(RankContext {
+        throughput_mbps: Some(50.0),
+        ..context()
+    });
+    let after = until(&session, |s| s.revision > before.revision).await;
+    assert_eq!(status(&after, "b"), AddonStatus::Skipped);
+    assert_eq!(backup.calls.load(Ordering::SeqCst), 1);
+}

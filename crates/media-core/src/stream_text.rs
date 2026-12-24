@@ -54,12 +54,16 @@ fn regex(pattern: &str) -> Regex {
 
 static RESOLUTION: Rules<u16> = LazyLock::new(|| {
     rules(&[
-        (r"(?i)\b(2160[pi]|\d{4}x2160|4k|uhd)\b", 2160),
-        (r"(?i)\b(1440[pi]|\d{4}x1440|2k|qhd)\b", 1440),
-        (r"(?i)\b(1080[pi]|\d{4}x1080|fhd)\b", 1080),
+        (r"(?i)\b(2160[pi]|\d{4}x2160)\b", 2160),
+        (r"(?i)\b(1440[pi]|\d{4}x1440)\b", 1440),
+        (r"(?i)\b(1080[pi]|\d{4}x1080)\b", 1080),
         (r"(?i)\b(720[pi]|\d{3,4}x720)\b", 720),
         (r"(?i)\b576[pi]\b", 576),
         (r"(?i)\b480[pi]\b", 480),
+        // Weaker evidence: a 1080p file can be "4K Remastered" or come from a UHD disc.
+        (r"(?i)\b(4k|uhd)\b", 2160),
+        (r"(?i)\b(2k|qhd)\b", 1440),
+        (r"(?i)\bfhd\b", 1080),
     ])
 });
 
@@ -97,14 +101,10 @@ static AUDIO: Rules<&str> = LazyLock::new(|| {
     ])
 });
 
-// Bare CAM and TS must be capitals inside a longer text: "Cam" is a film, ".ts" a file type.
 static RELEASE: Rules<ReleaseType> = LazyLock::new(|| {
     rules(&[
-        (r"(?i:\b(hd-?cam|cam-?rip)\b)|\bCAM\b", ReleaseType::Cam),
-        (
-            r"(?i:\b(hd-?ts|telesync|ts-?rip)\b)|\bTS[ .\-\]]",
-            ReleaseType::Telesync,
-        ),
+        (r"(?i)\b(h[dq]-?cam|cam-?rip)\b", ReleaseType::Cam),
+        (r"(?i)\b(hd-?ts|telesync|ts-?rip)\b", ReleaseType::Telesync),
         (r"(?i)\b(hd-?tc|telecine)\b", ReleaseType::Telecine),
         (r"(?i)\b(dvd-?scr|screener|scr)\b", ReleaseType::Screener),
         (r"(?i)\bremux\b", ReleaseType::Remux),
@@ -114,9 +114,22 @@ static RELEASE: Rules<ReleaseType> = LazyLock::new(|| {
     ])
 });
 
+// Also ordinary words, so these are read only after the title. Capitals matter for TS:
+// ".ts" is a file type.
+static SHORT_RELEASE: Rules<ReleaseType> = LazyLock::new(|| {
+    rules(&[
+        (r"\bCAM\b|[ .]cam[ .]", ReleaseType::Cam),
+        (r"\bTS\b", ReleaseType::Telesync),
+        (r"\bTC\b", ReleaseType::Telecine),
+    ])
+});
+
 static CACHED: Rules<bool> = LazyLock::new(|| {
     rules(&[
-        (r"(?i)⏳|\buncached\b|\[[a-z]{2,3} download\]", false),
+        (
+            r"(?i)⏳|\b(un|not|non|no)[- ]?cached\b|\[[a-z]{2,3} download\]",
+            false,
+        ),
         (r"⚡|(?i:\bcached\b)|\[[A-Z]{2,3}\+\]", true),
     ])
 });
@@ -149,6 +162,7 @@ static LANGUAGE: Rules<&str> = LazyLock::new(|| {
 static SIZE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)(\d+(?:[.,]\d+)?) ?([kmgt])(i?)b\b"));
 static SEEDERS: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)(?:👤|👥|\bseed(?:er)?s?:?) ?(\d+)"));
+static YEAR: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(19|20)\d\d\b"));
 /// Where a release name's title ends and its technical part begins.
 static TITLE_END: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)\b((19|20)\d\d|\d{3,4}[pi]|4k|s\d\de\d\d)\b"));
@@ -174,7 +188,7 @@ pub fn read_facts(stream: &RawStream) -> StreamFacts {
         video_codec: text(&VIDEO_CODEC),
         audio: text(&AUDIO),
         languages: read_languages(&texts),
-        release_type: first(&texts, &RELEASE),
+        release_type: read_release(&texts),
     }
 }
 
@@ -185,6 +199,18 @@ fn first<T: Copy>(texts: &[String], rules: &Rules<T>) -> Option<T> {
             .find(|(pattern, _)| pattern.is_match(text))
             .map(|(_, value)| *value)
     })
+}
+
+fn read_release(texts: &[String]) -> Option<ReleaseType> {
+    let after_title: Vec<String> = texts
+        .iter()
+        .map(|text| {
+            YEAR.find(text)
+                .map_or(text.as_str(), |year| &text[year.end()..])
+        })
+        .map(str::to_owned)
+        .collect();
+    first(&after_title, &SHORT_RELEASE).or_else(|| first(texts, &RELEASE))
 }
 
 fn read_size(text: &str) -> Option<u64> {
@@ -370,5 +396,37 @@ mod tests {
     #[test]
     fn empty_text_is_all_unknown() {
         assert_eq!(facts(""), StreamFacts::default());
+    }
+
+    #[test]
+    fn stated_resolution_beats_marketing_words() {
+        for text in [
+            "Film.2019.1080p.UHD.BluRay.x265",
+            "Film.1984.4K.Remastered.1080p.BluRay",
+        ] {
+            assert_eq!(facts(text).resolution, Some(1080), "{text}");
+        }
+    }
+
+    #[test]
+    fn negated_cached_is_not_cached() {
+        for text in ["Not cached 1080p", "Un-cached 1080p", "non-cached"] {
+            assert_eq!(facts(text).cached, Some(false), "{text}");
+        }
+    }
+
+    #[test]
+    fn reads_short_release_tags_after_the_title() {
+        for (text, want) in [
+            ("Movie.2024.HQCAM", Some(ReleaseType::Cam)),
+            ("Movie.2024.cam.x264", Some(ReleaseType::Cam)),
+            ("Movie 2024 1080p TS", Some(ReleaseType::Telesync)),
+            ("TS 720p", Some(ReleaseType::Telesync)),
+            ("Movie.2024.TC.x264", Some(ReleaseType::Telecine)),
+            ("The TS Eliot Story 2020", None),
+            ("Movie.2024.1080p.ts", None),
+        ] {
+            assert_eq!(facts(text).release_type, want, "{text}");
+        }
     }
 }
