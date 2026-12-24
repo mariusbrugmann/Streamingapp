@@ -4,6 +4,7 @@ pub mod database;
 pub mod history;
 pub mod input;
 mod json;
+pub mod library;
 pub mod manifest;
 pub mod model;
 pub mod playback;

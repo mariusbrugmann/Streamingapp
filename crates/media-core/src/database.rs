@@ -8,7 +8,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 /// Each entry moves the database up one version. Released entries never change.
-const VERSIONS: [&str; 2] = [
+const VERSIONS: [&str; 3] = [
     "
 CREATE TABLE settings (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
 CREATE TABLE addons (
@@ -49,6 +49,31 @@ CREATE TABLE start_timings (
     attempts INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX start_timings_source ON start_timings (install_id, host, id);",
+    "
+CREATE TABLE titles (
+    kind TEXT NOT NULL,
+    meta_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    release_info TEXT,
+    poster_shape TEXT NOT NULL,
+    sealed_poster BLOB,
+    videos_json TEXT NOT NULL,
+    added_at INTEGER,
+    hidden_at INTEGER,
+    PRIMARY KEY (kind, meta_id)
+) STRICT;
+CREATE TABLE watch_state (
+    kind TEXT NOT NULL,
+    meta_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    position_ms INTEGER NOT NULL,
+    duration_ms INTEGER,
+    watched INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, meta_id, video_id),
+    FOREIGN KEY (kind, meta_id) REFERENCES titles (kind, meta_id) ON DELETE CASCADE
+) STRICT;
+ALTER TABLE profiles ADD COLUMN filters_json TEXT NOT NULL DEFAULT '{}';",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -141,6 +166,30 @@ mod tests {
                 .unwrap()
         };
         assert_eq!((count("addons"), count("start_timings")), (1, 0));
+    }
+
+    #[test]
+    fn upgrades_version_2_keeping_data() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("app.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&VERSIONS[..2].concat()).unwrap();
+        old.execute_batch(
+            "PRAGMA user_version = 2;
+             INSERT INTO addons VALUES ('a', x'00', x'01', '{}');
+             INSERT INTO start_timings VALUES (1, 'a', 'h', 1, 1, 1, NULL, NULL, 1);",
+        )
+        .unwrap();
+        drop(old);
+        let db = Database::open(&path).unwrap();
+        let count = |table: &str| -> i64 {
+            db.lock()
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!((count("addons"), count("start_timings")), (1, 1));
+        assert_eq!((count("titles"), count("watch_state")), (0, 0));
+        assert_eq!(count("profiles WHERE filters_json = '{}'"), 1);
     }
 
     #[test]

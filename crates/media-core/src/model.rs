@@ -326,7 +326,7 @@ fn read_meta(item: &Value) -> Option<Meta> {
     })
 }
 
-fn read_video(item: &Value) -> Option<Video> {
+pub(crate) fn read_video(item: &Value) -> Option<Video> {
     let id = json::string(item, "id")?;
     Some(Video {
         title: json::string(item, "title")
