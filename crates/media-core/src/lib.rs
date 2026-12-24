@@ -4,6 +4,7 @@ pub mod database;
 pub mod history;
 pub mod input;
 mod json;
+pub mod language;
 pub mod library;
 pub mod manifest;
 pub mod model;
@@ -17,5 +18,6 @@ pub mod router;
 #[cfg(windows)]
 pub mod secrets_windows;
 pub mod stream_text;
+pub mod subtitle_file;
 pub mod transport;
 pub mod watching;

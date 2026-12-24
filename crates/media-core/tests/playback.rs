@@ -14,12 +14,12 @@ use media_core::{
     history::StartHistory,
     model::Video,
     playback::{
-        Engine, OpenTitle, PlaybackPhase as Phase, PlaybackSnapshot, TitleOpener,
+        Engine, OpenTitle, PlaybackPhase as Phase, PlaybackSnapshot, TitleOpener, TrackPreference,
         choose::{first_video, next_video, previous_video},
     },
     player::{
-        FailReason, LoadRequest, Player, PlayerError, PlayerEvent as Event, TorrentSource, Track,
-        TrackKind,
+        FailReason, LoadRequest, Player, PlayerError, PlayerEvent as Event, SubtitleFile,
+        TorrentSource, Track, TrackKind,
     },
     prepare::Preparer,
     probe::ProbeOk,
@@ -91,6 +91,18 @@ impl Player for FakePlayer {
     }
     fn select_track(&self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayerError> {
         self.called(format!("{kind:?} {id:?}"));
+        Ok(())
+    }
+    fn add_subtitle(&self, file: &SubtitleFile) -> Result<(), PlayerError> {
+        self.called(format!("add {}", file.path.display()));
+        Ok(())
+    }
+    fn set_subtitle_delay(&self, seconds: f64) -> Result<(), PlayerError> {
+        self.called(format!("delay {seconds}"));
+        Ok(())
+    }
+    fn set_subtitle_scale(&self, scale: f64) -> Result<(), PlayerError> {
+        self.called(format!("scale {scale}"));
         Ok(())
     }
 }
@@ -1695,6 +1707,7 @@ fn track(kind: TrackKind, id: i64, language: &str, selected: bool) -> Track {
         label: format!("{language} {id}"),
         language: (!language.is_empty()).then(|| language.to_owned()),
         selected,
+        file: None,
     }
 }
 
@@ -1821,6 +1834,168 @@ async fn chosen_languages_survive_a_source_change() {
     r.play(&["1080p"]).await;
     r.tracks().await;
     assert_eq!(picks(&r).len(), 8);
+}
+
+fn subtitle_file(name: &str, language: &str) -> SubtitleFile {
+    SubtitleFile {
+        path: name.into(),
+        label: name.into(),
+        language: Some(language.into()),
+    }
+}
+
+impl Rig {
+    /// The calls about sound, subtitles and how they look.
+    fn picks(&self) -> Vec<String> {
+        let about = ["Audio", "Subtitle", "add", "delay", "scale"];
+        let mut calls = self.calls();
+        calls.retain(|call| about.iter().any(|start| call.starts_with(start)));
+        calls
+    }
+
+    /// Reports sound, and subtitles in these languages.
+    async fn subtitles(&self, languages: &[&str]) {
+        let mut tracks = vec![track(TrackKind::Audio, 1, "eng", true)];
+        let numbered = (1..).zip(languages);
+        tracks.extend(numbered.map(|(id, l)| track(TrackKind::Subtitle, id, l, false)));
+        self.report(tracks).await;
+    }
+
+    async fn report(&self, tracks: Vec<Track>) {
+        let load_id = self.loaded().len() as u64;
+        self.send(Event::Tracks { load_id, tracks });
+        settle().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_is_added_again_after_a_switch() {
+    let r = rig();
+    r.playing(&["1080p"], 600.0).await;
+    r.subtitles(&["eng"]).await;
+    r.engine()
+        .select_subtitle_file(subtitle_file("a.srt", "eng"));
+    settle().await;
+    assert_eq!(r.picks(), ["add a.srt"]);
+    r.fail().await;
+    assert_eq!(r.picks().len(), 1, "the new file is not open yet");
+    r.subtitles(&["eng"]).await;
+    r.first_frame().await;
+    assert_eq!(r.picks(), ["add a.srt", "add a.srt"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_picked_twice_is_added_once() {
+    let r = rig();
+    r.playing(&["1080p"], 600.0).await;
+    let file = subtitle_file("a.srt", "eng");
+    r.engine().select_subtitle_file(file.clone());
+    settle().await;
+    let mut added = track(TrackKind::Subtitle, 7, "eng", true);
+    added.file = Some("a.srt".into());
+    r.report(vec![track(TrackKind::Subtitle, 1, "eng", false), added])
+        .await;
+    r.engine().select_track(TrackKind::Subtitle, Some(1));
+    r.engine().select_subtitle_file(file);
+    settle().await;
+    let want = ["add a.srt", "Subtitle Some(1)", "Subtitle Some(7)"];
+    assert_eq!(r.picks(), want);
+    // Picking its track in the list means the file as well.
+    r.engine().select_track(TrackKind::Subtitle, Some(1));
+    r.engine().select_track(TrackKind::Subtitle, Some(7));
+    settle().await;
+    r.fail().await;
+    r.subtitles(&["eng"]).await;
+    assert_eq!(r.picks().last().unwrap(), "add a.srt");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_waits_for_the_video() {
+    let r = rig();
+    r.play(&["1080p"]).await;
+    r.engine()
+        .select_subtitle_file(subtitle_file("a.srt", "eng"));
+    settle().await;
+    assert!(r.picks().is_empty());
+    // This video has neither sound nor subtitles of its own.
+    r.first_frame().await;
+    assert_eq!(r.picks(), ["add a.srt"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_episode_keeps_only_the_language() {
+    let r = rig();
+    r.episode(3000.0, true).await;
+    r.subtitles(&["eng"]).await;
+    r.engine()
+        .select_subtitle_file(subtitle_file("a.srt", "de"));
+    settle().await;
+    r.engine().play_next();
+    wait_ms(100).await;
+    r.subtitles(&["eng", "ger"]).await;
+    assert_eq!(r.picks(), ["add a.srt", "Subtitle Some(2)"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn turning_subtitles_off_drops_the_file() {
+    let r = rig();
+    r.playing(&["1080p"], 600.0).await;
+    r.subtitles(&["eng"]).await;
+    r.engine()
+        .select_subtitle_file(subtitle_file("a.srt", "eng"));
+    r.engine().select_track(TrackKind::Subtitle, None);
+    settle().await;
+    r.fail().await;
+    r.subtitles(&["eng"]).await;
+    assert_eq!(r.picks(), ["add a.srt", "Subtitle None", "Subtitle None"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn preferred_languages_apply_to_a_new_title() {
+    let r = rig();
+    let german = Some(TrackPreference::Language("deu".into()));
+    r.engine().prefer(None, german);
+    r.playing(&["1080p"], 600.0).await;
+    r.subtitles(&["eng", "ger"]).await;
+    assert_eq!(r.picks(), ["Subtitle Some(2)"]);
+    // A choice for this title is stronger.
+    r.engine().select_track(TrackKind::Subtitle, Some(1));
+    settle().await;
+    r.fail().await;
+    r.subtitles(&["eng", "ger"]).await;
+    assert_eq!(r.picks()[1..], ["Subtitle Some(1)", "Subtitle Some(1)"]);
+    r.engine().prefer(None, Some(TrackPreference::Off));
+    r.play(&["1080p"]).await;
+    r.subtitles(&["eng", "ger"]).await;
+    assert_eq!(r.picks().last().unwrap(), "Subtitle None");
+}
+
+#[tokio::test(start_paused = true)]
+async fn delay_is_per_video_and_size_stays() {
+    let r = rig();
+    r.episode(3000.0, true).await;
+    r.engine().set_subtitle_delay(-90.0);
+    r.engine().set_subtitle_scale(9.0);
+    settle().await;
+    let now = r.now();
+    assert_eq!((now.subtitle_delay, now.subtitle_scale), (-60.0, 3.0));
+    r.engine().play_next();
+    wait_ms(100).await;
+    assert_eq!(r.picks(), ["delay -60", "scale 3", "delay 0"]);
+    let now = r.now();
+    assert_eq!((now.subtitle_delay, now.subtitle_scale), (0.0, 3.0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn delay_survives_a_source_change() {
+    let r = rig();
+    r.playing(&["1080p"], 600.0).await;
+    r.engine().set_subtitle_delay(1.5);
+    settle().await;
+    r.fail().await;
+    r.first_frame().await;
+    assert_eq!(r.picks(), ["delay 1.5"]);
+    assert_eq!(r.now().subtitle_delay, 1.5);
 }
 
 #[tokio::test(start_paused = true)]

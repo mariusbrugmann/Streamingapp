@@ -6,7 +6,7 @@ use common::*;
 use media_core::player::{
     LoadRequest, Player, PlayerError,
     PlayerEvent::{self, Failed, FirstFrame, Opened, Position},
-    Track, TrackKind,
+    SubtitleFile, Track, TrackKind,
 };
 
 #[test]
@@ -266,4 +266,66 @@ fn ends_normally_without_a_sound_device() {
         matches!(last, PlayerEvent::Ended { load_id } if *load_id == id),
         "{last:?}"
     );
+}
+
+const LINES: &str = "1\n00:00:00,000 --> 00:01:00,000\nHello\n";
+
+fn subtitle_file(path: &std::path::Path) -> SubtitleFile {
+    SubtitleFile {
+        path: path.into(),
+        label: "An, \"odd\" label".into(),
+        language: Some("deu".into()),
+    }
+}
+
+#[test]
+fn adds_and_selects_a_subtitle_file() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let wide: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain(LINES.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    let server = Server::start();
+    let (player, rx) = player();
+    let id = player.load(&request(&server.url("/tracks.mkv"))).unwrap();
+    rx.wait_for(first_frame(id));
+    for (name, content) in [("a b,'c'.srt", LINES.as_bytes()), ("wide.srt", &wide)] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        player.add_subtitle(&subtitle_file(&path)).unwrap();
+        let all = tracks(&rx, |t| t.iter().any(|t| t.file.as_ref() == Some(&path)));
+        let added = all.last().unwrap();
+        assert_eq!(added.label, "An, \"odd\" label");
+        assert_eq!(added.language.as_deref(), Some("deu"));
+        let now = if added.selected {
+            all.clone()
+        } else {
+            tracks(&rx, |t| t.last().unwrap().selected)
+        };
+        assert_eq!(selected(&now, TrackKind::Subtitle), Some(added.id));
+        assert_eq!(all[0].file, None);
+    }
+}
+
+#[test]
+fn a_broken_subtitle_file_does_not_stop_the_video() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let server = Server::start();
+    let (player, rx) = player();
+    let id = player.load(&request(&server.url("/tracks.mkv"))).unwrap();
+    rx.wait_for(first_frame(id));
+    let broken = dir.path().join("broken.srt");
+    std::fs::write(&broken, [0, 1, 2, 3, 255]).unwrap();
+    assert!(player.add_subtitle(&subtitle_file(&broken)).is_err());
+    let missing = dir.path().join("missing.srt");
+    assert!(player.add_subtitle(&subtitle_file(&missing)).is_err());
+    rx.wait_for(|e| matches!(e, Position { seconds, .. } if *seconds > 0.3));
+}
+
+#[test]
+fn delay_and_size_reach_mpv() {
+    let (player, _rx) = player();
+    player.set_subtitle_delay(1.5).unwrap();
+    player.set_subtitle_scale(1.25).unwrap();
+    assert_eq!(player.subtitle_timing_and_size(), (1.5, 1.25));
 }

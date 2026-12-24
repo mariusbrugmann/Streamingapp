@@ -19,7 +19,7 @@ use std::{
 use libmpv2::{Format, Mpv};
 use libmpv2_sys as sys;
 use media_core::player::{
-    FailReason, LoadRequest, Player, PlayerError, PlayerEvent, Track, TrackKind,
+    FailReason, LoadRequest, Player, PlayerError, PlayerEvent, SubtitleFile, Track, TrackKind,
 };
 use serde_json::Value;
 
@@ -139,6 +139,12 @@ impl MpvPlayer {
             .filter(|name| !name.is_empty() && name != "no")
     }
 
+    /// How much later subtitles appear, in seconds, and their size.
+    pub fn subtitle_timing_and_size(&self) -> (f64, f64) {
+        let read = |name| self.mpv.get_property::<f64>(name).unwrap_or_default();
+        (read("sub-delay"), read("sub-scale"))
+    }
+
     pub fn mpv_version(&self) -> String {
         self.mpv.get_property("mpv-version").unwrap_or_default()
     }
@@ -189,6 +195,27 @@ impl Player for MpvPlayer {
         self.mpv
             .set_property(property, value.as_str())
             .map_err(mpv_error)
+    }
+
+    /// The file is small and local, so waiting for mpv to read it takes milliseconds.
+    fn add_subtitle(&self, file: &SubtitleFile) -> Result<(), PlayerError> {
+        let Some(path) = file.path.to_str() else {
+            return Err(PlayerError::Internal("the file's path is not text".into()));
+        };
+        let language = file.language.as_deref().unwrap_or_default();
+        self.mpv
+            .command("sub-add", &[path, "select", &file.label, language])
+            .map_err(mpv_error)
+    }
+
+    fn set_subtitle_delay(&self, seconds: f64) -> Result<(), PlayerError> {
+        self.mpv
+            .set_property("sub-delay", seconds)
+            .map_err(mpv_error)
+    }
+
+    fn set_subtitle_scale(&self, scale: f64) -> Result<(), PlayerError> {
+        self.mpv.set_property("sub-scale", scale).map_err(mpv_error)
     }
 }
 
@@ -552,6 +579,7 @@ fn read_tracks(json: &str) -> Vec<Track> {
                     .unwrap_or_else(|| format!("Track {id}")),
                 language,
                 selected: track["selected"].as_bool().unwrap_or(false),
+                file: track["external-filename"].as_str().map(Into::into),
             })
         })
         .collect()

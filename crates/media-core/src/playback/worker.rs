@@ -10,15 +10,19 @@ use tokio::{
 use url::Url;
 
 use super::{
-    Command, NextEpisode, OpenTitle, PlaybackPhase, PlaybackSnapshot, Series, StreamFailure,
+    ChosenTracks, Command, NextEpisode, OpenTitle, PlaybackPhase, PlaybackSnapshot, Series,
+    StreamFailure, TrackPreference,
     choose::{
         acceptable, has_player, next_candidate, next_video, quality_options, startable, video_label,
     },
 };
 use crate::{
     history::{StartHistory, StartRecord, StartTiming},
+    language::same,
     model::{StreamSource, Video},
-    player::{FailReason, LoadRequest, Player, PlayerEvent, TorrentSource, Track, TrackKind},
+    player::{
+        FailReason, LoadRequest, Player, PlayerEvent, SubtitleFile, TorrentSource, Track, TrackKind,
+    },
     ranking::{Candidate, Follow, Quality, RankContext, Ranked},
     router::{AddonStatus, SessionSnapshot},
 };
@@ -62,6 +66,9 @@ pub(super) fn spawn(
         volume: 100,
         muted: false,
         speed: 1.0,
+        subtitle_delay: 0.0,
+        subtitle_scale: 1.0,
+        preferred: ChosenTracks::default(),
         revision: 0,
     };
     let (updates_in, updates) = watch::channel(worker.snapshot());
@@ -78,6 +85,10 @@ struct Worker {
     volume: u8,
     muted: bool,
     speed: f64,
+    subtitle_delay: f64,
+    subtitle_scale: f64,
+    /// For titles in which the user picked nothing.
+    preferred: ChosenTracks,
     revision: u64,
 }
 
@@ -120,27 +131,16 @@ struct Current {
     next: Option<Next>,
     tracks: Vec<Track>,
     chosen_tracks: ChosenTracks,
-    /// Whether the chosen languages were applied to the current file.
+    /// Picked by the user, and shown instead of a track of the video.
+    subtitle_file: Option<SubtitleFile>,
+    /// Whether the chosen languages and the file were applied to the current file.
     tracks_applied: bool,
     buffered_until: f64,
     buffering_percent: Option<u8>,
 }
 
-/// What the user picked, by language, because track numbers differ between files.
-#[derive(Clone, Default)]
-struct ChosenTracks {
-    audio: Option<TrackChoice>,
-    subtitle: Option<TrackChoice>,
-}
-
-#[derive(Clone, PartialEq)]
-enum TrackChoice {
-    Off,
-    Language(String),
-}
-
 impl ChosenTracks {
-    fn slot(&mut self, kind: TrackKind) -> &mut Option<TrackChoice> {
+    fn slot(&mut self, kind: TrackKind) -> &mut Option<TrackPreference> {
         match kind {
             TrackKind::Audio => &mut self.audio,
             TrackKind::Subtitle => &mut self.subtitle,
@@ -328,6 +328,14 @@ impl Worker {
             }
             Command::SetSpeed(speed) => self.set_speed(speed),
             Command::SelectTrack(kind, id) => self.select_track(kind, id),
+            Command::SelectSubtitleFile(file) => self.select_subtitle_file(file),
+            Command::SetSubtitleDelay(seconds) => self.set_subtitle_delay(seconds),
+            Command::SetSubtitleScale(scale) => {
+                if self.player.set_subtitle_scale(scale).is_ok() {
+                    self.subtitle_scale = scale;
+                }
+            }
+            Command::Prefer(preferred) => self.preferred = preferred,
             Command::TryNext => return self.try_next(),
             Command::Stop => self.stop(),
             Command::SetPaused(paused) => self.set_paused(paused),
@@ -353,6 +361,9 @@ impl Worker {
         self.stop();
         if self.paused {
             self.set_paused(false);
+        }
+        if self.subtitle_delay != 0.0 {
+            self.set_subtitle_delay(0.0);
         }
         let now = Instant::now();
         let mut sources = title.session.updates();
@@ -395,6 +406,7 @@ impl Worker {
             next: None,
             tracks: Vec::new(),
             chosen_tracks: ChosenTracks::default(),
+            subtitle_file: None,
             tracks_applied: false,
             buffered_until: 0.0,
             buffering_percent: None,
@@ -524,17 +536,50 @@ impl Worker {
         let Some(current) = &mut self.current else {
             return;
         };
+        let mut tracks = current.tracks.iter();
+        let track = tracks.find(|track| track.kind == kind && Some(track.id) == id);
+        let language = track.and_then(|track| track.language.clone());
         *current.chosen_tracks.slot(kind) = match id {
-            None => Some(TrackChoice::Off),
-            Some(id) => current
-                .tracks
-                .iter()
-                .find(|track| track.kind == kind && track.id == id)
-                .and_then(|track| track.language.clone())
-                .map(TrackChoice::Language),
+            None => Some(TrackPreference::Off),
+            Some(_) => language.clone().map(TrackPreference::Language),
         };
+        if kind == TrackKind::Subtitle {
+            current.subtitle_file = track.and_then(|track| {
+                Some(SubtitleFile {
+                    path: track.file.clone()?,
+                    label: track.label.clone(),
+                    language,
+                })
+            });
+        }
         // The player reports the new track list.
         let _ = self.player.select_track(kind, id);
+    }
+
+    fn select_subtitle_file(&mut self, file: SubtitleFile) {
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        current.chosen_tracks.subtitle = file.language.clone().map(TrackPreference::Language);
+        // Otherwise it is added once the video is open.
+        if current.tracks_applied || matches!(current.stage, Stage::Playing) {
+            current.tracks_applied = true;
+            let mut tracks = current.tracks.iter();
+            let added = tracks.find(|track| track.file.as_ref() == Some(&file.path));
+            let _ = match added {
+                Some(track) => self
+                    .player
+                    .select_track(TrackKind::Subtitle, Some(track.id)),
+                None => self.player.add_subtitle(&file),
+            };
+        }
+        current.subtitle_file = Some(file);
+    }
+
+    fn set_subtitle_delay(&mut self, seconds: f64) {
+        if self.player.set_subtitle_delay(seconds).is_ok() {
+            self.subtitle_delay = seconds;
+        }
     }
 
     /// Finds the chosen languages in a new file. Without a match the file's own
@@ -543,19 +588,26 @@ impl Worker {
         let Some(current) = &mut self.current else {
             return;
         };
-        if current.tracks_applied || current.tracks.is_empty() {
+        if current.tracks_applied {
             return;
         }
         current.tracks_applied = true;
         for kind in [TrackKind::Audio, TrackKind::Subtitle] {
-            let id = match current.chosen_tracks.slot(kind) {
+            if kind == TrackKind::Subtitle
+                && let Some(file) = &current.subtitle_file
+                && self.player.add_subtitle(file).is_ok()
+            {
+                continue;
+            }
+            let chosen = current.chosen_tracks.slot(kind).as_ref();
+            let id = match chosen.or(self.preferred.slot(kind).as_ref()) {
                 None => continue,
-                Some(TrackChoice::Off) => None,
-                Some(TrackChoice::Language(language)) => {
-                    let found = current
-                        .tracks
-                        .iter()
-                        .find(|t| t.kind == kind && t.language.as_ref() == Some(language));
+                Some(TrackPreference::Off) => None,
+                Some(TrackPreference::Language(language)) => {
+                    let found = current.tracks.iter().find(|track| {
+                        let own = track.language.as_ref();
+                        track.kind == kind && own.is_some_and(|own| same(own, language))
+                    });
                     match found {
                         Some(track) => Some(track.id),
                         None => continue,
@@ -783,7 +835,9 @@ impl Worker {
             }
             PlayerEvent::Tracks { tracks, .. } => {
                 current.tracks = tracks;
-                self.apply_chosen_tracks();
+                if !current.tracks.is_empty() {
+                    self.apply_chosen_tracks();
+                }
                 Publish::Now
             }
             PlayerEvent::Ended { .. } if current.ends_here() => {
@@ -827,6 +881,13 @@ impl Worker {
             current.position = seconds;
             let _ = self.player.seek_to(seconds);
         }
+        if current.subtitle_file.is_some() {
+            // A video without any track of its own never lists them.
+            self.apply_chosen_tracks();
+        }
+        let Some(current) = &mut self.current else {
+            return Publish::No;
+        };
         let candidate = current.source.as_ref().map(|source| &source.candidate);
         if let Some(candidate) = candidate {
             // It works after all.
@@ -1276,6 +1337,8 @@ impl Worker {
             volume: self.volume,
             muted: self.muted,
             speed: self.speed,
+            subtitle_delay: self.subtitle_delay,
+            subtitle_scale: self.subtitle_scale,
             tracks: current.map_or(Vec::new(), |c| c.tracks.clone()),
             failures: current.map_or(Vec::new(), |c| c.failures.clone()),
             offered_stream_id: current

@@ -1,6 +1,6 @@
 //! What the playback engine needs from a video player, and what the player reports.
 
-use std::fmt;
+use std::{fmt, path::PathBuf};
 
 use async_trait::async_trait;
 use serde::{Serialize, Serializer};
@@ -26,6 +26,20 @@ pub trait Player: Send + Sync {
     fn set_speed(&self, speed: f64) -> Result<(), PlayerError>;
     /// Applies to the current file only. `None` turns this kind off.
     fn select_track(&self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayerError>;
+    /// Adds a local file to the current video and shows it.
+    fn add_subtitle(&self, file: &SubtitleFile) -> Result<(), PlayerError>;
+    /// Later when above zero. Stays for the files after this one.
+    fn set_subtitle_delay(&self, seconds: f64) -> Result<(), PlayerError>;
+    /// 1 is the normal size. Stays for the files after this one.
+    fn set_subtitle_scale(&self, scale: f64) -> Result<(), PlayerError>;
+}
+
+/// Must hold recognised subtitles, see [`crate::subtitle_file`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleFile {
+    pub path: PathBuf,
+    pub label: String,
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -45,6 +59,9 @@ pub struct Track {
     pub label: String,
     pub language: Option<String>,
     pub selected: bool,
+    /// Where it came from, if it was added with [`Player::add_subtitle`].
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
 }
 
 #[derive(Clone, PartialEq)]

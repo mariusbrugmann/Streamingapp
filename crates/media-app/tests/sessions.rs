@@ -221,6 +221,7 @@ async fn play_best_then_choose_from_the_list() {
         label: "Eng\u{202e}lish".into(),
         language: Some("eng".into()),
         selected: true,
+        file: None,
     }];
     r.say(PlayerEvent::Tracks { load_id: 1, tracks });
     let now = player(&r, |p| {

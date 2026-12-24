@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     history::{StartHistory, StartTiming},
     model::Video,
-    player::{Player, PlayerEvent, TorrentSource, Track, TrackKind},
+    player::{Player, PlayerEvent, SubtitleFile, TorrentSource, Track, TrackKind},
     prepare::Preparer,
     ranking::{Quality, RankContext},
     router::StreamSession,
@@ -93,6 +93,9 @@ pub struct PlaybackSnapshot {
     pub volume: u8,
     pub muted: bool,
     pub speed: f64,
+    /// In seconds.
+    pub subtitle_delay: f64,
+    pub subtitle_scale: f64,
     pub tracks: Vec<Track>,
     /// Every source that failed for this title, in order.
     pub failures: Vec<StreamFailure>,
@@ -108,11 +111,24 @@ pub struct PlaybackSnapshot {
     pub next: Option<NextEpisode>,
 }
 
+/// What to select in a file, by language, because track numbers differ between files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrackPreference {
+    Off,
+    Language(String),
+}
+
 struct Series {
     videos: Vec<Video>,
     opener: Arc<dyn TitleOpener>,
     autoplay: bool,
     today: String,
+}
+
+#[derive(Clone, Default)]
+struct ChosenTracks {
+    audio: Option<TrackPreference>,
+    subtitle: Option<TrackPreference>,
 }
 
 enum Command {
@@ -132,6 +148,10 @@ enum Command {
     SetMuted(bool),
     SetSpeed(f64),
     SelectTrack(TrackKind, Option<i64>),
+    SelectSubtitleFile(SubtitleFile),
+    SetSubtitleDelay(f64),
+    SetSubtitleScale(f64),
+    Prefer(ChosenTracks),
     SetQuality(Quality),
     SwitchStream(String),
     SetSeries(Series),
@@ -221,6 +241,29 @@ impl Engine {
     /// the episodes after this one.
     pub fn select_track(&self, kind: TrackKind, id: Option<i64>) {
         self.send(Command::SelectTrack(kind, id));
+    }
+
+    /// Shows this file. It stays when the source changes, but not for the next episode,
+    /// which gets a track in the same language if it has one.
+    pub fn select_subtitle_file(&self, file: SubtitleFile) {
+        self.send(Command::SelectSubtitleFile(file));
+    }
+
+    /// Limited to a minute either way. Lasts for this video.
+    pub fn set_subtitle_delay(&self, seconds: f64) {
+        let seconds = if seconds.is_nan() { 0.0 } else { seconds };
+        self.send(Command::SetSubtitleDelay(seconds.clamp(-60.0, 60.0)));
+    }
+
+    /// Limited to between 0.5 and 3. Lasts for every title.
+    pub fn set_subtitle_scale(&self, scale: f64) {
+        let scale = if scale.is_nan() { 1.0 } else { scale };
+        self.send(Command::SetSubtitleScale(scale.clamp(0.5, 3.0)));
+    }
+
+    /// Used for every title from now on, unless the user picks something else in it.
+    pub fn prefer(&self, audio: Option<TrackPreference>, subtitle: Option<TrackPreference>) {
+        self.send(Command::Prefer(ChosenTracks { audio, subtitle }));
     }
 
     /// Moves to the best source at this quality, at the same position. Applies to the

@@ -20,7 +20,7 @@ use media_app::{
 };
 use media_core::{
     database::Database,
-    player::{FailReason, LoadRequest, Player, PlayerError, PlayerEvent, TrackKind},
+    player::{FailReason, LoadRequest, Player, PlayerError, PlayerEvent, SubtitleFile, TrackKind},
     probe::{ProbeOk, Prober},
     registry::{SecretBox, SecretError},
 };
@@ -46,6 +46,7 @@ impl SecretBox for FakeBox {
 pub struct FakePlayer {
     pub loads: Mutex<Vec<LoadRequest>>,
     pub calls: Mutex<Vec<String>>,
+    pub subtitles: Mutex<Vec<SubtitleFile>>,
 }
 
 impl FakePlayer {
@@ -81,6 +82,16 @@ impl Player for FakePlayer {
     }
     fn select_track(&self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayerError> {
         self.called(format!("{kind:?} {id:?}"))
+    }
+    fn add_subtitle(&self, file: &SubtitleFile) -> Result<(), PlayerError> {
+        self.subtitles.lock().unwrap().push(file.clone());
+        self.called(format!("add {}", file.label))
+    }
+    fn set_subtitle_delay(&self, seconds: f64) -> Result<(), PlayerError> {
+        self.called(format!("delay {seconds}"))
+    }
+    fn set_subtitle_scale(&self, scale: f64) -> Result<(), PlayerError> {
+        self.called(format!("scale {scale}"))
     }
 }
 
