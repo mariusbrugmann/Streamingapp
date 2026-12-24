@@ -77,9 +77,11 @@ async function launch() {
     await sleep(250);
   }
   browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`, { timeout: 15_000 });
-  const page = browser.contexts()[0].pages().find((p) => p.url().includes("tauri.localhost"));
-  if (!page) throw new Error("Connected, but the page is not there");
-  return page;
+  const find = () =>
+    browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().includes("tauri.localhost"));
+  // Its address can still be on its way.
+  await ready.poll(() => find() !== undefined, { message: "the app's page" }).toBe(true);
+  return find();
 }
 
 async function close() {
