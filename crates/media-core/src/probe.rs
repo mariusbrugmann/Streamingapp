@@ -334,7 +334,10 @@ mod tests {
     async fn unreachable_server_fails_without_showing_the_address() {
         let url = "http://127.0.0.1:1/SECRET".parse().unwrap();
         let error = probe(&url).await.unwrap_err();
-        assert_eq!(error, FailReason::Refused);
+        // Windows retries for about two seconds before it reports a refusal, which is also
+        // the probe's limit.
+        let slow = cfg!(windows) && error == FailReason::TimedOut;
+        assert!(error == FailReason::Refused || slow, "{error:?}");
         let ok = ProbeOk {
             ms: 1,
             resolved: url,
