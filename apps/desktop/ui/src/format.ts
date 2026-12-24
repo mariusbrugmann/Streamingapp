@@ -1,4 +1,4 @@
-import type { Quality, StreamItem, Warning } from "@app/client";
+import type { Quality, StreamItem, Track, Warning } from "@app/client";
 
 const KINDS: Record<string, string> = {
   movie: "Movies", series: "Series", channel: "Channels", tv: "TV", anime: "Anime",
@@ -32,6 +32,26 @@ export function languageName(code: string): string {
   }
 }
 
+/** The languages the app can tell apart. */
+export const LANGUAGE_CODES = [
+  "ara", "ben", "bos", "bul", "cat", "ces", "dan", "deu", "ell", "eng", "est", "eus", "fas",
+  "fil", "fin", "fra", "glg", "heb", "hin", "hrv", "hun", "hye", "ind", "isl", "ita", "jpn",
+  "kan", "kat", "kor", "lav", "lit", "mal", "mar", "mkd", "msa", "nld", "nor", "pol", "por",
+  "ron", "rus", "sin", "slk", "slv", "spa", "sqi", "srp", "swe", "tam", "tel", "tha", "tur",
+  "ukr", "urd", "vie", "zho",
+];
+
+export function trackName(track: Track | undefined): string {
+  if (!track) return "Off";
+  return track.label || (track.language ? languageName(track.language) : "Unnamed track");
+}
+
+/** Such as "0.3 s later". */
+export function delayName(ms: number): string {
+  if (!ms) return "In time";
+  return `${(Math.abs(ms) / 1000).toFixed(1)} s ${ms > 0 ? "later" : "earlier"}`;
+}
+
 /** Reads the day an addon wrote. Anything else counts as unknown. */
 export function releaseDay(released: string | null): Date | null {
   const day = /^\d{4}-\d{2}-\d{2}/.exec(released ?? "")?.[0];
@@ -61,6 +81,18 @@ const RESOURCES: Record<string, string> = {
   catalog: "Lists of titles", meta: "Details", stream: "Sources", subtitles: "Subtitles",
   addon_catalog: "Lists of other addons",
 };
+
+/** These receive something instead of supplying it. */
+const LISTENS: Record<string, string> = {
+  player: "what you play", library: "what is in your library",
+};
+
+export const supplies = (resources: string[]) =>
+  resources.filter((resource) => !(resource in LISTENS)).map(resourceName);
+
+/** What an addon wants to be told, if anything. */
+export const wantsToKnow = (resources: string[]) =>
+  resources.flatMap((resource) => LISTENS[resource] ?? []).join(" and ");
 
 export function resourceName(resource: string): string {
   return RESOURCES[resource] ?? resource;

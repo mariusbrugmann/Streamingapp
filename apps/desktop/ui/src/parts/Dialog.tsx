@@ -18,6 +18,8 @@ export function Dialog({ title, close, children }: {
     <dialog
       ref={box}
       aria-labelledby={heading}
+      // Keys belong to the dialog, not to the page behind it.
+      onKeyDown={(event) => event.stopPropagation()}
       onCancel={(event) => {
         event.preventDefault();
         close();

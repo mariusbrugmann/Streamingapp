@@ -12,13 +12,13 @@ export function QualityMenu({ quality, options, choose, onOpen }: {
     <Menu
       label="Quality"
       value={qualityName(quality)}
-      items={options.map(({ value, available, reason }) => ({
+      groups={[{ items: options.map(({ value, available, reason }) => ({
         key: String(value),
         name: qualityName(value),
         chosen: value === quality,
         off: !available,
         note: available ? null : reason,
-      }))}
+      })) }]}
       choose={(key) => {
         const option = options.find(({ value }) => String(value) === key);
         if (option) choose(option.value);

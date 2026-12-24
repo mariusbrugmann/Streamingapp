@@ -4,7 +4,7 @@ import { Choice } from "../parts/Choice.tsx";
 import { Dialog } from "../parts/Dialog.tsx";
 import { InstallDialog } from "../parts/InstallDialog.tsx";
 import { Notice } from "../parts/Notice.tsx";
-import { kindName, resourceName, warningText } from "../format.ts";
+import { kindName, supplies, wantsToKnow, warningText } from "../format.ts";
 import { attempt, useApp, useClient } from "../state.ts";
 
 export function Addons() {
@@ -107,6 +107,26 @@ export function Addons() {
   );
 }
 
+const SHARING = [
+  {
+    resource: "player", switch: "sharePlayback", label: "Share what I play",
+    what: "Which film or episode you play, how far you are, and when you start, pause, seek and stop",
+  },
+  {
+    resource: "library", switch: "shareLibrary", label: "Share library changes",
+    what: "Every title that you add to or remove from your library or mark as watched",
+  },
+] as const;
+type Sharing = (typeof SHARING)[number];
+
+function hostOf({ displayUrl }: AddonItem): string {
+  try {
+    return new URL(displayUrl ?? "").host;
+  } catch {
+    return "the addon’s own server";
+  }
+}
+
 function Card({ addon, first, last, move, remove }: {
   addon: AddonItem;
   first: boolean;
@@ -116,7 +136,10 @@ function Card({ addon, first, last, move, remove }: {
 }) {
   const client = useClient();
   const [checking, setChecking] = useState(false);
+  const [asking, setAsking] = useState<Sharing | null>(null);
   const { installId, name } = addon;
+  const supplied = supplies(addon.resources);
+  const wanted = wantsToKnow(addon.resources);
   const update = (patch: Parameters<typeof client.updateAddon>[1]) =>
     attempt(client.updateAddon(installId, patch));
   const configure = () => void attempt(client.openConfiguration({ type: "installed", installId }));
@@ -135,10 +158,13 @@ function Card({ addon, first, last, move, remove }: {
         </p>
         <Health addon={addon} accept={() => void update({})} />
         {addon.description && <p className="text">{addon.description}</p>}
-        <p>
-          Supplies {addon.resources.map(resourceName).join(", ").toLowerCase()} for{" "}
-          {addon.types.map(kindName).join(", ").toLowerCase()}.
-        </p>
+        {supplied.length > 0 && (
+          <p>
+            Supplies {supplied.join(", ").toLowerCase()} for{" "}
+            {addon.types.map(kindName).join(", ").toLowerCase()}.
+          </p>
+        )}
+        {wanted && <p>If you allow it, this addon can be told {wanted}.</p>}
         {addon.warnings.map((warning) => (
           <p key={warning} className="bad">{warningText(warning)}</p>
         ))}
@@ -176,6 +202,17 @@ function Card({ addon, first, last, move, remove }: {
             set={(on) => attempt(client.pinMetaAddon(on ? installId : null))}
           />
         )}
+        {SHARING.filter(({ resource }) => addon.resources.includes(resource)).map((sharing) => (
+          <Toggle
+            key={sharing.resource}
+            label={sharing.label}
+            on={addon[sharing.switch]}
+            set={async (on) => {
+              if (on) setAsking(sharing);
+              else await update({ [sharing.switch]: false });
+            }}
+          />
+        ))}
         <div className="actions">
           {([-1, 1] as const).map((by) => (
             <button
@@ -205,6 +242,25 @@ function Card({ addon, first, last, move, remove }: {
           <button type="button" aria-label={`Remove ${name}`} onClick={remove}>Remove</button>
         </div>
       </div>
+      {asking && (
+        <Dialog title={`Share this with ${name}?`} close={() => setAsking(null)}>
+          <p>{asking.what} is sent to <strong>{hostOf(addon)}</strong>.</p>
+          <p>Whoever runs the addon can keep that. You can turn it off here at any time.</p>
+          <div className="actions">
+            <button type="button" onClick={() => setAsking(null)}>Cancel</button>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => {
+                setAsking(null);
+                void update({ [asking.switch]: true });
+              }}
+            >
+              Share it
+            </button>
+          </div>
+        </Dialog>
+      )}
     </article>
   );
 }

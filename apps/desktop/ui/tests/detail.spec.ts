@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
-  accessible, control, open, posters, shows, type ScenarioName, type Shown,
+  SIZES, accessible, control, fits, open, posters, sent, shows, type ScenarioName, type Shown,
 } from "./help.ts";
 
 const states: Partial<Record<ScenarioName, Shown>> = {
@@ -21,7 +21,8 @@ const states: Partial<Record<ScenarioName, Shown>> = {
   "sources-streaming": { text: ["1080p", "Waiting"], action: /^Play/ },
   "sources-timeout": { text: ["1080p", "The addon did not reply in time."], action: /^Retry/ },
   "sources-enough": { text: "Enough good sources found", action: "Load the rest" },
-  "sources-hidden": { text: "All 3 sources are hidden", action: "Show 3 hidden" },
+  "sources-hidden": { text: "All 3 sources are hidden", action: "Edit filters" },
+  "filters-set": { text: ["1080p", "6 found"], action: "Show 3 hidden" },
   "sources-none": { text: "No sources found" },
   "sources-all-failed": {
     text: ["No addon could be asked", "The addon replied with error 500."], action: /^Retry/,
@@ -175,4 +176,96 @@ test("a chosen source or quality starts playing", async ({ page }) => {
   await page.getByLabel(/^Quality/).selectOption("480p or lower");
   await control(page, /^Play/).click();
   await expect(page).toHaveURL(/#\/player$/);
+});
+
+const filters = (page: Page) => page.getByRole("dialog", { name: "Filters" });
+const lastFilters = async (page: Page) => (await sent(page, "setFilters")).at(-1)?.filters;
+
+test("filters apply without closing the page", async ({ page }) => {
+  await open(page, "detail");
+  await expect(page.getByText("6 found")).toBeVisible();
+  await control(page, "Filters").click();
+  const dialog = filters(page);
+  await expect(dialog.getByText("None of the 6 sources is hidden.")).toBeVisible();
+  await accessible(page);
+  await dialog.getByLabel("Highest resolution").selectOption("1080p");
+  await expect(dialog.getByText("2 of 6 sources are hidden.")).toBeVisible();
+  await dialog.getByLabel("Largest file").fill("4,3");
+  await expect(dialog.getByText("4 of 6 sources are hidden.")).toBeVisible();
+  await dialog.getByLabel("Add a language").selectOption("German");
+  await dialog.getByLabel("Hide CAM").check();
+  await dialog.getByLabel("Words to hide").fill("dubbed, 480p");
+  await expect(dialog.getByText("5 of 6 sources are hidden.")).toBeVisible();
+  expect(await lastFilters(page)).toMatchObject({
+    maxResolution: 1080, maxSizeBytes: 4_300_000_000, languages: ["deu"], blockedReleases: ["cam"],
+    blockedWords: ["dubbed", "480p"], minMbps: null, hdr: "any",
+  });
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(control(page, "Filters")).toBeFocused();
+  await expect(sources(page)).toHaveCount(1);
+  expect((await sent(page, "openStreamSession")).length).toBe(1);
+
+  // They are still there the next time, and can all be removed at once.
+  await control(page, "Filters").click();
+  await expect(dialog.getByLabel("Largest file")).toHaveValue("4.3");
+  await expect(dialog.getByRole("button", { name: "Remove German" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Clear all" }).click();
+  await expect(dialog.getByText("None of the 6 sources is hidden.")).toBeVisible();
+  await expect(dialog.getByLabel("Words to hide")).toHaveValue("");
+  await expect(dialog.getByLabel("Hide CAM")).not.toBeChecked();
+});
+
+test("wrong limits are explained beside the field", async ({ page }) => {
+  await open(page, "filters-set");
+  await control(page, "Filters").click();
+  const dialog = filters(page);
+  const lowest = dialog.getByLabel("Lowest resolution");
+  await expect(dialog.getByLabel("Highest resolution")).toHaveValue("1080");
+  await lowest.selectOption("4K");
+  await expect(lowest).toHaveAccessibleDescription("This is above the highest.");
+  await expect(lowest).toHaveAttribute("aria-invalid", "true");
+  await dialog.getByLabel("Lowest bitrate").fill("20");
+  await dialog.getByLabel("Highest bitrate").fill("5");
+  await expect(dialog.getByLabel("Lowest bitrate")).toHaveAccessibleDescription(
+    "This is above the highest.");
+  for (const wrong of ["much", "0", "-3"]) {
+    await dialog.getByLabel("Largest file").fill(wrong);
+    await expect(dialog.getByLabel("Largest file")).toHaveAccessibleDescription(
+      "Type a number above zero, or nothing.");
+  }
+  await accessible(page);
+  await page.waitForTimeout(600);
+  expect(await sent(page, "setFilters")).toEqual([]);
+  await lowest.selectOption("720p");
+  await dialog.getByLabel("Largest file").fill("");
+  await dialog.getByLabel("Highest bitrate").fill("");
+  await expect.poll(() => lastFilters(page)).toMatchObject({
+    minResolution: 720, maxResolution: 1080, minMbps: 20,
+  });
+});
+
+test("closing the filters keeps what was typed last", async ({ page }) => {
+  await open(page, "detail");
+  await control(page, "Filters").click();
+  await filters(page).getByLabel("Words to hide").fill("dubbed");
+  await page.keyboard.press("Escape");
+  await expect(filters(page)).toHaveCount(0);
+  expect((await lastFilters(page))?.blockedWords).toEqual(["dubbed"]);
+});
+
+test("filters can be changed when they hide everything", async ({ page }) => {
+  await open(page, "sources-hidden");
+  await control(page, "Edit filters").click();
+  await expect(filters(page).getByText("All 3 sources are hidden.")).toBeVisible();
+});
+
+test("the filters fit every window", async ({ page }) => {
+  for (const size of SIZES) {
+    await page.setViewportSize(size);
+    await open(page, "filters-set");
+    await control(page, "Filters").click();
+    await fits(page);
+    await expect(filters(page).getByRole("button", { name: "Done" })).toBeInViewport({ ratio: 1 });
+    await page.goto("about:blank");
+  }
 });

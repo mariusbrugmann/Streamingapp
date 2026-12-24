@@ -1,6 +1,6 @@
 import type {
   AddonItem, AddonStatus, CatalogInfo, LoadStatus, MetaPreview, PlayerPhase, PlayerSnapshot,
-  StreamItem, StreamPhase,
+  Filters, StreamItem, StreamPhase, Track,
 } from "../generated/api.ts";
 import { ADDONS, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
 import type { Saved } from "./shelf.ts";
@@ -45,6 +45,7 @@ export type Scenario = {
   player?: Partial<PlayerSnapshot>;
   /** Titles in the library or watched before. */
   saved?: () => Saved[];
+  filters?: Partial<Filters>;
 
   /** What the state must become, for tests. */
   rows?: { page: "home" | "search"; statuses: LoadStatus[] };
@@ -121,6 +122,26 @@ const SAVED = (): Saved[] => [
   saved(title(4), { m4: seen() }),
   saved(series(8)),
   saved({ ...title(9), poster: null, name: "Een Titel Met Een Buitengewoon Lange Naam" }),
+];
+
+const LANGUAGES: [string, string][] = [
+  ["ara", "Arabic"], ["dan", "Danish"], ["nld", "Dutch"], ["fin", "Finnish"], ["fra", "French"],
+  ["heb", "Hebrew"], ["ita", "Italian"], ["pol", "Polish"], ["spa", "Spanish"], ["swe", "Swedish"],
+];
+
+/** Two in the video and 300 from addons. */
+const SUBTITLES: Track[] = [
+  { id: "file-1", label: "English", language: "eng", selected: false, source: "file", state: "ready" },
+  { id: "file-2", label: "Deutsch", language: "ger", selected: true, source: "file", state: "ready" },
+  ...LANGUAGES.flatMap(([language, name], at): Track[] => Array.from({ length: 30 }, (_, n) => {
+    const broken = n === 9;
+    return {
+      id: `offer-${at * 30 + n}`, label: `${name} ${broken ? "broken" : n + 1}`, language,
+      selected: false, source: n % 2 ? "Line by Line" : "Caption Corner",
+      state: language === "dan" && broken ? "failed"
+        : language === "dan" && n === 0 ? "loading" : "ready",
+    };
+  })),
 ];
 
 const all = {
@@ -290,8 +311,13 @@ const all = {
   },
   "sources-hidden": {
     about: "Filters hide everything", route: MOVIE,
-    asked: [ask("quick", "done", SOURCES.quick().map((s) => ({ ...s, hiddenBy: "File size" })))],
+    filters: { maxSizeBytes: 1e9 }, asked: [ask("quick", "done", SOURCES.quick())],
     sources: { phase: "complete", addons: ["done"] },
+  },
+  "filters-set": {
+    about: "Filters hide some of the sources", route: MOVIE,
+    filters: { maxResolution: 1080, blockedCodecs: ["H.264"] },
+    sources: { phase: "complete", addons: ["done", "done"] },
   },
   "sources-none": {
     about: "Every addon answered with nothing", route: MOVIE,
@@ -346,6 +372,10 @@ const all = {
     about: "Every source failed", route: "/player", phase: "failed",
     player: { offeredStreamId: "offered" },
   },
+  "player-subtitles": {
+    about: "Hundreds of subtitles", route: "/player", phase: "playing",
+    player: { subtitleTracks: SUBTITLES },
+  },
   "player-next-soon": {
     about: "The next episode is about to start", route: "/player", phase: "playing",
     player: {
@@ -361,6 +391,16 @@ const all = {
 
   addons: { about: "Some addons", route: "/addons" },
   "addons-none": { about: "None installed", route: "/addons", addons: [], catalogs: [], plans: [] },
+  "addons-activity": {
+    about: "Addons that can be told what is played", route: "/addons",
+    addons: [
+      addon("details", "Test Library", { resources: ["catalog", "meta"] }),
+      addon("diary", "Diary", { resources: ["player", "library"], order: 2 }),
+      addon("scores", "Scores", {
+        resources: ["stream", "player"], order: 3, sharePlayback: true,
+      }),
+    ],
+  },
   "addons-health": {
     about: "Unreachable, changed and waiting for its settings", route: "/addons",
     addons: [

@@ -1,6 +1,6 @@
 import type { Transport } from "../client.ts";
 import type {
-  AddonItem, AppError, AppEvent, CatalogRow, Command, ErrorCode, Inspection, MetaPreview,
+  AddonItem, AppError, AppEvent, CatalogRow, Command, ErrorCode, Filters, Inspection, MetaPreview,
   PlayerSnapshot, Quality, Reply, StreamSession, Track, Warning,
 } from "../generated/api.ts";
 import { idlePlayer, noFilters } from "../store.ts";
@@ -52,7 +52,7 @@ export function mockTransport(name: ScenarioName): Transport {
   const emit = (event: AppEvent) => listeners.forEach((listener) => listener(event));
 
   const shelf = new Shelf(scenario.saved?.() ?? []);
-  let filters = noFilters;
+  let filters: Filters = { ...noFilters, ...scenario.filters };
   let addons: AddonItem[] = scenario.addons ?? ADDONS;
   const plans = scenario.plans ?? NORMAL_ROWS;
   const catalogs = () => {
@@ -177,6 +177,7 @@ export function mockTransport(name: ScenarioName): Transport {
     const known = sessions.get(sessionId);
     if (!known) return;
     const next = { ...known, ...update(known), revision: known.revision + 1 };
+    next.streams = next.streams.map((s) => ({ ...s, hiddenBy: hiddenBy(s, filters) }));
     const { addons, streams } = next;
     const enough = addons.some((a) => a.status === "skipped");
     next.phase = addons.some((a) => a.status === "waiting")
@@ -378,6 +379,20 @@ export function mockTransport(name: ScenarioName): Transport {
     setPlayer({ phase: "playing", notice: "No source at this quality." });
   }
 
+  /** Those of an addon have to be fetched first. */
+  async function showSubtitles(id: string | null) {
+    const state = (to: Track["state"]) =>
+      player.subtitleTracks.map((t) => (t.id === id ? { ...t, state: to } : t));
+    if (id?.startsWith("offer-")) {
+      const broken = player.subtitleTracks.find((t) => t.id === id)?.label.includes("broken");
+      setPlayer({ subtitleTracks: state("loading") });
+      await wait(400);
+      if (broken) return setPlayer({ subtitleTracks: state("failed") });
+      setPlayer({ subtitleTracks: state("ready") });
+    }
+    setPlayer({ subtitleTracks: select(player.subtitleTracks, id) });
+  }
+
   /** Real players also need a moment, and report the old position until then. */
   async function seek(wanted: number) {
     const mine = start;
@@ -527,6 +542,7 @@ export function mockTransport(name: ScenarioName): Transport {
       case "setFilters":
         filters = command.filters;
         emit({ type: "filtersChanged", filters });
+        for (const id of sessions.keys()) change(id, () => ({}));
         return done;
       case "openStreamSession":
         await wait(scenario.meta === "never" ? Infinity : 100);
@@ -599,7 +615,7 @@ export function mockTransport(name: ScenarioName): Transport {
         setPlayer({ audioTracks: select(player.audioTracks, command.trackId) });
         return done;
       case "selectSubtitle":
-        setPlayer({ subtitleTracks: select(player.subtitleTracks, command.trackId) });
+        void showSubtitles(command.trackId);
         return done;
       case "setSubtitleDelay":
         setPlayer({ subtitleDelayMs: command.delayMs });
@@ -607,8 +623,15 @@ export function mockTransport(name: ScenarioName): Transport {
       case "setSubtitleSize":
         setPlayer({ subtitleSize: command.percent });
         return done;
-      case "addSubtitleFile":
+      case "addSubtitleFile": {
+        const { name } = command;
+        const id = `offer-own-${player.subtitleTracks.length}`;
+        const own: Track = {
+          id, label: name, language: null, selected: false, source: "yours", state: "ready",
+        };
+        setPlayer({ subtitleTracks: select([...player.subtitleTracks, own], id) });
         return done;
+      }
       case "inspectAddon": {
         const { slow, ...inspection } = read(command.text);
         await wait(slow ? 3000 : 400);
@@ -684,6 +707,24 @@ function playable(source: Source): boolean {
 function rank(source: Source): number {
   const last = playable(source) ? 0 : 10;
   return last + (source.probe === "failed" ? 5 : 0) - (source.resolution === 1080 ? 1 : 0);
+}
+
+/** Only as strict as trying out the interface needs. */
+function hiddenBy(source: Source, filters: Filters): string | null {
+  const { resolution, sizeBytes, bitrateMbps, name } = source;
+  const {
+    minResolution, maxResolution, maxSizeBytes, minMbps, maxMbps, blockedCodecs, blockedWords,
+  } = filters;
+  const lines = resolution === 2160 ? "4K" : `${resolution}p`;
+  if (resolution && resolution < (minResolution ?? 0)) return lines;
+  if (resolution && resolution > (maxResolution ?? Infinity)) return lines;
+  if (sizeBytes && sizeBytes > (maxSizeBytes ?? Infinity)) return "File size";
+  if (bitrateMbps && (bitrateMbps < (minMbps ?? 0) || bitrateMbps > (maxMbps ?? Infinity))) {
+    return "Bitrate";
+  }
+  if (blockedCodecs.includes(source.videoCodec ?? "")) return source.videoCodec;
+  const word = blockedWords.find((w) => name?.toLowerCase().includes(w.toLowerCase()));
+  return word ? `Blocked word: ${word}` : null;
 }
 
 function meets(resolution: number | null, quality: Quality): boolean {

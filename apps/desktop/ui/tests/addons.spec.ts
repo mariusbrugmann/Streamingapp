@@ -1,11 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
-  SIZES, accessible, control, fits, hasVisibleFocus, open, shows, type ScenarioName, type Shown,
+  SIZES, accessible, control, fits, hasVisibleFocus, open, sent, shows, type ScenarioName, type Shown,
 } from "./help.ts";
 
 const states: Partial<Record<ScenarioName, Shown>> = {
   addons: { text: ["Test Library", "quick.example", "May use peer-to-peer sharing"], action: "Install an addon" },
   "addons-none": { text: "Nothing is installed yet", action: "Install an addon" },
+  "addons-activity": { text: ["Diary", "can be told what you play"] },
   "addons-health": {
     text: ["It could not be reached.", "It now offers something else", "It needs its settings"],
     action: "Configure Undecided",
@@ -161,4 +162,44 @@ test("the addon page fits every window", async ({ page }) => {
     await expect(cards(page)).toHaveCount(3);
     await fits(page);
   }
+});
+
+test("sharing is explained before it is turned on", async ({ page }) => {
+  await open(page, "addons-activity");
+  const diary = cards(page).filter({ hasText: "Diary" });
+  const play = diary.getByLabel("Share what I play");
+  await expect(play).not.toBeChecked();
+  for (const answer of ["Cancel", "Escape"]) {
+    await play.click();
+    await expect(dialog(page)).toContainText("diary.example");
+    await expect(dialog(page)).toContainText("start, pause, seek and stop");
+    await accessible(page);
+    if (answer === "Escape") await page.keyboard.press("Escape");
+    else await dialog(page).getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(play).not.toBeChecked();
+    await expect(play).toBeFocused();
+  }
+  expect(await sent(page, "updateAddon")).toEqual([]);
+  await play.press("Space");
+  await dialog(page).getByRole("button", { name: "Share it" }).click();
+  await expect(play).toBeChecked();
+  const changes = diary.getByLabel("Share library changes");
+  await changes.click();
+  await expect(dialog(page)).toContainText("add to or remove from your library");
+  await dialog(page).getByRole("button", { name: "Share it" }).click();
+  await expect(changes).toBeChecked();
+  expect((await sent(page, "updateAddon")).map((c) => c.patch))
+    .toEqual([{ sharePlayback: true }, { shareLibrary: true }]);
+  // Turning it off needs no explanation.
+  await play.uncheck();
+  await expect(play).not.toBeChecked();
+  await expect(dialog(page)).toHaveCount(0);
+});
+
+test("sharing is absent for other addons", async ({ page }) => {
+  await open(page, "addons-activity");
+  await expect(cards(page)).toHaveCount(3);
+  await expect(page.getByLabel("Share what I play")).toHaveCount(2);
+  await expect(page.getByLabel("Share library changes")).toHaveCount(1);
 });

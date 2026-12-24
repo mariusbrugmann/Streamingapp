@@ -7,12 +7,16 @@ import { Menu } from "../parts/Menu.tsx";
 import { QualityMenu } from "../parts/QualityMenu.tsx";
 import { Scrubber, useSeek } from "../parts/Scrubber.tsx";
 import { SourceList } from "../parts/SourceList.tsx";
-import { languageName } from "../format.ts";
+import { SubtitleMenu } from "../parts/SubtitleMenu.tsx";
+import { delayName, trackName } from "../format.ts";
 import { currentPlace, goBackTo, paths } from "../router.ts";
 import { attempt, useApp, useClient } from "../state.ts";
 
 const HIDE_AFTER_MS = 3000;
 const NOTICE_MS = 8000;
+const NEWS_MS = 2000;
+/** The app allows no more, and nobody needs it. */
+const MOST_DELAY_MS = 60_000;
 const STEP_MS = 10_000;
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
@@ -228,8 +232,22 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
   const { volume, setVolume } = useVolume(player.volume, (percent) =>
     void attempt(client.setVolume(percent)));
 
+  const [isPaused, setPaused] = useAsked(paused, (on) => void attempt(client.setPaused(on)));
+  const [delayMs, setDelay] = useAsked(player.subtitleDelayMs, (ms) =>
+    void attempt(client.setSubtitleDelay(ms)));
+  const [size, setSize] = useAsked(player.subtitleSize, (percent) =>
+    void attempt(client.setSubtitleSize(percent)));
+  const shift = (by?: number) => setDelay(by === undefined ? 0
+    : Math.max(-MOST_DELAY_MS, Math.min(MOST_DELAY_MS, delayMs() + by)));
+  /** Only what the user picked is worth a message when it fails. */
+  const [pickedTrack, setPickedTrack] = useState<string | null>(null);
+  const news = useSubtitleNews(player.subtitleDelayMs,
+    player.subtitleTracks.find((track) => track.id === pickedTrack));
+
   const actions = {
-    pause: () => void attempt(client.setPaused(!paused)),
+    pause: () => setPaused(!isPaused()),
+    earlier: () => shift(-100),
+    later: () => shift(100),
     back: () => step(-STEP_MS),
     ahead: () => step(STEP_MS),
     louder: () => setVolume(volume + 5),
@@ -266,7 +284,7 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
           {title?.label && <p>{title.label}</p>}
         </div>
       </header>
-      <Status player={player} />
+      <Status player={player} news={news} />
       {sourcesOpen && session && (
         <div className="side">
           <div className="actions">
@@ -324,27 +342,32 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
               <Menu
                 label="Audio"
                 value={trackName(player.audioTracks.find((t) => t.selected))}
-                items={player.audioTracks.map(trackItem)}
+                groups={[{ items: player.audioTracks.map((track) => ({
+                  key: track.id, name: trackName(track), chosen: track.selected,
+                })) }]}
                 choose={(id) => void attempt(client.selectAudio(id))}
                 onOpen={setMenuOpen}
               />
             )}
-            <Menu
-              label="Subtitles"
-              value={trackName(player.subtitleTracks.find((t) => t.selected))}
-              items={[
-                { key: "", name: "Off", chosen: !player.subtitleTracks.some((t) => t.selected) },
-                ...player.subtitleTracks.map(trackItem),
-              ]}
-              choose={(id) => void attempt(client.selectSubtitle(id || null))}
+            <SubtitleMenu
+              tracks={player.subtitleTracks}
+              delayMs={player.subtitleDelayMs}
+              size={player.subtitleSize}
+              select={(id) => {
+                setPickedTrack(id);
+                void attempt(client.selectSubtitle(id));
+              }}
+              shift={shift}
+              resize={(by) => setSize(Math.max(50, Math.min(300, size() + by)))}
+              openFile={(file) => void attempt(client.addSubtitleFile(file))}
               onOpen={setMenuOpen}
             />
             <Menu
               label="Speed"
               value={`${player.speed}×`}
-              items={SPEEDS.map((speed) => ({
+              groups={[{ items: SPEEDS.map((speed) => ({
                 key: String(speed), name: `${speed}×`, chosen: speed === player.speed,
-              }))}
+              })) }]}
               choose={(speed) => void attempt(client.setSpeed(Number(speed)))}
               onOpen={setMenuOpen}
             />
@@ -390,17 +413,42 @@ function Button({ name, icon, press }: {
   );
 }
 
-const trackItem = (track: Track) => ({
-  key: track.id, name: trackName(track), chosen: track.selected,
-});
+/** What was asked for last, as long as reports can still be about something earlier. */
+function useAsked<T>(reported: T, ask: (value: T) => void): [() => T, (value: T) => void] {
+  const last = useRef<{ value: T; until: number } | null>(null);
+  return [
+    () => (last.current && last.current.until > Date.now() ? last.current.value : reported),
+    (value) => {
+      last.current = { value, until: Date.now() + 1000 };
+      ask(value);
+    },
+  ];
+}
 
-function trackName(track: Track | undefined): string {
-  if (!track) return "Off";
-  return track.label || (track.language ? languageName(track.language) : "Unnamed track");
+/** News about subtitles that would otherwise go unseen, for a short time. */
+function useSubtitleNews(delayMs: number, chosen: Track | undefined): string {
+  const [news, setNews] = useState("");
+  const known = useRef(delayMs);
+  const failed = chosen?.state === "failed";
+  useEffect(() => {
+    if (known.current !== delayMs) setNews(`Subtitles ${delayName(delayMs).replace("In", "in")}`);
+    known.current = delayMs;
+  }, [delayMs]);
+  useEffect(() => {
+    if (failed) setNews("These subtitles could not be loaded.");
+  }, [failed, chosen?.id]);
+  useEffect(() => {
+    const wait = setTimeout(() => setNews(""), failed ? NOTICE_MS : NEWS_MS);
+    return () => clearTimeout(wait);
+  }, [news, failed]);
+  return news;
 }
 
 /** What is going on, for as long as it goes on. */
-function Status({ player: { phase, timing, bufferingPercent, notice } }: { player: PlayerSnapshot }) {
+function Status({ player: { phase, timing, bufferingPercent, notice }, news }: {
+  player: PlayerSnapshot;
+  news: string;
+}) {
   const [old, setOld] = useState<string | null>(null);
   useEffect(() => {
     setOld(null);
@@ -408,7 +456,7 @@ function Status({ player: { phase, timing, bufferingPercent, notice } }: { playe
     const wait = setTimeout(() => setOld(notice), NOTICE_MS);
     return () => clearTimeout(wait);
   }, [notice]);
-  let text = notice && notice !== old ? notice : "";
+  let text = news || (notice && notice !== old ? notice : "");
   if (phase === "switching") {
     text = timing?.firstFrameMs == null ? "Changing source"
       : "Changing source. This one plays until the new one is ready.";
@@ -420,7 +468,6 @@ function Status({ player: { phase, timing, bufferingPercent, notice } }: { playe
   return <div className="now" role="status">{text && <p>{text}</p>}</div>;
 }
 
-/** The slider follows the hand, and the player afterwards. */
 /** The chosen volume, as long as reports can still be about an earlier one. */
 function useVolume(reported: number, set: (percent: number) => void) {
   const [chosen, setChosen] = useState<number | null>(null);
@@ -474,14 +521,16 @@ function useAwake(): boolean {
 }
 
 type Actions = Record<
-  "pause" | "back" | "ahead" | "louder" | "quieter" | "mute" | "fullscreen" | "next", () => void
+  "pause" | "back" | "ahead" | "louder" | "quieter" | "mute" | "fullscreen" | "next"
+  | "earlier" | "later", () => void
 >;
 
 const KEYS: Record<string, keyof Actions> = {
   " ": "pause", k: "pause", arrowleft: "back", arrowright: "ahead", arrowup: "louder",
   arrowdown: "quieter", m: "mute", f: "fullscreen", n: "next",
+  z: "earlier", x: "later",
 };
-const REPEATS = ["back", "ahead", "louder", "quieter"];
+const REPEATS = ["back", "ahead", "louder", "quieter", "earlier", "later"];
 
 function useKeys(actions: Actions, closePanel: (() => void) | null) {
   const latest = useRef({ actions, closePanel });
@@ -491,7 +540,7 @@ function useKeys(actions: Actions, closePanel: (() => void) | null) {
     const onKey = (event: KeyboardEvent) => {
       const { actions, closePanel } = latest.current;
       const at = event.target as Element;
-      if (at.closest('[role="menu"]')) return;
+      if (at.closest('[role="menu"], dialog')) return;
       if (event.key === "Escape" && closePanel) {
         event.preventDefault();
         return closePanel();

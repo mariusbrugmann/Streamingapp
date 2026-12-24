@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
-  SIZES, accessible, control, fits, open, shows, type ScenarioName, type Shown,
+  SIZES, accessible, control, fits, open, sent, shows, type ScenarioName, type Shown,
 } from "./help.ts";
 
 const next = "S1 E2 · Weather Permitting";
@@ -23,6 +23,7 @@ const states: Partial<Record<ScenarioName, Shown>> = {
     text: ["No source could be played", "The server replied with error 404."],
     action: "Back to sources",
   },
+  "player-subtitles": { text: "S1 E1 · The Long Table", action: /^Subtitles/ },
   "player-next-soon": { text: [/Next episode in \d s/, next], action: "Play now" },
   "player-ended": { text: "The end", action: "Back to the title" },
   "player-ended-next": { text: ["The end", next], action: "Play next episode" },
@@ -203,7 +204,7 @@ test("menus work with the keyboard", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: "Subtitles English" })).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("menuitemradio", { name: "English", exact: true })).toBeFocused();
+  await expect(page.getByRole("menuitemradio", { name: /^English In the video/ })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page).toHaveURL(/#\/player$/);
@@ -368,4 +369,143 @@ test("the player fits every window", async ({ page }) => {
       expect(outside, `${name} ${size.width}`).toEqual([]);
     }
   }
+});
+
+const subtitles = (page: Page) => page.getByRole("button", { name: /^Subtitles/ });
+const menu = (page: Page) => page.getByRole("menu");
+const track = (page: Page, name: string | RegExp) => page.getByRole("menuitemradio", { name });
+
+test("300 subtitles can be reached by keyboard", async ({ page }) => {
+  await open(page, "player-subtitles");
+  await subtitles(page).press("Enter");
+  await expect(page.getByRole("menuitemradio")).toHaveCount(303);
+  await accessible(page);
+  // The chosen language and those in the video come first, then the alphabet.
+  const groups = await menu(page).getByRole("group").evaluateAll((all) =>
+    all.map((group) => group.getAttribute("aria-label")));
+  expect(groups.slice(0, 5)).toEqual(["Subtitles", "German", "English", "Arabic", "Danish"]);
+  await expect(track(page, /^Deutsch/)).toBeFocused();
+  for (const [key, language] of [["s", "Spanish"], ["s", "Swedish"], ["s", "Spanish"], ["a", "Arabic"]]) {
+    await page.keyboard.press(key!);
+    const group = menu(page).getByRole("group", { name: language });
+    await expect(group.getByRole("menuitemradio").first()).toBeFocused();
+    await expect(group.getByRole("menuitemradio").first()).toBeInViewport();
+  }
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(menu(page)).toHaveCount(0);
+  await expect(subtitles(page)).toBeFocused();
+  await expect(subtitles(page)).toHaveAccessibleName(/Arabic 2/);
+});
+
+test("the subtitle menu fits every window", async ({ page }) => {
+  for (const size of SIZES) {
+    await page.setViewportSize(size);
+    await open(page, "player-subtitles");
+    await subtitles(page).click();
+    const box = (await menu(page).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(size.width);
+    // Whatever is on the list, the rest is always in sight.
+    await expect(page.getByRole("menuitem", { name: "Open a file" })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("menuitem", { name: /^Larger/ })).toBeInViewport({ ratio: 1 });
+    await fits(page);
+    await page.goto("about:blank");
+  }
+});
+
+test("a failed subtitle says so and the video goes on", async ({ page }) => {
+  await open(page, "player-subtitles");
+  await subtitles(page).click();
+  await expect(track(page, /^Danish broken.*Could not be loaded/)).toBeVisible();
+  await track(page, /^Finnish broken/).click();
+  await expect(page.getByText("These subtitles could not be loaded.")).toBeVisible();
+  await expect(control(page, "Pause")).toBeVisible();
+  await expect(subtitles(page)).toHaveAccessibleName(/Deutsch/);
+});
+
+const file = (size: number) =>
+  ({ name: "Film.nl.srt", mimeType: "text/plain", buffer: Buffer.alloc(size, "a") });
+
+test("opens a subtitle file", async ({ page }) => {
+  await open(page, "player-subtitles");
+  const pick = async (size: number) => {
+    await subtitles(page).click();
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("menuitem", { name: "Open a file" }).click();
+    await (await chooser).setFiles(file(size));
+  };
+  await pick(5 * 1024 * 1024 + 1);
+  await expect(page.getByRole("alert")).toContainText("larger than 5 MB");
+  expect(await sent(page, "addSubtitleFile")).toEqual([]);
+  await page.getByRole("alert").getByRole("button", { name: "Close" }).click();
+  // The same file can be picked again, and no byte is lost on the way.
+  for (const size of [100_001, 100_001]) await pick(size);
+  await expect.poll(async () => (await sent(page, "addSubtitleFile")).length).toBe(2);
+  // A browser stays silent when the value does not change.
+  await expect(page.locator('input[type="file"]')).toHaveValue("");
+  const [command] = await sent(page, "addSubtitleFile");
+  expect(command?.name).toBe("Film.nl.srt");
+  expect(Buffer.from(command!.content, "base64").equals(file(100_001).buffer)).toBe(true);
+  await expect(subtitles(page)).toHaveAccessibleName(/Film\.nl\.srt/);
+});
+
+test("delay and size keep the menu open", async ({ page }) => {
+  await open(page, "player-subtitles");
+  const item = (name: RegExp) => page.getByRole("menuitem", { name });
+  await subtitles(page).click();
+  // Faster than the player can report.
+  await item(/^Later/).click({ clickCount: 3 });
+  await expect(menu(page)).toContainText("0.3 s later");
+  await item(/^Earlier/).click();
+  await item(/^Larger/).click();
+  await expect(menu(page)).toContainText("0.2 s later");
+  await expect(menu(page)).toContainText("110%");
+  await item(/^Reset/).click();
+  await expect(menu(page)).toContainText("In time");
+  await item(/^Earlier/).click();
+  await expect(menu(page)).toContainText("0.1 s earlier");
+  expect((await sent(page, "setSubtitleDelay")).map((c) => c.delayMs))
+    .toEqual([100, 200, 300, 200, 0, -100]);
+  expect((await sent(page, "setSubtitleSize")).map((c) => c.percent)).toEqual([110]);
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toHaveCount(0);
+});
+
+test("z and x shift the subtitles and say so", async ({ page }) => {
+  await open(page, "player-subtitles");
+  await expect(control(page, "Pause")).toBeVisible();
+  for (const key of ["x", "x", "x", "z"]) await page.keyboard.press(key);
+  await expect(page.getByText("Subtitles 0.2 s later")).toBeVisible();
+  expect((await sent(page, "setSubtitleDelay")).map((c) => c.delayMs)).toEqual([100, 200, 300, 200]);
+});
+
+test("two quick presses of pause count as two", async ({ page }) => {
+  await open(page, "player-playing");
+  await expect(control(page, "Pause")).toBeVisible();
+  await page.locator("main").evaluate((main) => {
+    for (const _ of [1, 2]) main.dispatchEvent(new KeyboardEvent("keydown", { key: "k", bubbles: true }));
+  });
+  await expect.poll(async () => (await sent(page, "setPaused")).map((c) => c.paused))
+    .toEqual([true, false]);
+  await expect(control(page, "Pause")).toBeVisible();
+});
+
+test("filters can be changed while playing", async ({ page }) => {
+  await open(page, "player-playing");
+  await control(page, "Sources").click();
+  await control(page, "Filters").click();
+  const dialog = page.getByRole("dialog");
+  // Keys belong to the dialog, not to the player behind it.
+  await dialog.getByLabel("Words to hide").fill("k m f");
+  await dialog.getByLabel("Hide AV1").press("Space");
+  await expect(dialog.getByLabel("Hide AV1")).toBeChecked();
+  await dialog.getByRole("button", { name: "Done" }).focus();
+  await page.keyboard.press("k");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
+  await expect(control(page, "Pause")).toBeVisible();
+  expect(await sent(page, "setPaused")).toEqual([]);
 });

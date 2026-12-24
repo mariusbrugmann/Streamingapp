@@ -1,5 +1,5 @@
 import type {
-  AddonChange, AddonItem, AppError, AppEvent, Command, ConfigTarget, Inspection, Meta,
+  AddonChange, AddonItem, AppError, AppEvent, Command, ConfigTarget, Filters, Inspection, Meta,
   Quality, Reply, StreamSession,
 } from "./generated/api.ts";
 import { Store, titleKey, type RowSet, type State } from "./store.ts";
@@ -62,6 +62,14 @@ export interface Client {
   setFullscreen(on: boolean): Promise<void>;
   selectAudio(trackId: string): Promise<void>;
   selectSubtitle(trackId: string | null): Promise<void>;
+  /** Shows the user's own file. */
+  addSubtitleFile(file: File): Promise<void>;
+  /** Subtitles come later when it is above zero. */
+  setSubtitleDelay(delayMs: number): Promise<void>;
+  setSubtitleSize(percent: number): Promise<void>;
+
+  /** Applies at once, but never stops what plays. */
+  setFilters(filters: Filters): Promise<void>;
 
   /** Shows what an addon offers without saving anything. */
   inspectAddon(text: string): Promise<Inspection>;
@@ -180,6 +188,16 @@ export function createClient(transport: Transport): Client {
     },
     selectAudio: (trackId) => control({ type: "selectAudio", trackId }),
     selectSubtitle: (trackId) => control({ type: "selectSubtitle", trackId }),
+    async addSubtitleFile(file) {
+      if (file.size > LARGEST_SUBTITLES) {
+        const message = "That file is larger than 5 MB, so it cannot be a subtitle file.";
+        throw { code: "invalidValue", message, retryable: false } satisfies AppError;
+      }
+      await control({ type: "addSubtitleFile", name: file.name, content: await base64(file) });
+    },
+    setSubtitleDelay: (delayMs) => control({ type: "setSubtitleDelay", delayMs }),
+    setSubtitleSize: (percent) => control({ type: "setSubtitleSize", percent }),
+    setFilters: (filters) => done({ type: "setFilters", filters }),
 
     inspectAddon: async (text) =>
       (await send({ type: "inspectAddon", text }, "inspection")).inspection,
@@ -191,6 +209,20 @@ export function createClient(transport: Transport): Client {
     refreshAddon: (installId) => addon({ type: "refreshAddon", installId }),
     removeAddon: (installId) => done({ type: "removeAddon", installId }),
   };
+}
+
+const LARGEST_SUBTITLES = 5 * 1024 * 1024;
+
+function base64(file: File): Promise<string> {
+  return new Promise((done, fail) => {
+    const reader = new FileReader();
+    // The result starts with "data:…;base64,".
+    reader.onload = () => done(String(reader.result).split(",")[1] ?? "");
+    reader.onerror = () => fail({
+      code: "invalidValue", message: "That file could not be read.", retryable: true,
+    } satisfies AppError);
+    reader.readAsDataURL(file);
+  });
 }
 
 /** Whatever went wrong, as something that can be shown. */

@@ -3,6 +3,7 @@ import type { AddonProgress, StreamItem, StreamSession } from "@app/client";
 import { facts } from "../format.ts";
 import { attempt, useApp, useClient } from "../state.ts";
 import { Choice } from "./Choice.tsx";
+import { FilterDialog } from "./FilterDialog.tsx";
 import { InstallLink } from "./Notice.tsx";
 import { report } from "./report.ts";
 
@@ -28,6 +29,7 @@ export function SourceList({ session, play }: {
   const [sort, setSort] = useState<Sort>("recommended");
   const [from, setFrom] = useState("");
   const [showHidden, setShowHidden] = useState(false);
+  const [filtering, setFiltering] = useState(false);
   const list = useRef<HTMLUListElement>(null);
 
   const all = useMemo(() => {
@@ -75,7 +77,10 @@ export function SourceList({ session, play }: {
     >
       <header>
         <h2>Sources</h2>
-        <CopyReport session={session} />
+        <div className="actions">
+          <button type="button" onClick={() => setFiltering(true)}>Filters</button>
+          <CopyReport session={session} />
+        </div>
         <Choice
           label="Sort"
           value={sort}
@@ -108,6 +113,7 @@ export function SourceList({ session, play }: {
           <Status
             session={session}
             showHidden={showHidden ? undefined : () => setShowHidden(true)}
+            editFilters={() => setFiltering(true)}
             loadRest={() => ask(client.loadRemaining(session.sessionId))}
           />
         )}
@@ -131,14 +137,16 @@ export function SourceList({ session, play }: {
           />
         ))}
       </ul>
+      {filtering && <FilterDialog session={session} close={() => setFiltering(false)} />}
     </section>
   );
 }
 
 /** One line at most, so that the list below never moves. */
-function Status({ session, showHidden, loadRest }: {
+function Status({ session, showHidden, editFilters, loadRest }: {
   session: StreamSession;
   showHidden?: () => void;
+  editFilters: () => void;
   loadRest: () => void;
 }) {
   const { addons, streams, hiddenCount, phase } = session;
@@ -150,7 +158,13 @@ function Status({ session, showHidden, loadRest }: {
   }
   if (phase === "fetching") return <><span>Finding sources</span>{hidden}</>;
   if (streams.length && hiddenCount === streams.length && showHidden) {
-    return <><span>All {hiddenCount} sources are hidden by your filters.</span>{hidden}</>;
+    return (
+      <>
+        <span>All {hiddenCount} sources are hidden.</span>
+        {hidden}
+        <button type="button" onClick={editFilters}>Edit filters</button>
+      </>
+    );
   }
   if (phase === "enough") {
     return (

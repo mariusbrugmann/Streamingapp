@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toAppError, type AppError, type Inspection } from "@app/client";
 import { useClient } from "../state.ts";
 import { Dialog } from "./Dialog.tsx";
-import { kindName, resourceName, warningText } from "../format.ts";
+import { kindName, supplies, wantsToKnow, warningText } from "../format.ts";
 
 type Step =
   | { at: "input"; error?: AppError; hint?: string }
@@ -150,7 +150,13 @@ function Offer({ found }: { found: Inspection }) {
       {found.description && <p className="text">{found.description}</p>}
       <dl>
         <div><dt>Version</dt><dd>{found.version}</dd></div>
-        <div><dt>Supplies</dt><dd>{found.resources.map(resourceName).join(", ")}</dd></div>
+        <div><dt>Supplies</dt><dd>{supplies(found.resources).join(", ")}</dd></div>
+        {wantsToKnow(found.resources) && (
+          <div>
+            <dt>Asks for</dt>
+            <dd>To be told {wantsToKnow(found.resources)}. That stays off until you allow it.</dd>
+          </div>
+        )}
         <div><dt>For</dt><dd>{found.types.map(kindName).join(", ")}</dd></div>
       </dl>
       {found.warnings.map((warning) => (
