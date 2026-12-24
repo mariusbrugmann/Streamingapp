@@ -102,6 +102,15 @@ enum StoredInput {
     Snippet(Snippet),
 }
 
+impl From<&AddonInput> for StoredInput {
+    fn from(input: &AddonInput) -> StoredInput {
+        match input {
+            AddonInput::Url(url) => StoredInput::Url(url.expose().to_owned()),
+            AddonInput::Snippet(snippet) => StoredInput::Snippet(snippet.clone()),
+        }
+    }
+}
+
 pub struct Registry {
     db: Database,
     secrets: Arc<dyn SecretBox>,
@@ -126,10 +135,7 @@ impl Registry {
         if manifest.behavior_hints.configuration_required {
             return Err(RegistryError::NeedsConfiguration);
         }
-        let stored = to_json(&match &input {
-            AddonInput::Url(url) => StoredInput::Url(url.expose().to_owned()),
-            AddonInput::Snippet(snippet) => StoredInput::Snippet(snippet.clone()),
-        })?;
+        let stored = to_json(&StoredInput::from(&input))?;
         let hash = self.hash(&stored);
         let sealed = self.secrets.seal(stored.as_bytes())?;
         let install_id = uuid::Uuid::new_v4().to_string();
@@ -246,6 +252,27 @@ impl Registry {
             found(changed)?;
         }
         Ok(tx.commit()?)
+    }
+
+    /// Replaces what the addon says about itself.
+    pub fn set_manifest(&self, install_id: &str, manifest: &Manifest) -> Result<(), RegistryError> {
+        let changed = self.db().execute(
+            "UPDATE addons SET manifest_json = ? WHERE install_id = ?",
+            [&to_json(manifest)?, install_id],
+        )?;
+        found(changed)
+    }
+
+    /// The installation with this address, if there is one.
+    pub fn find(&self, input: &AddonInput) -> Result<Option<String>, RegistryError> {
+        let hash = self.hash(&to_json(&StoredInput::from(input))?);
+        let db = self.db();
+        let id = db.query_row(
+            "SELECT install_id FROM addons WHERE address_hash = ?",
+            [hash],
+            |row| row.get(0),
+        );
+        Ok(id.optional()?)
     }
 
     pub fn remove(&self, install_id: &str) -> Result<(), RegistryError> {

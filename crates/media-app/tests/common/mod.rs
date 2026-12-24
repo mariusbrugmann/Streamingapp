@@ -1,0 +1,264 @@
+//! An app with a scripted player, for tests. Everything it says is checked for private text.
+
+#![allow(dead_code)] // Each test file uses part of this.
+
+use std::{
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use media_app::{
+    App, Services,
+    api::{AddonItem, AppError, AppEvent, AppSnapshot, Command, Reply},
+};
+use media_core::{
+    database::Database,
+    player::{FailReason, LoadRequest, Player, PlayerError, PlayerEvent, TrackKind},
+    probe::{ProbeOk, Prober},
+    registry::{SecretBox, SecretError},
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::sync::mpsc;
+use url::Url;
+use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
+
+/// Reversible and obviously not plain text.
+struct FakeBox;
+impl SecretBox for FakeBox {
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, SecretError> {
+        Ok(plain.iter().map(|b| b ^ 0xA5).collect())
+    }
+    fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SecretError> {
+        self.seal(sealed)
+    }
+}
+
+#[derive(Default)]
+pub struct FakePlayer {
+    pub loads: Mutex<Vec<LoadRequest>>,
+    pub calls: Mutex<Vec<String>>,
+}
+
+impl FakePlayer {
+    fn called(&self, call: String) -> Result<(), PlayerError> {
+        self.calls.lock().unwrap().push(call);
+        Ok(())
+    }
+}
+
+impl Player for FakePlayer {
+    fn load(&self, request: &LoadRequest) -> Result<u64, PlayerError> {
+        let mut loads = self.loads.lock().unwrap();
+        loads.push(request.clone());
+        Ok(loads.len() as u64)
+    }
+    fn set_paused(&self, paused: bool) -> Result<(), PlayerError> {
+        self.called(format!("paused {paused}"))
+    }
+    fn seek_to(&self, seconds: f64) -> Result<(), PlayerError> {
+        self.called(format!("seek {seconds}"))
+    }
+    fn stop(&self) -> Result<(), PlayerError> {
+        self.called("stop".into())
+    }
+    fn set_volume(&self, percent: u8) -> Result<(), PlayerError> {
+        self.called(format!("volume {percent}"))
+    }
+    fn set_muted(&self, muted: bool) -> Result<(), PlayerError> {
+        self.called(format!("muted {muted}"))
+    }
+    fn set_speed(&self, speed: f64) -> Result<(), PlayerError> {
+        self.called(format!("speed {speed}"))
+    }
+    fn select_track(&self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayerError> {
+        self.called(format!("{kind:?} {id:?}"))
+    }
+}
+
+/// Every link works at once.
+struct Working;
+#[async_trait]
+impl Prober for Working {
+    async fn probe(&self, url: &Url, _: &[(String, String)]) -> Result<ProbeOk, FailReason> {
+        Ok(ProbeOk {
+            ms: 50,
+            resolved: url.clone(),
+            keeps_headers: true,
+        })
+    }
+}
+
+pub struct Rig {
+    pub app: App,
+    pub dir: Arc<TempDir>,
+    pub player: Arc<FakePlayer>,
+    pub player_events: mpsc::UnboundedSender<PlayerEvent>,
+    pub opened: Arc<Mutex<Vec<String>>>,
+    events: Arc<Mutex<Vec<AppEvent>>>,
+}
+
+/// Must be called inside a Tokio runtime.
+pub fn rig() -> Rig {
+    rig_in(Arc::new(TempDir::new().unwrap()))
+}
+
+/// Starts the app with the data already in `dir`.
+pub fn rig_in(dir: Arc<TempDir>) -> Rig {
+    let (player_events, player_events_out) = mpsc::unbounded_channel();
+    let player = Arc::new(FakePlayer::default());
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let services = Services {
+        database: Database::open(&Path::new(dir.path()).join("app.db")).unwrap(),
+        secrets: Arc::new(FakeBox),
+        player: player.clone(),
+        player_events: player_events_out,
+        prober: Arc::new(Working),
+        open_in_browser: Arc::new({
+            let opened = opened.clone();
+            move |url: &Url| opened.lock().unwrap().push(url.to_string())
+        }),
+        display_height: 1080,
+    };
+    let app = App::new(services, {
+        let events = events.clone();
+        move |event| {
+            public(&event);
+            events.lock().unwrap().push(event);
+        }
+    })
+    .unwrap();
+    Rig {
+        app,
+        dir,
+        player,
+        player_events,
+        opened,
+        events,
+    }
+}
+
+/// Fails when something meant for the interface holds a private part.
+fn public(value: &impl Serialize) {
+    let text = serde_json::to_string(value).unwrap();
+    assert!(!text.contains("SECRET"), "{text}");
+}
+
+impl Rig {
+    pub async fn send(&self, command: Value) -> Result<Reply, AppError> {
+        let command: Command = serde_json::from_value(command).unwrap();
+        let result = self.app.dispatch(command).await;
+        match &result {
+            Ok(reply) => public(reply),
+            Err(error) => public(error),
+        }
+        result
+    }
+
+    pub async fn ok(&self, command: Value) -> Reply {
+        self.send(command.clone())
+            .await
+            .unwrap_or_else(|e| panic!("{command}: {e:?}"))
+    }
+
+    pub async fn error(&self, command: Value) -> AppError {
+        match self.send(command.clone()).await {
+            Ok(reply) => panic!("{command} succeeded: {reply:?}"),
+            Err(error) => error,
+        }
+    }
+
+    pub async fn snapshot(&self) -> AppSnapshot {
+        match self.ok(json!({"type": "getSnapshot"})).await {
+            Reply::Snapshot { snapshot } => snapshot,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub async fn addons(&self) -> Vec<AddonItem> {
+        self.snapshot().await.addons
+    }
+
+    pub async fn install(&self, text: &str) -> AddonItem {
+        match self.ok(json!({"type": "installAddon", "text": text})).await {
+            Reply::Addon { addon } => addon,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn events(&self) -> Vec<AppEvent> {
+        self.events.lock().unwrap().clone()
+    }
+
+    pub fn take_events(&self) -> Vec<AppEvent> {
+        std::mem::take(&mut *self.events.lock().unwrap())
+    }
+
+    /// Waits until some event so far is wanted.
+    pub async fn event<T>(&self, mut wanted: impl FnMut(&AppEvent) -> Option<T>) -> T {
+        for _ in 0..500 {
+            if let Some(found) = self.events().iter().find_map(&mut wanted) {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no such event in {:#?}", self.events());
+    }
+}
+
+/// An addon whose address holds a private part.
+pub struct Addon(pub MockServer, AtomicU8);
+
+impl Addon {
+    pub async fn start(manifest: Value) -> Addon {
+        let addon = Addon(MockServer::start().await, AtomicU8::new(255));
+        addon.reply("/manifest.json", manifest).await;
+        addon
+    }
+
+    pub async fn reply(&self, at: &str, body: Value) {
+        self.answer(at, ResponseTemplate::new(200).set_body_json(body))
+            .await;
+    }
+
+    /// Later answers for the same path replace earlier ones.
+    pub async fn answer(&self, at: &str, template: ResponseTemplate) {
+        Mock::given(path(format!("/SECRET{at}")))
+            .respond_with(template)
+            // Lower numbers win.
+            .with_priority(self.1.fetch_sub(1, Ordering::Relaxed))
+            .mount(&self.0)
+            .await;
+    }
+
+    pub fn address(&self) -> String {
+        format!("{}/SECRET/manifest.json", self.0.uri())
+    }
+
+    /// The paths asked for so far, without the private part.
+    pub async fn asked(&self) -> Vec<String> {
+        let requests: Vec<Request> = self.0.received_requests().await.unwrap();
+        requests
+            .iter()
+            .map(|r| r.url.path().trim_start_matches("/SECRET").to_owned())
+            .collect()
+    }
+}
+
+pub fn manifest(name: &str, more: Value) -> Value {
+    let mut manifest = json!({
+        "id": "org.test", "name": name, "version": "1.2.3", "types": ["movie", "series"],
+        "resources": ["stream", "meta", "catalog"], "catalogs": [],
+    });
+    for (key, value) in more.as_object().unwrap() {
+        manifest[key] = value.clone();
+    }
+    manifest
+}
