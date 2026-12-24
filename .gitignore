@@ -2,3 +2,4 @@
 /vendor/mpv/
 node_modules/
 .superpowers/
+apps/proof/src-tauri/gen/
