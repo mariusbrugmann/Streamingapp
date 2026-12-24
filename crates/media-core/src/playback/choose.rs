@@ -70,7 +70,7 @@ pub fn previous_video<'a>(videos: &'a [Video], current_id: &str) -> Option<&'a V
         .map(|(_, v)| v)
 }
 
-fn is_released(video: &Video, today: &str) -> bool {
+pub(crate) fn is_released(video: &Video, today: &str) -> bool {
     video
         .released
         .as_ref()
@@ -105,7 +105,7 @@ pub fn video_label(video: &Video) -> String {
     }
 }
 
-fn number(video: &Video) -> Option<(u32, u32)> {
+pub(crate) fn number(video: &Video) -> Option<(u32, u32)> {
     Some((video.season?, video.episode?))
 }
 

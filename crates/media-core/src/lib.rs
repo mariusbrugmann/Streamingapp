@@ -18,3 +18,4 @@ pub mod router;
 pub mod secrets_windows;
 pub mod stream_text;
 pub mod transport;
+pub mod watching;
