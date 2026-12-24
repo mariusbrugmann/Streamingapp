@@ -184,6 +184,9 @@ pub enum Command {
         session_id: String,
         /// Left out, the best quality for this screen is used.
         quality: Option<Quality>,
+        /// Otherwise a video that was partly watched goes on where it was left.
+        #[serde(default)]
+        from_start: bool,
     },
     /// Changes the source when this title is already playing.
     PlayStream {

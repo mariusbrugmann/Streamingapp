@@ -36,7 +36,8 @@ export interface Client {
   retryAddon(sessionId: string, installId: string): Promise<void>;
   closeStreamSession(sessionId: string): Promise<void>;
 
-  playBest(sessionId: string, quality: Quality | null): Promise<void>;
+  /** Goes on where the video was left, unless it should start from the beginning. */
+  playBest(sessionId: string, quality: Quality | null, fromStart?: boolean): Promise<void>;
   playStream(sessionId: string, streamId: string): Promise<void>;
   tryNext(): Promise<void>;
   stop(): Promise<void>;
@@ -133,7 +134,8 @@ export function createClient(transport: Transport): Client {
     retryAddon: (sessionId, installId) => done({ type: "retryAddon", sessionId, installId }),
     closeStreamSession: (sessionId) => done({ type: "closeStreamSession", sessionId }),
 
-    playBest: (sessionId, quality) => control({ type: "playBest", sessionId, quality }),
+    playBest: (sessionId, quality, fromStart = false) =>
+      control({ type: "playBest", sessionId, quality, fromStart }),
     playStream: (sessionId, streamId) => control({ type: "playStream", sessionId, streamId }),
     tryNext: () => control({ type: "tryNext" }),
     stop: () => control({ type: "stop" }),

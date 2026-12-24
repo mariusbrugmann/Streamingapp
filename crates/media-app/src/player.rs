@@ -10,18 +10,20 @@ use media_core::{
 use crate::{
     Emit,
     api::{AppError, AppEvent, ErrorCode, PlayerSnapshot, Track},
+    recorder::Recorder,
     sessions::Titles,
     text::clean,
 };
 
 /// Sends every change until the engine is gone.
-pub fn report(engine: &Engine, titles: Arc<Titles>, emit: Emit) {
+pub fn report(engine: &Engine, titles: Arc<Titles>, recorder: Arc<Recorder>, emit: Emit) {
     let mut updates = engine.updates();
     tokio::spawn(async move {
         while updates.changed().await.is_ok() {
             let player = {
                 let now = updates.borrow_and_update().clone();
                 titles.follow(now.session_id.as_deref());
+                recorder.follow(&now, |id| titles.watching(id));
                 snapshot(&now, &titles)
             };
             emit(AppEvent::PlayerChanged { player });

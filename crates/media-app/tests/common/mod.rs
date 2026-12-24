@@ -2,6 +2,8 @@
 
 #![allow(dead_code)] // Each test file uses part of this.
 
+pub mod play;
+
 use std::{
     path::Path,
     sync::{
@@ -30,7 +32,7 @@ use url::Url;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
 
 /// Reversible and obviously not plain text.
-struct FakeBox;
+pub struct FakeBox;
 impl SecretBox for FakeBox {
     fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, SecretError> {
         Ok(plain.iter().map(|b| b ^ 0xA5).collect())

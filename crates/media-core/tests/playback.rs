@@ -159,6 +159,7 @@ impl Rig {
             preparer,
             runtime: Some(Duration::from_secs(6000)),
             context,
+            resume_at: 0.0,
         }
     }
 
@@ -1159,6 +1160,7 @@ fn first_and_previous_video_rules() {
 
 /// Opens every episode with the same sources.
 struct FakeOpener {
+    resume_at: f64,
     prober: Arc<FakeProber>,
     opened: Mutex<Vec<(String, RankContext)>>,
 }
@@ -1181,6 +1183,7 @@ impl TitleOpener for FakeOpener {
             session,
             runtime: Some(Duration::from_secs(3000)),
             context,
+            resume_at: self.resume_at,
         }
     }
 }
@@ -1188,6 +1191,16 @@ impl TitleOpener for FakeOpener {
 impl Rig {
     /// Plays the first of two episodes from a source in group "g".
     async fn episode(&self, seconds_long: f64, autoplay: bool) -> Arc<FakeOpener> {
+        self.episode_before(0.0, seconds_long, autoplay).await
+    }
+
+    /// `resume_at` is where the second episode was left.
+    async fn episode_before(
+        &self,
+        resume_at: f64,
+        seconds_long: f64,
+        autoplay: bool,
+    ) -> Arc<FakeOpener> {
         let reply = json!({"streams": [
             {"name": "1080p", "url": "https://c.example/first", "behaviorHints": {"bingeGroup": "g"}}
         ]});
@@ -1195,6 +1208,7 @@ impl Rig {
         settle().await;
         self.engine().play_best(title, 0.0);
         let opener = Arc::new(FakeOpener {
+            resume_at,
             prober: Arc::default(),
             opened: Mutex::default(),
         });
@@ -1304,6 +1318,30 @@ async fn cancel_stays_ended() {
     r.engine().play_next();
     wait_ms(100).await;
     assert_eq!(r.loaded().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn next_episode_resumes() {
+    let r = rig();
+    r.episode_before(120.0, 3000.0, true).await;
+    r.engine().play_next();
+    wait_ms(100).await;
+    assert_eq!(r.loaded(), ["first", "next-g"]);
+    assert_eq!((r.last_start(), r.now().position_ms), (120.0, 120_000));
+}
+
+#[tokio::test(start_paused = true)]
+async fn ending_before_the_first_frame_is_a_failure() {
+    let r = rig();
+    let title = r.simple(&["1080p a", "1080p b"]);
+    settle().await;
+    // Further than this shorter cut goes.
+    r.engine().play_best(title, 5000.0);
+    settle().await;
+    r.duration(4000.0).await;
+    r.end().await;
+    assert_eq!(r.now().phase, Phase::Fallback);
+    assert_eq!((r.loaded().len(), r.last_start()), (2, 5000.0));
 }
 
 #[tokio::test(start_paused = true)]

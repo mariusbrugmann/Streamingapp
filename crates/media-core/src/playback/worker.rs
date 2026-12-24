@@ -430,7 +430,8 @@ impl Worker {
             title.context.follow = context.follow;
             title.session.set_context(title.context.clone());
         }
-        self.play(title, None, 0.0);
+        let start_seconds = title.resume_at;
+        self.play(title, None, start_seconds);
         if let Some(current) = &mut self.current {
             current.set_series(series);
             current.chosen_tracks = chosen_tracks;

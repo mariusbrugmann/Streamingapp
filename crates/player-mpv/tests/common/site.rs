@@ -295,5 +295,6 @@ pub async fn title(sources: &[(&str, String)], quality: Quality, test_links: boo
         session,
         runtime: None,
         context,
+        resume_at: 0.0,
     }
 }

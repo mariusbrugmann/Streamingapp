@@ -27,6 +27,8 @@ pub struct OpenTitle {
     pub preparer: Preparer,
     pub runtime: Option<Duration>,
     pub context: RankContext,
+    /// Where to start when it follows another episode, in seconds.
+    pub resume_at: f64,
 }
 
 /// Lets the engine collect sources for the next episode, which only the app can do.
@@ -170,9 +172,9 @@ impl Engine {
     /// and chosen languages stay.
     pub fn play_episode(&self, title: OpenTitle) {
         self.send(Command::Play {
-            title: Box::new(title),
             stream_id: None,
-            start_seconds: 0.0,
+            start_seconds: title.resume_at,
+            title: Box::new(title),
             same_series: true,
         });
     }

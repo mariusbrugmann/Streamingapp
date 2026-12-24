@@ -8,7 +8,8 @@ use std::{
 
 use media_core::{
     database::Database,
-    model::{Meta, StreamSource, Video},
+    library::{Library, TitleInfo},
+    model::{Meta, PosterShape, StreamSource, Video},
     playback::{
         Engine, OpenTitle, TitleOpener,
         choose::{first_video, previous_video, video_label},
@@ -19,6 +20,7 @@ use media_core::{
     ranking::{self, Filters, Plays, Probe, RankContext, Ranked},
     registry::InstalledAddon,
     router::{RouterAddon, SessionSnapshot, StreamRouter, StreamSession},
+    watching::{resume_ms, video_to_open},
 };
 
 use crate::{
@@ -30,6 +32,7 @@ use crate::{
     },
     browse::Browser,
     lock, player,
+    recorder::{Recorder, Watching},
     text::{clean, clean_without_links, image, runtime},
 };
 
@@ -39,6 +42,7 @@ pub struct Sessions {
     titles: Arc<Titles>,
     browser: Arc<Browser>,
     engine: Engine,
+    recorder: Arc<Recorder>,
     database: Database,
 }
 
@@ -48,6 +52,7 @@ pub struct Titles {
     router: StreamRouter,
     prober: Arc<dyn Prober>,
     display_height: u16,
+    library: Library,
     emit: Emit,
     open: Mutex<Open>,
 }
@@ -125,6 +130,21 @@ impl Show {
     }
 }
 
+impl Show {
+    fn info(&self) -> TitleInfo {
+        let preview = self.meta.as_ref().map(|meta| &meta.preview);
+        TitleInfo {
+            kind: self.kind.clone(),
+            id: self.id.clone(),
+            name: self.name.clone(),
+            release_info: preview.and_then(|p| p.release_info.clone()),
+            poster: preview.and_then(|p| p.poster.clone()),
+            poster_shape: preview.map_or(PosterShape::Poster, |p| p.poster_shape),
+            videos: self.videos().to_vec(),
+        }
+    }
+}
+
 impl Open {
     /// Drops every title that is neither on a page, nor playing, nor about to follow.
     fn tidy(&mut self) {
@@ -142,6 +162,7 @@ impl Titles {
         router: StreamRouter,
         prober: Arc<dyn Prober>,
         display_height: u16,
+        library: Library,
         emit: Emit,
     ) -> Titles {
         Titles {
@@ -149,6 +170,7 @@ impl Titles {
             router,
             prober,
             display_height,
+            library,
             emit,
             open: Mutex::default(),
         }
@@ -181,6 +203,26 @@ impl Titles {
             starts_in_ms: None,
         });
         (Some(entry.show.describe(&entry.video_id)), previous)
+    }
+
+    /// What to save about the video behind a session.
+    pub fn watching(&self, session_id: &str) -> Option<Watching> {
+        let open = lock(&self.open);
+        let entry = open.entries.get(session_id)?;
+        Some(Watching {
+            info: entry.show.info(),
+            has_details: entry.show.meta.is_some(),
+            video_id: entry.video_id.clone(),
+        })
+    }
+
+    /// Where this video was left, in seconds.
+    fn resume_at(&self, show: &Show, video_id: &str) -> f64 {
+        // Starting at the beginning is better than not starting.
+        let saved = self.library.title(&show.kind, &show.id).ok().flatten();
+        saved.map_or(0.0, |title| {
+            resume_ms(&title.watch, video_id) as f64 / 1000.0
+        })
     }
 
     fn context(&self, show: &Show) -> RankContext {
@@ -272,6 +314,7 @@ impl Titles {
             session,
             runtime: context.runtime,
             context,
+            resume_at: self.resume_at(show, video_id),
         }
     }
 
@@ -289,6 +332,7 @@ impl Titles {
             preparer,
             runtime: entry.context.runtime,
             context: entry.context.clone(),
+            resume_at: self.resume_at(&entry.show, &entry.video_id),
         }
     }
 }
@@ -298,6 +342,7 @@ impl Sessions {
         titles: Arc<Titles>,
         browser: Arc<Browser>,
         engine: Engine,
+        recorder: Arc<Recorder>,
         database: Database,
     ) -> Result<Sessions, AppError> {
         if let Some(percent) = database.setting("volume")?.and_then(|v| v.parse().ok()) {
@@ -310,6 +355,7 @@ impl Sessions {
             titles,
             browser,
             engine,
+            recorder,
             database,
         })
     }
@@ -343,10 +389,12 @@ impl Sessions {
             Command::PlayBest {
                 session_id,
                 quality,
+                from_start,
             } => {
                 let quality = quality.map_or(ranking::Quality::Auto, |quality| quality.0);
                 self.play(&session_id, quality, |engine, title| {
-                    engine.play_best(title, 0.0);
+                    let start = if from_start { 0.0 } else { title.resume_at };
+                    engine.play_best(title, start);
                 })?;
             }
             Command::PlayStream {
@@ -358,12 +406,17 @@ impl Sessions {
                     self.engine.switch_stream(&stream_id);
                 } else {
                     self.play(&session_id, ranking::Quality::Auto, |engine, title| {
-                        engine.play_stream(title, &stream_id, 0.0);
+                        let start = title.resume_at;
+                        engine.play_stream(title, &stream_id, start);
                     })?;
                 }
             }
             Command::TryNext => self.engine.try_next(),
             Command::Stop => {
+                // The newest position may not have been reported yet.
+                let now = self.engine.updates().borrow().clone();
+                self.recorder.follow(&now, |id| self.titles.watching(id));
+                self.recorder.leave();
                 let mut open = lock(&self.titles.open);
                 self.engine.stop();
                 open.playing = None;
@@ -408,7 +461,16 @@ impl Sessions {
         let (meta, install_id) = details.map(|d| (d.meta, d.install_id)).unzip();
         let name = meta.as_ref().map_or(name, |meta| meta.preview.name.clone());
         let today = self.database.today()?;
+        let saved = self.titles.library.title(&kind, &id)?;
+        let watch = saved.as_ref().map_or(&[][..], |title| &title.watch);
+        let videos = meta.as_ref().map(|meta| &meta.videos);
+        // Without details, the episodes known from before still help.
+        let videos = videos.or(saved.as_ref().map(|title| &title.info.videos));
+        let resumed = videos
+            .filter(|_| !watch.is_empty())
+            .and_then(|videos| Some(video_to_open(videos, watch, &today)?.id.clone()));
         let video_id = video_id
+            .or(resumed)
             .or_else(|| meta.as_ref()?.default_video_id.clone())
             .or_else(|| Some(first_video(&meta.as_ref()?.videos, &today)?.id.clone()))
             .unwrap_or_else(|| id.clone());
@@ -452,6 +514,7 @@ impl Sessions {
         // Held to the end, so that the engine gets commands in the order noted here.
         let mut open = lock(&self.titles.open);
         let entry = open.entries.get_mut(session_id).ok_or_else(not_open)?;
+        self.recorder.begin();
         let title = self.titles.take(entry, quality);
         let show = entry.show.clone();
         start(&self.engine, title);

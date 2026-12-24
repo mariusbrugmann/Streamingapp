@@ -7,6 +7,7 @@ mod addons;
 pub mod api;
 mod browse;
 mod player;
+mod recorder;
 mod sessions;
 pub mod text;
 
@@ -15,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use media_core::{
     database::Database,
     history::StartHistory,
+    library::Library,
     playback::Engine,
     player::{Player, PlayerEvent},
     probe::Prober,
@@ -29,6 +31,7 @@ use crate::{
     addons::Addons,
     api::{AppError, AppEvent, AppSnapshot, Command, Reply},
     browse::{Browser, Page},
+    recorder::Recorder,
     sessions::{Sessions, Titles},
 };
 
@@ -60,7 +63,8 @@ impl App {
         emit: impl Fn(AppEvent) + Send + Sync + 'static,
     ) -> Result<App, AppError> {
         let emit: Emit = Arc::new(emit);
-        let registry = Registry::new(services.database.clone(), services.secrets)?;
+        let registry = Registry::new(services.database.clone(), services.secrets.clone())?;
+        let library = Library::new(services.database.clone(), services.secrets);
         let addons = Arc::new(Addons::new(
             registry,
             http_client()?,
@@ -80,11 +84,13 @@ impl App {
             StreamRouter::with_history(history),
             services.prober,
             services.display_height,
+            library.clone(),
             emit.clone(),
         ));
-        player::report(&engine, titles.clone(), emit);
+        let recorder = Arc::new(Recorder::new(library));
+        player::report(&engine, titles.clone(), recorder.clone(), emit);
         Ok(App {
-            sessions: Sessions::new(titles, browser.clone(), engine, services.database)?,
+            sessions: Sessions::new(titles, browser.clone(), engine, recorder, services.database)?,
             addons,
             browser,
         })
