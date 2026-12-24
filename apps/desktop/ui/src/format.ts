@@ -1,4 +1,4 @@
-import type { AppError, Quality, StreamItem } from "@app/client";
+import type { Quality, StreamItem, Warning } from "@app/client";
 
 const KINDS: Record<string, string> = {
   movie: "Movies", series: "Series", channel: "Channels", tv: "TV", anime: "Anime",
@@ -57,7 +57,28 @@ export function facts(item: StreamItem): string[] {
   return list.filter((fact): fact is string => !!fact);
 }
 
-/** For errors that carry no message of their own. */
-export function why(error: AppError | null): string {
-  return error?.message ?? "Something went wrong.";
+const RESOURCES: Record<string, string> = {
+  catalog: "Lists of titles", meta: "Details", stream: "Sources", subtitles: "Subtitles",
+  addon_catalog: "Lists of other addons",
+};
+
+export function resourceName(resource: string): string {
+  return RESOURCES[resource] ?? resource;
+}
+
+export function warningText(warning: Warning): string {
+  switch (warning) {
+    case "adult": return "Contains adult content.";
+    case "p2p": return "May use peer-to-peer sharing.";
+    case "insecure":
+      return "Not encrypted: others on the network can read what is sent.";
+  }
+}
+
+export function clock(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  const hours = Math.floor(seconds / 3600);
+  const rest = `${Math.floor(seconds / 60) % 60}:${two(seconds % 60)}`;
+  return hours ? `${hours}:${rest.padStart(5, "0")}` : rest;
 }

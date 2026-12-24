@@ -327,6 +327,17 @@ export function mockTransport(name: ScenarioName): Transport {
       : { phase: "playing", notice: "No source at this quality." });
   }
 
+  /** Real players also need a moment, and report the old position until then. */
+  async function seek(wanted: number) {
+    const mine = start;
+    await wait(250);
+    if (mine !== start) return;
+    setPlayer({
+      positionMs: Math.min(wanted, FILM_MS),
+      phase: player.phase === "ended" ? "playing" : player.phase,
+    });
+  }
+
   async function playEpisode(step: 1 | -1) {
     const session = sessions.get(player.sessionId ?? "");
     const index = EPISODES.findIndex((video) => video.id === session?.videoId);
@@ -348,6 +359,8 @@ export function mockTransport(name: ScenarioName): Transport {
         value, available: value !== 1440,
         reason: value === 1440 ? "No source at this quality" : null,
       })),
+      timing: ["choosing", "opening", "fallback", "failed"].includes(scenario.phase!) ? null
+        : { chosenMs: 200, loadSentMs: 210, openedMs: 450, firstFrameMs: 700, attempts: 1 },
       failures: failed ? [failure] : [],
       error: failed ? fail("nothingToPlay", "No source could be played.") : null,
       ...(scenario.phase === "choosing" || scenario.phase === "opening"
@@ -492,10 +505,7 @@ export function mockTransport(name: ScenarioName): Transport {
         return done;
       }
       case "seek":
-        setPlayer({
-          positionMs: Math.min(command.positionMs, FILM_MS),
-          phase: player.phase === "ended" ? "playing" : player.phase,
-        });
+        void seek(command.positionMs);
         return done;
       case "setVolume":
         setPlayer({ volume: command.percent });

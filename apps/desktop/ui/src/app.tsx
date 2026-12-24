@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { moveWithArrows } from "./parts/arrows.ts";
 import { useRestoredPage } from "./restore.ts";
 import { go, paths, replace, usePlace, type Route } from "./router.ts";
+import { Addons } from "./screens/Addons.tsx";
 import { Detail } from "./screens/Detail.tsx";
 import { Discover } from "./screens/Discover.tsx";
 import { Home } from "./screens/Home.tsx";
+import { Player } from "./screens/Player.tsx";
 import { Search } from "./screens/Search.tsx";
 import { closeTitle, setProblem, useApp, useClient, useProblem } from "./state.ts";
 
@@ -54,7 +56,8 @@ function Screen({ route }: { route: Route }) {
     case "discover": return <Discover {...route} />;
     case "search": return <Search text={route.text} />;
     case "title": return <Detail {...route} />;
-    default: return null;
+    case "addons": return <Addons />;
+    case "player": return <Player />;
   }
 }
 

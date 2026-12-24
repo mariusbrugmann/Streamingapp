@@ -70,7 +70,14 @@ function moved(next: () => Place) {
   for (const listener of listeners) listener();
 }
 
-addEventListener("popstate", () => moved(() => read(place.path, true)));
+/** What the address should be after the step back that is under way. */
+let arriveAt: string | null = null;
+
+addEventListener("popstate", () => {
+  if (arriveAt) history.replaceState(history.state, "", `#${arriveAt}`);
+  arriveAt = null;
+  moved(() => read(place.path, true));
+});
 
 export function go(path: string) {
   location.hash = path;
@@ -79,15 +86,22 @@ export function go(path: string) {
 /** Changes the address without adding a step. */
 export function replace(path: string) {
   if (path === place.path) return;
+  const route = parse(path);
+  // Another kind of page is a new page, although there is no way back from it.
+  if (route.page !== place.route.page) {
+    history.replaceState({ key: ++newest, from: place.from } satisfies Entry, "", `#${path}`);
+    return moved(() => ({ ...read(place.from, true), returned: false }));
+  }
   history.replaceState(history.state, "", `#${path}`);
-  place = { ...place, path, route: parse(path) };
+  place = { ...place, path, route };
   for (const listener of listeners) listener();
 }
 
-/** Goes to an address, by going back when it was the one before. */
-export function goBackTo(path: string) {
-  if (place.from === path) history.back();
-  else replace(path);
+/** Goes to an address, by going back when it, or a page that stands for it, came before. */
+export function goBackTo(path: string, before: string | null = path) {
+  if (place.from !== before) return replace(path);
+  arriveAt = path;
+  history.back();
 }
 
 /** Calls the listener just before the page changes. */
