@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Video proof</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="main.js" defer></script>
+  </head>
+  <body class="empty">
+    <div id="pointer" aria-hidden="true"></div>
+    <form id="open">
+      <label for="address">Video address</label>
+      <input id="address" type="text" placeholder="https://…" autocomplete="off" spellcheck="false" autofocus />
+      <button type="submit">Open</button>
+    </form>
+    <p id="status" role="status">Paste a direct video link and press Open.</p>
+    <div id="controls">
+      <button id="back" type="button">−10 s</button>
+      <button id="pause" type="button">Pause</button>
+      <button id="forward" type="button">+10 s</button>
+      <input id="seek" type="range" min="0" max="0" step="0.1" value="0" aria-label="Position" />
+      <span id="time">0:00 / 0:00</span>
+      <button id="fullscreen" type="button">Fullscreen</button>
+      <button id="report" type="button">Copy report</button>
+    </div>
+    <textarea id="report-text" readonly hidden aria-label="Report"></textarea>
+  </body>
+</html>

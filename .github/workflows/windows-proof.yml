@@ -1,0 +1,53 @@
+name: Windows proof
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - apps/proof/**
+      - crates/player-mpv/**
+      - scripts/**
+      - docs/proof/checklist.md
+      - .github/workflows/windows-proof.yml
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      # So the app runs on PCs without the Visual C++ runtime.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.97 --profile minimal && rustup default 1.97
+      - uses: Swatinem/rust-cache@v2
+      - name: Get mpv
+        run: ./scripts/fetch-mpv.ps1
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Build
+        run: |
+          $env:LIB = "$pwd\vendor\mpv;$env:LIB"
+          $env:PATH = "$pwd\vendor\mpv;$env:PATH"
+          cargo test --release -p video-proof
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --release -p video-proof
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Collect files
+        run: |
+          New-Item -ItemType Directory video-proof | Out-Null
+          Copy-Item target/release/video-proof.exe, vendor/mpv/libmpv-2.dll, vendor/mpv/mpv-build.txt, LICENSE, docs/proof/checklist.md video-proof
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-proof
+          path: video-proof
+      - name: Try it
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Out-Null }
+          ./scripts/smoke-proof.ps1 -App "$pwd\video-proof\video-proof.exe" -Out "$pwd\screenshots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots
+          if-no-files-found: ignore

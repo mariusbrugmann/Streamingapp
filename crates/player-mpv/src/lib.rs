@@ -221,7 +221,7 @@ unsafe fn map_int(node: &sys::mpv_node, key: &CStr) -> Option<i64> {
             let value = &*list.values.add(i);
             (CStr::from_ptr(*list.keys.add(i)) == key
                 && value.format == sys::mpv_format_MPV_FORMAT_INT64)
-                .then(|| value.u.int64)
+                .then_some(value.u.int64)
         })
     }
 }
