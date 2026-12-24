@@ -1,12 +1,14 @@
 import type { KeyboardEvent } from "react";
 
+const POSTERS = "[data-posters] a.poster";
+
 /** Moves between posters: sideways within a group, up and down to the nearest one. */
 export function moveWithArrows(event: KeyboardEvent<HTMLElement>) {
-  const from = (event.target as Element).closest<HTMLElement>("[data-posters] > a");
+  const from = (event.target as Element).closest<HTMLElement>(POSTERS);
   if (!from || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   let to: Element | null | undefined;
-  if (event.key === "ArrowRight") to = from.nextElementSibling;
-  else if (event.key === "ArrowLeft") to = from.previousElementSibling;
+  if (event.key === "ArrowRight") to = beside(from, 1);
+  else if (event.key === "ArrowLeft") to = beside(from, -1);
   else if (event.key === "ArrowDown") to = nearest(event.currentTarget, from, 1);
   else if (event.key === "ArrowUp") to = nearest(event.currentTarget, from, -1);
   else return;
@@ -17,12 +19,17 @@ export function moveWithArrows(event: KeyboardEvent<HTMLElement>) {
   }
 }
 
+function beside(from: Element, step: 1 | -1): Element | undefined {
+  const group = [...from.closest("[data-posters]")!.querySelectorAll("a.poster")];
+  return group[group.indexOf(from) + step];
+}
+
 function nearest(page: Element, from: Element, direction: 1 | -1): Element | null {
   const here = from.getBoundingClientRect();
   const middle = (box: DOMRect) => box.left + box.width / 2;
   let best: Element | null = null;
   let least = Infinity;
-  for (const other of page.querySelectorAll("[data-posters] > a")) {
+  for (const other of page.querySelectorAll(POSTERS)) {
     const box = other.getBoundingClientRect();
     const away = direction === 1 ? box.top - here.bottom : here.top - box.bottom;
     if (away < 0) continue;

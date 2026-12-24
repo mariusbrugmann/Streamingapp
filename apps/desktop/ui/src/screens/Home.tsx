@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { toAppError, type CatalogInfo } from "@app/client";
+import { ContinueRow } from "../parts/ContinueRow.tsx";
 import { Failure, InstallLink, Notice } from "../parts/Notice.tsx";
 import { Row } from "../parts/Row.tsx";
 import { usePlace } from "../router.ts";
@@ -30,18 +31,16 @@ export function Home() {
     if (wanted && !(returned && loadedFor === wanted)) load();
   }, [wanted, returned, load]);
 
-  if (!addons.length) {
-    return (
-      <Notice title="Nothing is installed yet" action={<InstallLink />}>
-        Titles and videos come from addons that you add yourself. Start with one that supplies
-        lists and details.
-      </Notice>
-    );
-  }
-  if (!catalogs.length) return <NothingToBrowse />;
   return (
     <>
       <h1 className="hidden">Home</h1>
+      <ContinueRow />
+      {!addons.length ? (
+        <Notice below title="Nothing is installed yet" action={<InstallLink />}>
+          Titles and videos come from addons that you add yourself. Start with one that supplies
+          lists and details.
+        </Notice>
+      ) : !catalogs.length && <NothingToBrowse below />}
       {error && <Failure message={error} retry={load} />}
       {rows?.map((row) => (
         <Row
@@ -54,9 +53,9 @@ export function Home() {
   );
 }
 
-export function NothingToBrowse() {
+export function NothingToBrowse({ below }: { below?: boolean }) {
   return (
-    <Notice title="Nothing to browse yet" action={<InstallLink />}>
+    <Notice below={below} title="Nothing to browse yet" action={<InstallLink />}>
       None of the addons in use has a list of titles. Install one that supplies lists, or turn it
       back on.
     </Notice>

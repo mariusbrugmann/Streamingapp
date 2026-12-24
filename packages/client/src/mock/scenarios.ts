@@ -3,6 +3,7 @@ import type {
   StreamItem, StreamPhase,
 } from "../generated/api.ts";
 import { ADDONS, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
+import type { Saved } from "./shelf.ts";
 
 /** What one catalog answers. Without an outcome it never does. */
 export type RowPlan = {
@@ -36,11 +37,14 @@ export type Scenario = {
   plans?: RowPlan[];
   /** How Discover's list answers. */
   discover?: "endless" | "never" | "stuckOnMore" | "empty" | "error" | "ends";
-  meta?: "never" | "error";
+  /** An `error` goes away when tried again; `gone` does not. */
+  meta?: "never" | "error" | "gone";
   /** The title's own text, when it matters. */
   title?: MetaPreview;
   asked?: SourcePlan[];
   player?: Partial<PlayerSnapshot>;
+  /** Titles in the library or watched before. */
+  saved?: () => Saved[];
 
   /** What the state must become, for tests. */
   rows?: { page: "home" | "search"; statuses: LoadStatus[] };
@@ -90,6 +94,35 @@ export const REOPENING = {
   chosenMs: 0, loadSentMs: 1, openedMs: null, firstFrameMs: null, attempts: 1,
 };
 
+const HOUR_MS = 3_600_000;
+const FILM_MS = 6_720_000;
+let hours = 0;
+/** Each is a little older than the one before it. */
+const past = () => Date.now() - ++hours * HOUR_MS;
+const saved = (meta: MetaPreview, watch: Saved["watch"] = {}, added = true): Saved => ({
+  meta, watch, hidden: false, addedAt: added ? past() : null,
+});
+const left = (positionMs: number) => ({
+  positionMs, durationMs: FILM_MS, watched: false, updatedAt: past(),
+});
+const seen = () => ({ positionMs: 0, durationMs: FILM_MS, watched: true, updatedAt: past() });
+const seasonOne = () => Object.fromEntries(
+  Array.from({ length: 8 }, (_, n) => [`e1-${8 - n}`, seen()]));
+const seasonTwo = () => Object.fromEntries(
+  // The last one has no date, and counts as released.
+  [7, 5, 4, 3, 2, 1].map((n) => [`e2-${n}`, seen()]));
+
+const SAVED = (): Saved[] => [
+  saved(title(1), { m1: left(2_592_000) }),
+  saved(series(2), { "e1-3": left(6_000_000), "e1-2": seen(), "e1-1": seen() }),
+  saved(title(7), { m7: left(4_000_000) }, false),
+  saved(title(3)),
+  saved(series(5), { ...seasonTwo(), ...seasonOne() }),
+  saved(title(4), { m4: seen() }),
+  saved(series(8)),
+  saved({ ...title(9), poster: null, name: "Een Titel Met Een Buitengewoon Lange Naam" }),
+];
+
 const all = {
   "start-failed": {
     about: "The saved data cannot be used", route: "/",
@@ -133,6 +166,27 @@ const all = {
       shown(12), empty, empty,
     ],
     rows: { page: "home", statuses: ["ready", "ready", "empty", "empty"] },
+  },
+
+  "home-continue": {
+    about: "Titles to go on with", route: "/", saved: SAVED,
+    rows: { page: "home", statuses: ["ready", "ready", "ready", "ready"] },
+  },
+  "home-offline": {
+    about: "Offline, with titles to go on with", route: "/", saved: SAVED,
+    plans: [failed, failed, failed, failed],
+    rows: { page: "home", statuses: ["error", "error", "error", "error"] },
+  },
+
+  library: { about: "Saved titles in every state", route: "/library", saved: SAVED },
+  "library-empty": { about: "Nothing saved yet", route: "/library" },
+  "library-no-matches": {
+    about: "Nothing watched yet, so that filter finds nothing", route: "/library",
+    saved: () => [saved(title(3)), saved(title(6))],
+  },
+  "library-addon-gone": {
+    about: "The addon that supplied a saved title was removed", route: "/library",
+    saved: SAVED, addons: [], catalogs: [], plans: [], asked: [], meta: "gone",
   },
 
   discover: { about: "Browsing one list", route: "/discover/details/movie/popular" },
@@ -195,6 +249,15 @@ const all = {
     asked: [ask("quick", "done", [
       stream(ODD.name, { description: ODD.description }), stream("720p"),
     ])],
+  },
+
+  "detail-resume": {
+    about: "A film that was partly watched", route: MOVIE, saved: SAVED,
+    sources: { phase: "complete", addons: ["done", "done"] },
+  },
+  "detail-watched": {
+    about: "A series with watched episodes", route: SERIES, saved: SAVED,
+    sources: { phase: "complete", addons: ["done", "done"] },
   },
 
   "sources-no-addons": {

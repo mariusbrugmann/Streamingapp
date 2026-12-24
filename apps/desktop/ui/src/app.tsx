@@ -7,6 +7,7 @@ import { Addons } from "./screens/Addons.tsx";
 import { Detail } from "./screens/Detail.tsx";
 import { Discover } from "./screens/Discover.tsx";
 import { Home } from "./screens/Home.tsx";
+import { Library } from "./screens/Library.tsx";
 import { Player } from "./screens/Player.tsx";
 import { Search } from "./screens/Search.tsx";
 import { closeTitle, setProblem, useApp, useClient, useProblem } from "./state.ts";
@@ -45,6 +46,7 @@ export function App({ extra }: {
           <nav aria-label="Main">
             <Link to="/" now={route.page === "home"}>Home</Link>
             <Link to="/discover" now={route.page === "discover"}>Discover</Link>
+            <Link to="/library" now={route.page === "library"}>Library</Link>
             <Link to="/addons" now={route.page === "addons"}>Addons</Link>
           </nav>
           <SearchBox route={route} />
@@ -65,6 +67,7 @@ function Screen({ route }: { route: Route }) {
     case "discover": return <Discover {...route} />;
     case "search": return <Search text={route.text} />;
     case "title": return <Detail {...route} />;
+    case "library": return <Library />;
     case "addons": return <Addons />;
     case "player": return <Player />;
   }

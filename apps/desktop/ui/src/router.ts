@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 export type Route =
-  | { page: "home" | "addons" | "player" }
+  | { page: "home" | "library" | "addons" | "player" }
   | { page: "discover"; installId?: string; kind?: string; id?: string }
   | { page: "search"; text: string }
   | { page: "title"; kind: string; id: string; videoId: string | null };
@@ -41,7 +41,7 @@ function parse(path: string): Route {
   if (page === "discover") return { page, installId: a, kind: b, id: c };
   if (page === "search") return { page, text: a ?? "" };
   if (page === "title" && a && b) return { page, kind: a, id: b, videoId: c || null };
-  if (page === "addons" || page === "player") return { page };
+  if (page === "library" || page === "addons" || page === "player") return { page };
   return { page: "home" };
 }
 

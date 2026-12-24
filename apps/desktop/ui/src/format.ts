@@ -75,6 +75,14 @@ export function warningText(warning: Warning): string {
   }
 }
 
+/** Such as "1 hour 5 minutes left". */
+export function timeLeft(ms: number): string {
+  const minutes = Math.max(1, Math.ceil(ms / 60_000));
+  const some = (count: number, unit: string) =>
+    count ? `${count} ${unit}${count === 1 ? "" : "s"} ` : "";
+  return `${some(Math.floor(minutes / 60), "hour")}${some(minutes % 60, "minute")}left`;
+}
+
 export function clock(ms: number): string {
   const seconds = Math.floor(ms / 1000);
   const two = (n: number) => String(n).padStart(2, "0");

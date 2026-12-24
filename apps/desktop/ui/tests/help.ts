@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { Command } from "@app/client";
 import { scenarios, type ScenarioName } from "@app/client/mock";
 
 export { scenarios, type ScenarioName };
@@ -58,4 +59,13 @@ export async function hasVisibleFocus(page: Page) {
     return style.outlineStyle !== "none" && parseFloat(style.outlineWidth) >= 2;
   });
   expect(ring).toBe(true);
+}
+
+/** The commands of one kind that the interface has sent so far. */
+export async function sent<T extends Command["type"]>(
+  page: Page, type: T,
+): Promise<Extract<Command, { type: T }>[]> {
+  const all = await page.evaluate(() =>
+    (window as unknown as { sentCommands: Command[] }).sentCommands);
+  return all.filter((command): command is Extract<Command, { type: T }> => command.type === type);
 }

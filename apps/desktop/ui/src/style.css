@@ -120,13 +120,23 @@ main { flex: 1; min-height: 0; overflow: hidden auto; padding: 1.5rem; }
   overflow: hidden;
   margin-top: 0.4rem;
 }
-.poster .year { color: var(--dim); font-size: 0.9rem; }
+.poster .name ~ span { display: block; font-size: 0.9rem; }
+.poster .name ~ .watch-bar { margin-top: 0.4rem; }
+.watch-bar { display: block; height: 0.3rem; background: var(--raised); }
+.watch-bar span { display: block; height: 100%; background: var(--accent); }
+.strip > li { position: relative; display: flex; flex-direction: column; width: 11.5rem; }
+.strip > li.landscape { width: 18rem; }
+.strip > li .poster { width: auto; }
+.strip > li .watch-bar { margin-top: 0.4rem; }
+.strip > li .actions { margin-top: auto; padding-top: 0.5rem; flex-wrap: nowrap; }
+.strip > li button { flex: 1; padding-inline: 0.4rem; white-space: nowrap; overflow-wrap: normal; }
+.strip > li .episode-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .choices { display: flex; flex-wrap: wrap; gap: 0.8rem 1.2rem; align-items: center; }
 .choice { display: flex; align-items: center; gap: 0.5rem; }
 .choice > span { color: var(--dim); }
 .choice select { max-width: 16rem; }
-.discover .choices { margin: 1rem 0 1.5rem; }
+.discover .choices, .library .choices { margin: 1rem 0 1.5rem; }
 .search h1 + p { min-height: 2.6rem; }
 
 /* One title: what it is on the left, where to get it on the right */
@@ -154,15 +164,21 @@ dl div { display: flex; gap: 0.6rem; }
 dt { flex: 0 0 5.5rem; color: var(--dim); }
 .episodes { display: grid; gap: 0.8rem; justify-items: start; }
 .episodes ul { width: 100%; display: grid; gap: 0.3rem; }
-.episodes li button {
-  width: 100%;
+.episodes li { display: flex; gap: 0.3rem; }
+.episodes .tick { background: var(--panel); color: var(--dim); }
+.episodes .tick.on { color: var(--good); }
+.episodes li button:first-child {
+  flex: 1;
+  position: relative;
   display: grid;
-  grid-template-columns: 2rem 1fr auto;
+  grid-template-columns: 2rem 1fr auto auto;
   gap: 0.8rem;
   text-align: left;
   background: var(--panel);
 }
 .episodes li button[aria-pressed="true"] { background: var(--raised); box-shadow: inset 4px 0 var(--accent); }
+
+.episodes .watch-bar { position: absolute; inset: auto 0 0; }
 
 .sources {
   display: flex;

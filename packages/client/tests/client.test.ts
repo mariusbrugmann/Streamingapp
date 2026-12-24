@@ -157,3 +157,28 @@ test("a change to the addons beats an older snapshot", async () => {
   expect(client.state().catalogs).toEqual([catalog]);
   expect(listener).toHaveBeenCalledTimes(2);
 });
+
+test("older news about a title is dropped", async () => {
+  const state = (inLibrary: boolean) =>
+    ({ metaKind: "movie", metaId: "m", inLibrary, videos: {} });
+  let reply: (reply: Reply) => void = () => {};
+  const { client, say } = wire(() => new Promise((done) => (reply = done)));
+  const asked = client.getTitleState("movie", "m");
+  say({ type: "titleStateChanged", state: state(true) });
+  reply({ type: "titleState", state: state(false) });
+  await asked;
+  expect(client.state().titles["movie/m"]?.inLibrary).toBe(true);
+  // Without news, the answer counts.
+  const again = client.getTitleState("movie", "m");
+  reply({ type: "titleState", state: state(false) });
+  await again;
+  expect(client.state().titles["movie/m"]?.inLibrary).toBe(false);
+});
+
+test("a library that changes before the app's first answer is kept", async () => {
+  const { client, say } = wire(() => ({ type: "done" }));
+  const filters = { ...noFilters, blockedWords: ["dubbed"] };
+  say({ type: "filtersChanged", filters });
+  await vi.waitFor(() => expect(client.state().ready).toBe(true));
+  expect(client.state().filters).toBe(filters);
+});

@@ -1,15 +1,17 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { MetaPreview } from "@app/client";
 import { paths } from "../router.ts";
 import { rememberPreview } from "../state.ts";
 
-export function Poster({ item, focusId, reachable, onFocus }: {
+export function Poster({ item, focusId, reachable, onFocus, children }: {
   item: MetaPreview;
   /** Finds the poster again after going back. */
   focusId: string;
   /** Only one poster of a group is a stop for the Tab key. Arrow keys reach the others. */
   reachable: boolean;
-  onFocus: () => void;
+  onFocus?: () => void;
+  /** Shown below the name, instead of the year. */
+  children?: ReactNode;
 }) {
   const [broken, setBroken] = useState(false);
   return (
@@ -36,16 +38,18 @@ export function Poster({ item, focusId, reachable, onFocus }: {
         )}
       </span>
       <span className="name">{item.name}</span>
-      {item.releaseInfo && <span className="year">{item.releaseInfo}</span>}
+      {children ?? (item.releaseInfo && <span className="dim">{item.releaseInfo}</span>)}
     </a>
   );
 }
 
 /** Posters that share one stop for the Tab key. */
-export function Posters({ id, items, className }: {
+export function Posters({ id, items, className, about }: {
   id: string;
   items: MetaPreview[];
   className: string;
+  /** What to say about each instead of its year. */
+  about?: (index: number) => ReactNode;
 }) {
   const [active, setActive] = useState(0);
   return (
@@ -57,7 +61,9 @@ export function Posters({ id, items, className }: {
           focusId={`${id}/${index}`}
           reachable={index === Math.min(active, items.length - 1)}
           onFocus={() => setActive(index)}
-        />
+        >
+          {about?.(index)}
+        </Poster>
       ))}
     </div>
   );

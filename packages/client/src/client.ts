@@ -2,7 +2,7 @@ import type {
   AddonChange, AddonItem, AppError, AppEvent, Command, ConfigTarget, Inspection, Meta,
   Quality, Reply, StreamSession,
 } from "./generated/api.ts";
-import { Store, type RowSet, type State } from "./store.ts";
+import { Store, titleKey, type RowSet, type State } from "./store.ts";
 
 /** How the interface reaches the app. */
 export interface Transport {
@@ -17,6 +17,9 @@ export interface Transport {
 type Page = Extract<Reply, { type: "catalog" }>;
 type PageRequest = Omit<Extract<Command, { type: "getCatalog" }>, "type">;
 
+/** The name is what gets saved when no addon can describe the title. */
+export type TitleName = { metaKind: string; metaId: string; name: string };
+
 /** Everything the interface can do. Every promise rejects with an `AppError`. */
 export interface Client {
   state(): State;
@@ -28,6 +31,12 @@ export interface Client {
   retryRow(set: RowSet, rowId: string): Promise<void>;
   getCatalog(page: PageRequest): Promise<Page>;
   getMeta(kind: string, id: string): Promise<Meta>;
+
+  /** Asks what is saved about a title. The answer arrives in the state. */
+  getTitleState(kind: string, id: string): Promise<void>;
+  setInLibrary(title: TitleName, inLibrary: boolean): Promise<void>;
+  setWatched(title: TitleName, videoIds: string[], watched: boolean): Promise<void>;
+  removeFromContinue(kind: string, id: string): Promise<void>;
 
   openStreamSession(
     metaKind: string, metaId: string, videoId: string | null, name: string,
@@ -123,6 +132,19 @@ export function createClient(transport: Transport): Client {
       done({ type: "retryRow", requestId: store.requestId(set) ?? "", rowId }),
     getCatalog: (page) => send({ type: "getCatalog", ...page }, "catalog"),
     getMeta: async (kind, id) => (await send({ type: "getMeta", kind, id }, "meta")).meta,
+
+    async getTitleState(metaKind, metaId) {
+      const known = () => store.state().titles[titleKey(metaKind, metaId)];
+      const before = known();
+      const { state } = await send({ type: "getTitleState", metaKind, metaId }, "titleState");
+      // News that came in the meantime is newer than the answer.
+      if (known() === before) store.takeTitle(state);
+    },
+    setInLibrary: (title, inLibrary) => done({ type: "setInLibrary", ...title, inLibrary }),
+    setWatched: (title, videoIds, watched) =>
+      done({ type: "setWatched", ...title, videoIds, watched }),
+    removeFromContinue: (metaKind, metaId) =>
+      done({ type: "removeFromContinue", metaKind, metaId }),
 
     async openStreamSession(metaKind, metaId, videoId, name) {
       const command = { type: "openStreamSession", metaKind, metaId, videoId, name } as const;

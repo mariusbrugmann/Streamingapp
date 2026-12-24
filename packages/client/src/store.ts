@@ -1,6 +1,6 @@
 import type {
   AddonItem, AppError, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, Filters,
-  PlayerSnapshot, StreamSession,
+  LibraryItem, PlayerSnapshot, StreamSession, TitleState, WatchItem,
 } from "./generated/api.ts";
 
 /** Which rows a request fills. Each new request of a kind replaces the one before it. */
@@ -17,6 +17,11 @@ export type State = {
   /** Absent until the first request has been answered. */
   rows: Partial<Record<RowSet, CatalogRow[]>>;
   sessions: Record<string, StreamSession>;
+  library: LibraryItem[];
+  continueWatching: WatchItem[];
+  filters: Filters;
+  /** What is known about titles that were opened, by `titleKey`. */
+  titles: Record<string, TitleState>;
   fullscreen: boolean;
 };
 
@@ -34,16 +39,19 @@ export const noFilters: Filters = {
   languages: [], hdr: "any", blockedCodecs: [], blockedReleases: [], blockedWords: [],
 };
 
+export const titleKey = (kind: string, id: string) => `${kind}/${id}`;
+
 const KEPT_SESSIONS = 4;
 
 /** The latest state of everything the app reports. Late and outdated news is dropped. */
 export class Store {
   #state: State = {
     ready: false, startError: null, addons: [], catalogs: [], player: idlePlayer, rows: {}, sessions: {},
-    fullscreen: false,
+    library: [], continueWatching: [], filters: noFilters, titles: {}, fullscreen: false,
   };
   #listeners = new Set<() => void>();
-  #addonsChanged = false;
+  /** Kinds of news that came before the snapshot, which is older. */
+  #news = new Set<AppEvent["type"]>();
   /** The current request of each kind, and rows that arrived before its reply. */
   #requests: Partial<Record<RowSet, { id: string; early: CatalogRow[]; answered: boolean }>> = {};
 
@@ -54,9 +62,13 @@ export class Store {
     return () => void this.#listeners.delete(listener);
   };
 
-  start({ addons, catalogs, player }: AppSnapshot) {
-    const listed = this.#addonsChanged ? {} : { addons, catalogs };
-    this.#set({ ready: true, ...listed, player: newer(this.#state.player, player) });
+  start({ addons, catalogs, player, library, continueWatching, filters }: AppSnapshot) {
+    this.#set({
+      ready: true, player: newer(this.#state.player, player),
+      ...(this.#news.has("addonsChanged") ? {} : { addons, catalogs }),
+      ...(this.#news.has("libraryChanged") ? {} : { library, continueWatching }),
+      ...(this.#news.has("filtersChanged") ? {} : { filters }),
+    });
   }
 
   failToStart(startError: AppError) {
@@ -64,9 +76,9 @@ export class Store {
   }
 
   take(event: AppEvent) {
+    this.#news.add(event.type);
     switch (event.type) {
       case "addonsChanged":
-        this.#addonsChanged = true;
         return this.#set({ addons: event.addons, catalogs: event.catalogs });
       case "playerChanged":
         return this.#set({ player: newer(this.#state.player, event.player) });
@@ -76,6 +88,12 @@ export class Store {
         return this.#takeRow("search", event.requestId, event.group);
       case "streamSessionChanged":
         return this.takeSession(event.session);
+      case "libraryChanged":
+        return this.#set({ library: event.library, continueWatching: event.continueWatching });
+      case "filtersChanged":
+        return this.#set({ filters: event.filters });
+      case "titleStateChanged":
+        return this.takeTitle(event.state);
     }
   }
 
@@ -120,6 +138,11 @@ export class Store {
     const idle = Object.keys(sessions).filter((id) => id !== playing);
     for (const id of idle.slice(0, -KEPT_SESSIONS)) delete sessions[id];
     this.#set({ sessions });
+  }
+
+  takeTitle(state: TitleState) {
+    const { metaKind, metaId } = state;
+    this.#set({ titles: { ...this.#state.titles, [titleKey(metaKind, metaId)]: state } });
   }
 
   #set(change: Partial<State>) {

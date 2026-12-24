@@ -5,6 +5,7 @@ import type {
 } from "../generated/api.ts";
 import { idlePlayer, noFilters } from "../store.ts";
 import { ADDONS, EPISODES, SOURCES, addon, details, series, title, titles } from "./data.ts";
+import { Shelf } from "./shelf.ts";
 import {
   CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, REOPENING, scenarios, type RowPlan, type ScenarioName,
   type SourcePlan,
@@ -50,6 +51,7 @@ export function mockTransport(name: ScenarioName): Transport {
   const fullscreenListeners = new Set<(on: boolean) => void>();
   const emit = (event: AppEvent) => listeners.forEach((listener) => listener(event));
 
+  const shelf = new Shelf(scenario.saved?.() ?? []);
   let filters = noFilters;
   let addons: AddonItem[] = scenario.addons ?? ADDONS;
   const plans = scenario.plans ?? NORMAL_ROWS;
@@ -132,11 +134,31 @@ export function mockTransport(name: ScenarioName): Transport {
     return scenario.title ?? (kind === "series" ? series(number) : title(number));
   }
 
+  /** Without details, only the name is known. */
+  const saving = ({ metaKind, metaId, name }: { metaKind: string; metaId: string; name: string }) =>
+    scenario.meta ? { ...preview(metaKind, metaId), name, poster: null } : preview(metaKind, metaId);
+
+  function shelfChanged(kind: string, id: string) {
+    emit({ type: "titleStateChanged", state: shelf.state(kind, id) });
+    emit({
+      type: "libraryChanged", library: shelf.library(), continueWatching: shelf.continueWatching(),
+    });
+  }
+
+  /** Saves how far the video was watched. */
+  function record() {
+    const { title: playing, positionMs, durationMs } = player;
+    if (!playing || !durationMs || player.phase === "failed") return;
+    const { metaKind, metaId, videoId } = playing;
+    shelf.record(preview(metaKind, metaId), videoId, positionMs, durationMs);
+    shelfChanged(metaKind, metaId);
+  }
+
   let detailsFailed = false;
   async function getMeta(kind: string, id: string): Promise<Reply> {
     if (scenario.meta === "never") await wait(Infinity);
     await wait(250);
-    if (scenario.meta === "error" && !detailsFailed) {
+    if (scenario.meta === "gone" || (scenario.meta === "error" && !detailsFailed)) {
       detailsFailed = true;
       noDetails = true;
       throw fail("notFound", "Details about this title were not found.", true);
@@ -170,7 +192,7 @@ export function mockTransport(name: ScenarioName): Transport {
     asked = scenario.asked ?? NORMAL_SOURCES();
     const unknown = metaKind === "series" && noDetails && !videoId;
     if (unknown) asked = asked.map((plan) => ({ ...plan, status: "empty" }));
-    const first = metaKind === "series" && !unknown ? "e1-1" : metaId;
+    const first = metaKind === "series" && !unknown ? shelf.toOpen(metaKind, metaId) : metaId;
     sessions.set(sessionId, {
       sessionId, metaId, metaKind, revision: 0, videoId: videoId ?? first,
       phase: asked.some((plan) => plan.status !== "unsupported") ? "fetching" : "complete",
@@ -246,6 +268,7 @@ export function mockTransport(name: ScenarioName): Transport {
     }
     if (positionMs === FILM_MS) update.phase = "ended";
     setPlayer(update);
+    if (update.phase) record();
   }
 
   function describe(sessionId: string): Partial<PlayerSnapshot> {
@@ -281,11 +304,17 @@ export function mockTransport(name: ScenarioName): Transport {
   }
 
   /** Goes through the same phases as the engine. */
-  async function play(sessionId: string, streamId: string | null, quality: Quality) {
+  async function play(
+    sessionId: string, streamId: string | null, quality: Quality, fromStart = false,
+  ) {
+    const about = describe(sessionId);
+    const { metaKind = "", metaId = "", videoId = "" } = about.title ?? {};
+    const watch = shelf.state(metaKind, metaId).videos[videoId];
     const mine = ++start;
     setPlayer({
       ...idlePlayer, revision: player.revision, volume: player.volume, muted: player.muted,
-      ...describe(sessionId), phase: "choosing", quality, attempt: 1, positionMs: 0,
+      ...about, phase: "choosing", quality, attempt: 1,
+      positionMs: fromStart ? 0 : watch?.positionMs ?? 0,
       chosenByUser: streamId !== null,
     });
     const tried = new Set<string>();
@@ -365,6 +394,7 @@ export function mockTransport(name: ScenarioName): Transport {
     const index = EPISODES.findIndex((video) => video.id === session?.videoId);
     const video = EPISODES[index + step];
     if (!session || index < 0 || !video) throw fail("notFound", "There is no such episode.");
+    record();
     const next = open(session.metaKind, session.metaId, video.id);
     await play(next.sessionId, null, player.quality);
   }
@@ -460,7 +490,8 @@ export function mockTransport(name: ScenarioName): Transport {
     switch (command.type) {
       case "getSnapshot":
         return { type: "snapshot", snapshot: {
-          addons, catalogs: catalogs(), player, library: [], continueWatching: [],
+          addons, catalogs: catalogs(), player, library: shelf.library(),
+          continueWatching: shelf.continueWatching(),
           filters,
         } };
       case "getHome":
@@ -479,11 +510,19 @@ export function mockTransport(name: ScenarioName): Transport {
         return getMeta(command.kind, command.id);
       case "getTitleState": {
         const { metaKind, metaId } = command;
-        return { type: "titleState", state: { metaKind, metaId, inLibrary: false, videos: {} } };
+        return { type: "titleState", state: shelf.state(metaKind, metaId) };
       }
       case "setInLibrary":
+        shelf.setInLibrary(saving(command), command.inLibrary);
+        shelfChanged(command.metaKind, command.metaId);
+        return done;
       case "setWatched":
+        shelf.setWatched(saving(command), command.videoIds, command.watched);
+        shelfChanged(command.metaKind, command.metaId);
+        return done;
       case "removeFromContinue":
+        shelf.hide(command.metaKind, command.metaId);
+        shelfChanged(command.metaKind, command.metaId);
         return done;
       case "setFilters":
         filters = command.filters;
@@ -504,7 +543,7 @@ export function mockTransport(name: ScenarioName): Transport {
         if (player.sessionId !== command.sessionId) sessions.delete(command.sessionId);
         return done;
       case "playBest":
-        void play(command.sessionId, null, command.quality ?? "auto");
+        void play(command.sessionId, null, command.quality ?? "auto", command.fromStart);
         return done;
       case "playStream":
         if (player.sessionId === command.sessionId) void switchTo(command.streamId, player.quality);
@@ -520,6 +559,7 @@ export function mockTransport(name: ScenarioName): Transport {
         if (player.sessionId) void play(player.sessionId, null, player.quality);
         return done;
       case "stop": {
+        record();
         start++;
         const { volume, muted, revision } = player;
         setPlayer({ ...idlePlayer, volume, muted, revision });

@@ -143,7 +143,7 @@ test("choosing an episode asks for its sources and keeps one step back", async (
   );
   await expect(page.getByText(/Undertow/).first()).toBeVisible();
   await page.getByLabel("Season").selectOption("Specials");
-  await expect(page.getByRole("button", { name: /Behind the scenes/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Behind the scenes December/ })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/#\/$/);
 });
