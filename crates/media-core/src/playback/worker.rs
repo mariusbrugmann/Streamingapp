@@ -5,7 +5,7 @@ use std::{collections::HashSet, future::pending, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, watch},
     task::{AbortHandle, JoinSet},
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 use url::Url;
 
@@ -27,6 +27,8 @@ const WAIT_FOR_BETTER: Duration = Duration::from_millis(1500);
 const PREPARE_NEXT_AFTER: Duration = Duration::from_secs(3);
 const DIRECT_LIMIT: Duration = Duration::from_secs(6);
 const TORRENT_LIMIT: Duration = Duration::from_secs(20);
+/// Gives a server that just dropped the connection a moment.
+const REOPEN_AFTER: Duration = Duration::from_millis(500);
 const MAX_ATTEMPTS: u32 = 4;
 const PLACEHOLDER_UNDER: f64 = 180.0;
 const PLACEHOLDER_IF_RUNTIME_OVER: Duration = Duration::from_secs(15 * 60);
@@ -41,6 +43,7 @@ const LOAD_NEXT_BEFORE_END: f64 = 300.0;
 const TEST_NEXT_BEFORE_END: f64 = 60.0;
 const COUNTDOWN: Duration = Duration::from_secs(10);
 const COUNTDOWN_STEP: Duration = Duration::from_secs(1);
+const NOT_LISTED: &str = "That source is no longer listed.";
 const POSITION_EVERY: Duration = Duration::from_millis(250);
 
 pub(super) fn spawn(
@@ -179,6 +182,7 @@ struct Source {
 enum Done {
     TorrentReady(Result<Url, FailReason>),
     Tested,
+    ReopenNow,
     /// The stream ID, and the address when it is a torrent.
     SwitchReady(String, Result<Option<Url>, FailReason>),
 }
@@ -324,7 +328,12 @@ impl Worker {
         match (stream_id, picked) {
             (None, _) => self.choose(),
             (Some(_), Some(candidate)) => self.start(candidate, None),
-            (Some(_), None) => self.give_up(),
+            (Some(_), None) => {
+                if let Some(current) = &mut self.current {
+                    current.notice = Some(NOT_LISTED.to_owned());
+                }
+                self.give_up()
+            }
         }
     }
 
@@ -403,7 +412,20 @@ impl Worker {
             current.attempt = 0;
             current.pressed = Instant::now();
             current.starting_as = PlaybackPhase::Opening;
-            return self.start(source.candidate, None);
+            let context = &current.title.context;
+            let still_wanted = context.quality == Quality::Auto
+                || context
+                    .quality
+                    .is_met_by(source.candidate.facts.resolution, context.display_height);
+            if current.chosen || still_wanted {
+                return self.start(source.candidate, None);
+            }
+            // Another quality was chosen after the end.
+            current.tried.clear();
+            current.stage = Stage::Choosing {
+                settle_for_less_at: Some(Instant::now() + WAIT_FOR_BETTER),
+            };
+            return self.choose();
         }
         if matches!(current.stage, Stage::Starting { .. }) {
             current.seek_when_shown = Some(seconds);
@@ -462,12 +484,16 @@ impl Worker {
             current.reopened = false;
             current.stopped_near_end_at = None;
         }
-        self.open(candidate, torrent)
+        self.make_current(candidate);
+        match torrent {
+            Some(url) => self.send_to_player(url, Vec::new()),
+            None => self.load(),
+        }
     }
 
-    fn open(&mut self, candidate: Candidate, torrent: Option<Url>) -> Publish {
+    fn make_current(&mut self, candidate: Candidate) {
         let Some(current) = &mut self.current else {
-            return Publish::No;
+            return;
         };
         if let Some(next) = &mut current.next {
             next.countdown = None;
@@ -496,10 +522,6 @@ impl Worker {
             load_id: None,
             from_probe: false,
         });
-        match torrent {
-            Some(url) => self.send_to_player(url, Vec::new()),
-            None => self.load(),
-        }
     }
 
     /// Hands the current source to the player, or first asks for its torrent.
@@ -557,6 +579,7 @@ impl Worker {
     fn finish_task(&mut self, done: Done) -> Publish {
         match done {
             Done::Tested => Publish::No,
+            Done::ReopenNow => self.load(),
             Done::SwitchReady(stream_id, result) => self.switch_ready(&stream_id, result),
             Done::TorrentReady(Ok(url)) => self.send_to_player(url, Vec::new()),
             Done::TorrentReady(Err(reason)) => self.source_failed(reason),
@@ -705,7 +728,14 @@ impl Worker {
             .is_some_and(|duration| current.position > duration * 0.9)
             .then_some(current.position);
         current.starting_as = PlaybackPhase::Reconnecting;
-        self.open(source.candidate, None)
+        self.make_current(source.candidate);
+        if let Some(current) = &mut self.current {
+            current.tasks.spawn(async {
+                sleep(REOPEN_AFTER).await;
+                Done::ReopenNow
+            });
+        }
+        Publish::Now
     }
 
     /// The player could not open the address it was given.
@@ -746,7 +776,8 @@ impl Worker {
             current.chosen = previous.chosen;
             current.reopened = true;
             current.starting_as = PlaybackPhase::Reconnecting;
-            return self.open(previous.candidate, None);
+            self.make_current(previous.candidate);
+            return self.load();
         }
         if current.starting_as != PlaybackPhase::Switching {
             current.starting_as = PlaybackPhase::Fallback;
@@ -842,7 +873,7 @@ impl Worker {
         let playing = matches!(current.stage, Stage::Playing);
         let candidate = find(&current.sources.borrow().streams, stream_id).cloned();
         let Some(candidate) = candidate else {
-            current.notice = Some("That source is no longer listed.".to_owned());
+            current.notice = Some(NOT_LISTED.to_owned());
             return Publish::Now;
         };
         if !has_player(&candidate, self.torrents.is_some()) {
@@ -1074,6 +1105,7 @@ impl Worker {
             session_id: current.map(|c| c.session_id.clone()),
             revision: self.revision,
             phase: current.map_or(PlaybackPhase::Idle, |c| c.phase(self.paused)),
+            paused: current.is_some() && self.paused,
             stream_id: current
                 .and_then(|c| c.source.as_ref())
                 .map(|source| source.candidate.stream_id.clone()),

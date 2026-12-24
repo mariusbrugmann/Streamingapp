@@ -197,33 +197,32 @@ impl Registry {
         {
             return Err(RegistryError::BadTimeout);
         }
-        let mut addon = self
-            .list()?
-            .into_iter()
-            .find(|addon| addon.install_id == install_id)
-            .ok_or(RegistryError::NotFound)?;
-        if let Some(tier) = patch.tier
-            && tier != addon.tier
-        {
-            addon.tier = tier;
-            addon.timeout = tier.default_timeout();
-        }
-        self.db().execute(
+        // One statement, so that edits made at the same time cannot undo each other.
+        let changed = self.db().execute(
             &format!(
-                "UPDATE profile_addons SET enabled = ?, tier = ?, timeout_ms = ?,
-                        allow_probe = ?, share_playback = ?, share_library = ?
-                 WHERE install_id = ? AND profile_id = {ACTIVE}"
+                "UPDATE profile_addons SET
+                     enabled = COALESCE(?1, enabled),
+                     timeout_ms = COALESCE(?2, IIF(?3 <> tier, ?4, timeout_ms)),
+                     tier = COALESCE(?3, tier),
+                     allow_probe = COALESCE(?5, allow_probe),
+                     share_playback = COALESCE(?6, share_playback),
+                     share_library = COALESCE(?7, share_library)
+                 WHERE install_id = ?8 AND profile_id = {ACTIVE}"
             ),
             params![
-                patch.enabled.unwrap_or(addon.enabled),
-                addon.tier.as_str(),
-                millis(patch.timeout.unwrap_or(addon.timeout)),
-                patch.allow_probe.unwrap_or(addon.allow_probe),
-                patch.share_playback.unwrap_or(addon.share_playback),
-                patch.share_library.unwrap_or(addon.share_library),
+                patch.enabled,
+                patch.timeout.map(millis),
+                patch.tier.map(Tier::as_str),
+                patch.tier.map(|tier| millis(tier.default_timeout())),
+                patch.allow_probe,
+                patch.share_playback,
+                patch.share_library,
                 install_id
             ],
         )?;
+        if changed == 0 {
+            return Err(RegistryError::NotFound);
+        }
         Ok(())
     }
 
@@ -428,6 +427,41 @@ mod tests {
     fn new_registry_is_empty() {
         let dir = TempDir::new().unwrap();
         assert!(open(&dir).list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn simultaneous_edits_keep_both_changes() {
+        let dir = TempDir::new().unwrap();
+        let registry = open(&dir);
+        let id = registry
+            .install(url("a"), manifest("tt"))
+            .unwrap()
+            .install_id;
+        for round in 0..50 {
+            let on = round % 2 == 0;
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let patch = AddonPatch {
+                        enabled: Some(on),
+                        ..AddonPatch::default()
+                    };
+                    registry.update(&id, patch).unwrap();
+                });
+                scope.spawn(|| {
+                    let patch = AddonPatch {
+                        allow_probe: Some(on),
+                        ..AddonPatch::default()
+                    };
+                    registry.update(&id, patch).unwrap();
+                });
+            });
+            let addon = &registry.list().unwrap()[0];
+            assert_eq!(
+                (addon.enabled, addon.allow_probe),
+                (on, on),
+                "round {round}"
+            );
+        }
     }
 
     #[test]

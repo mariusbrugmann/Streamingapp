@@ -121,8 +121,18 @@ async fn check(mut response: Response) -> Result<(), FailReason> {
     {
         return Err(FailReason::NotVideo);
     }
-    response.chunk().await.map_err(|e| reason(&e))?;
-    Ok(())
+    let start = response.chunk().await.map_err(|e| reason(&e))?;
+    match start {
+        Some(start) if !is_page(&start) => Ok(()),
+        _ => Err(FailReason::NotVideo),
+    }
+}
+
+/// Some servers send a page without saying so.
+fn is_page(start: &[u8]) -> bool {
+    let start = String::from_utf8_lossy(&start[..start.len().min(64)]).to_ascii_lowercase();
+    let start = start.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    start.starts_with("<!doctype") || start.starts_with("<html")
 }
 
 /// A switch from http to https on the same host still counts.
@@ -199,7 +209,7 @@ mod tests {
 
     #[tokio::test]
     async fn headers_stay_on_their_host() {
-        let target = server("/final", ResponseTemplate::new(206)).await;
+        let target = server("/final", ResponseTemplate::new(206).set_body_string("x")).await;
         let final_url = url(&target, "/final");
         let moved = ResponseTemplate::new(302).insert_header("location", final_url.as_str());
         let first = server("/start", moved).await;
@@ -226,7 +236,7 @@ mod tests {
                 .await;
         }
         Mock::given(path("/6"))
-            .respond_with(ResponseTemplate::new(200))
+            .respond_with(ResponseTemplate::new(200).set_body_string("x"))
             .mount(&server)
             .await;
         let ok = probe(&url(&server, "/1")).await.unwrap();
@@ -297,6 +307,25 @@ mod tests {
         }
         let url = raw_server("HTTP/1.1 200 OK\r\n\r\n", b"x").await;
         assert!(probe(&url).await.is_ok(), "no content type");
+    }
+
+    #[tokio::test]
+    async fn empty_reply_fails() {
+        let server = server("/v", ResponseTemplate::new(200)).await;
+        let result = probe(&url(&server, "/v")).await;
+        assert_eq!(result.unwrap_err(), FailReason::NotVideo);
+    }
+
+    #[tokio::test]
+    async fn unlabelled_page_fails() {
+        for kind in ["text/plain", "application/octet-stream"] {
+            for page in ["<!DOCTYPE html><p>", "\u{feff}\n <HTML><p>"] {
+                let body = ResponseTemplate::new(200).set_body_raw(page, kind);
+                let server = server("/v", body).await;
+                let result = probe(&url(&server, "/v")).await;
+                assert_eq!(result.unwrap_err(), FailReason::NotVideo, "{kind} {page}");
+            }
+        }
     }
 
     #[tokio::test]

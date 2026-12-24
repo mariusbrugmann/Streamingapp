@@ -164,3 +164,76 @@ async fn streams_needs_an_addon() {
     assert_eq!(output.status.code(), Some(2));
     assert!(text.contains("--primary"), "{text}");
 }
+
+#[tokio::test]
+async fn catalog_gives_up_after_10_s() {
+    let server = MockServer::start().await;
+    Mock::given(path("/SECRET/catalog/movie/top.json"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(14)))
+        .mount(&server)
+        .await;
+    let began = std::time::Instant::now();
+    let list = args(&["catalog", &address(&server), "movie", "top"]);
+    let (output, text) = run(list, vec![]).await;
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    let seconds = began.elapsed().as_secs();
+    assert!((9..13).contains(&seconds), "{seconds}");
+}
+
+#[tokio::test]
+async fn extra_argument_is_not_repeated() {
+    for list in [
+        &["inspect", "a", "https://a.example/SECRET"][..],
+        &["streams", "movie", "tt1", "https://a.example/SECRET"],
+        &["catalog", "a", "b", "c", "https://a.example/SECRET"],
+        &["https://a.example/SECRET"],
+    ] {
+        let (output, text) = run(args(list), vec![]).await;
+        assert_eq!(output.status.code(), Some(2), "{text}");
+        assert!(text.contains("--help"), "{text}");
+    }
+    let (output, text) = run(args(&["--help"]), vec![]).await;
+    assert!(
+        output.status.success() && text.contains("inspect"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn prints_no_control_characters() {
+    let mut odd = manifest("A");
+    odd["types"] = json!(["mo\u{1b}[2Jvie"]);
+    odd["resources"] = json!(["str\u{1b}eam"]);
+    odd["catalogs"] = json!([{"type": "m\u{1b}", "id": "t\u{1b}op", "name": "Top"}]);
+    let titles = json!({"metas": [{"id": "tt\u{1b}7", "type": "movie", "name": "Film"}]});
+    let server = server(&[("/manifest.json", odd), ("/catalog/movie/top.json", titles)]).await;
+    let inspect = args(&["inspect", &address(&server)]);
+    let catalog = args(&["catalog", &address(&server), "movie", "top"]);
+    for list in [inspect, catalog] {
+        let (output, text) = run(list, vec![]).await;
+        assert!(
+            output.status.success() && !text.contains('\u{1b}'),
+            "{text:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn inspect_and_catalog_read_addon_primary() {
+    let found = json!({"metas": [{"id": "tt7", "type": "movie", "name": "Found film"}]});
+    let server = server(&[
+        ("/manifest.json", manifest("Test addon")),
+        ("/catalog/movie/top.json", found),
+    ])
+    .await;
+    let env = || {
+        vec![(
+            "ADDON_PRIMARY",
+            format!("{} http://b.example", address(&server)),
+        )]
+    };
+    let (_, text) = run(args(&["inspect"]), env()).await;
+    assert!(text.contains("Test addon"), "{text}");
+    let (_, text) = run(args(&["catalog", "movie", "top"]), env()).await;
+    assert!(text.contains("Found film"), "{text}");
+}

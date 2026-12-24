@@ -77,6 +77,8 @@ pub struct PlaybackSnapshot {
     pub session_id: Option<String>,
     pub revision: u64,
     pub phase: PlaybackPhase,
+    /// Also set while `phase` shows something more pressing, such as a switch.
+    pub paused: bool,
     pub stream_id: Option<String>,
     pub attempt: u32,
     pub max_attempts: u32,

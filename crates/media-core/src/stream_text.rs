@@ -59,7 +59,9 @@ static RESOLUTION: Rules<u16> = LazyLock::new(|| {
         (r"(?i)\b(1080[pi]|\d{4}x1080)\b", 1080),
         (r"(?i)\b(720[pi]|\d{3,4}x720)\b", 720),
         (r"(?i)\b576[pi]\b", 576),
+        (r"(?i)\b540[pi]\b", 540),
         (r"(?i)\b480[pi]\b", 480),
+        (r"(?i)\b360[pi]\b", 360),
         // Weaker evidence: a 1080p file can be "4K Remastered" or come from a UHD disc.
         (r"(?i)\b(4k|uhd)\b", 2160),
         (r"(?i)\b(2k|qhd)\b", 1440),
@@ -159,7 +161,11 @@ static LANGUAGE: Rules<&str> = LazyLock::new(|| {
     ])
 });
 
-static SIZE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)(\d+(?:[.,]\d+)?) ?([kmgt])(i?)b\b"));
+/// The last part catches speeds, such as "8 MB/s".
+static SIZE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"(?i)(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?) ?([kmgt])(i?)b\b(/s)?")
+});
+static SIZE_THOUSANDS: LazyLock<Regex> = LazyLock::new(|| regex(r",\d{3}"));
 static SEEDERS: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)(?:👤|👥|\bseed(?:er)?s?:?) ?(\d+)"));
 static YEAR: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(19|20)\d\d\b"));
@@ -214,10 +220,20 @@ fn read_release(texts: &[String]) -> Option<ReleaseType> {
 }
 
 fn read_size(text: &str) -> Option<u64> {
-    let found = SIZE.captures(text)?;
-    let amount: f64 = found[1].replace(',', ".").parse().ok()?;
+    let found = SIZE
+        .captures_iter(text)
+        .find(|found| found.get(4).is_none())?;
+    let unit = found[2].to_ascii_lowercase();
+    let number = &found[1];
+    // A comma can mark thousands or decimals. No video is over a thousand gigabytes.
+    let decimal = !number.contains('.') && matches!(unit.as_str(), "g" | "t")
+        || !SIZE_THOUSANDS.is_match(number);
+    let amount: f64 = number
+        .replace(',', if decimal { "." } else { "" })
+        .parse()
+        .ok()?;
     let step: f64 = if found[3].is_empty() { 1000.0 } else { 1024.0 };
-    let power = match found[2].to_ascii_lowercase().as_str() {
+    let power = match unit.as_str() {
         "k" => 1,
         "m" => 2,
         "g" => 3,
@@ -228,11 +244,22 @@ fn read_size(text: &str) -> Option<u64> {
     (bytes > 0.0).then_some(bytes as u64)
 }
 
+fn only_languages(text: &str) -> bool {
+    let rest = LANGUAGE.iter().fold(text.to_owned(), |text, (pattern, _)| {
+        pattern.replace_all(&text, "").into_owned()
+    });
+    !rest.contains(char::is_alphanumeric)
+}
+
 fn read_languages(texts: &[String]) -> Vec<String> {
     let mut found: Vec<(usize, usize, &str)> = Vec::new();
     for (line_number, line) in texts.iter().flat_map(|text| text.lines()).enumerate() {
         // "The Italian Job 2003 German" is in German, so skip the title.
-        let line = TITLE_END.find(line).map_or(line, |end| &line[end.end()..]);
+        // When only languages stand there, there is no title.
+        let line = match TITLE_END.find(line) {
+            Some(end) if !only_languages(&line[..end.start()]) => &line[end.end()..],
+            _ => line,
+        };
         for (pattern, language) in LANGUAGE.iter() {
             if let Some(place) = pattern.find(line) {
                 found.push((line_number, place.start(), language));
@@ -371,6 +398,33 @@ mod tests {
         ] {
             assert_eq!(facts(text).release_type, want, "{text}");
         }
+    }
+
+    #[test]
+    fn reads_unusual_sizes() {
+        for (text, want) in [
+            ("1,234.5 MB", Some(1_234_500_000)),
+            ("1,234 MB", Some(1_234_000_000)),
+            ("1,234 GB", Some(1_234_000_000)),
+            ("1,5 GB", Some(1_500_000_000)),
+            ("1080p 8.5 Mb/s", None),
+            ("8.5 MB/s 2 GB", Some(2_000_000_000)),
+        ] {
+            assert_eq!(facts(text).size_bytes, want, "{text}");
+        }
+    }
+
+    #[test]
+    fn reads_small_resolutions() {
+        assert_eq!(facts("540p").resolution, Some(540));
+        assert_eq!(facts("Film 360p").resolution, Some(360));
+    }
+
+    #[test]
+    fn reads_languages_before_the_resolution() {
+        assert_eq!(facts("ENG 1080p").languages, ["eng"]);
+        assert_eq!(facts("🇫🇷 / Dutch | 1080p").languages, ["fra", "nld"]);
+        assert_eq!(facts("DAN IN LIFE 1080p").languages, [""; 0]);
     }
 
     #[test]

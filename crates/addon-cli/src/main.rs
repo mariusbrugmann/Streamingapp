@@ -1,8 +1,8 @@
 //! Tries addons from the command line. Stores nothing and never prints a full address.
 
-use std::{process::ExitCode, sync::Arc};
+use std::{process::ExitCode, sync::Arc, time::Duration};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, error::ErrorKind};
 use media_core::{
     input::{AddonInput, parse_input},
     manifest::Manifest,
@@ -26,13 +26,15 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     /// Show what an addon offers
-    Inspect { address: String },
+    Inspect {
+        /// Left out, the first address in ADDON_PRIMARY is used
+        address: Option<String>,
+    },
     /// List titles from one of an addon's catalogs
     Catalog {
-        address: String,
-        #[arg(value_name = "TYPE")]
-        kind: String,
-        id: String,
+        /// ADDRESS TYPE ID. Without ADDRESS, the first one in ADDON_PRIMARY is used.
+        #[arg(num_args = 2..=3, required = true, value_names = ["ADDRESS", "TYPE", "ID"])]
+        catalog: Vec<String>,
         #[arg(long)]
         search: Option<String>,
     },
@@ -55,6 +57,34 @@ enum Action {
 /// Exit code and message.
 struct Failure(u8, String);
 
+const CATALOG_LIMIT: Duration = Duration::from_secs(10);
+
+/// The parser's own errors repeat the arguments, which can be private links.
+fn read_arguments() -> Result<Cli, ExitCode> {
+    Cli::try_parse().map_err(|error| match error.kind() {
+        ErrorKind::DisplayHelp
+        | ErrorKind::DisplayVersion
+        | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+            // Nothing useful can be done if the terminal is gone.
+            let _ = error.print();
+            ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2))
+        }
+        _ => {
+            eprintln!("The arguments were not understood. Add --help to see how to use them.");
+            ExitCode::from(2)
+        }
+    })
+}
+
+fn address_or_first_primary(address: Option<String>) -> Result<String, Failure> {
+    address
+        .or_else(|| {
+            let list = std::env::var("ADDON_PRIMARY").ok()?;
+            list.split_whitespace().next().map(str::to_owned)
+        })
+        .ok_or_else(|| wrong_input("Give an addon address, or set ADDON_PRIMARY."))
+}
+
 fn wrong_input(message: impl ToString) -> Failure {
     Failure(2, message.to_string())
 }
@@ -65,14 +95,25 @@ fn failed(message: impl ToString) -> Failure {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let result = match Cli::parse().command {
-        Action::Inspect { address } => inspect(&address).await,
+    let cli = match read_arguments() {
+        Ok(cli) => cli,
+        Err(code) => return code,
+    };
+    let result = match cli.command {
+        Action::Inspect { address } => match address_or_first_primary(address) {
+            Ok(address) => inspect(&address).await,
+            Err(failure) => Err(failure),
+        },
         Action::Catalog {
-            address,
-            kind,
-            id,
+            mut catalog,
             search,
-        } => catalog(&address, &kind, &id, search).await,
+        } => {
+            let given = (catalog.len() == 3).then(|| catalog.remove(0));
+            match address_or_first_primary(given) {
+                Ok(address) => list_catalog(&address, &catalog[0], &catalog[1], search).await,
+                Err(failure) => Err(failure),
+            }
+        }
         Action::Streams {
             kind,
             video_id,
@@ -114,14 +155,14 @@ async fn inspect(address: &str) -> Result<(), Failure> {
         println!("{}", one_line(&manifest.description));
     }
     let resources: Vec<&str> = manifest.resources.iter().map(|r| r.name.as_str()).collect();
-    println!("Offers: {}", resources.join(", "));
-    println!("Types: {}", manifest.types.join(", "));
+    println!("Offers: {}", one_line(&resources.join(", ")));
+    println!("Types: {}", one_line(&manifest.types.join(", ")));
     for catalog in &manifest.catalogs {
         println!(
             "Catalog: {} ({} {})",
             one_line(&catalog.name),
-            catalog.kind,
-            catalog.id
+            one_line(&catalog.kind),
+            one_line(&catalog.id)
         );
     }
     let hints = &manifest.behavior_hints;
@@ -142,7 +183,7 @@ async fn inspect(address: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn catalog(
+async fn list_catalog(
     address: &str,
     kind: &str,
     id: &str,
@@ -154,7 +195,10 @@ async fn catalog(
         .map(|text| ("search".to_owned(), text))
         .into_iter()
         .collect();
-    let reply = transport.get(&request).await.map_err(failed)?;
+    let reply = tokio::time::timeout(CATALOG_LIMIT, transport.get(&request))
+        .await
+        .map_err(|_| failed("The addon did not answer within 10 seconds."))?
+        .map_err(failed)?;
     let titles = parse_catalog(&reply.body).map_err(failed)?;
     if titles.is_empty() {
         println!("No titles found.");
@@ -163,7 +207,7 @@ async fn catalog(
         let year = title.release_info.unwrap_or_default();
         println!(
             "{}  {}  {}",
-            title.id,
+            one_line(&title.id),
             one_line(&title.name),
             one_line(&year)
         );

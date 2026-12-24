@@ -170,6 +170,13 @@ impl Rig {
         let reason = FailReason::HttpStatus(403);
         self.send(Event::Failed { load_id, reason });
         settle().await;
+        self.wait_out_reopening().await;
+    }
+
+    async fn wait_out_reopening(&self) {
+        if self.now().phase == Phase::Reconnecting {
+            wait_ms(510).await;
+        }
     }
 
     async fn first_frame(&self) {
@@ -694,6 +701,7 @@ impl Rig {
     /// Plays the best of these and reaches the given position.
     async fn playing(&self, names: &[&str], seconds: f64) {
         self.play(names).await;
+        wait_ms(500).await; // The usual test of the leader is over.
         self.first_frame().await;
         self.duration(6000.0).await;
         self.at(seconds).await;
@@ -869,7 +877,6 @@ async fn failed_quality_switch_keeps_playing() {
         600.0,
     )
     .await;
-    wait_ms(1000).await; // The usual test of the leader comes first.
     let tests = r.prober.calls().len();
     r.engine().set_quality(Quality::Fixed(720));
     wait_ms(1000).await;
@@ -1151,6 +1158,7 @@ impl Rig {
         let load_id = self.loaded().len() as u64;
         self.send(Event::Ended { load_id });
         settle().await;
+        self.wait_out_reopening().await;
     }
 
     fn countdown(&self) -> Option<u64> {
@@ -1529,4 +1537,59 @@ async fn ending_twice_at_the_same_place_is_the_end() {
         assert_eq!(r.now().phase == Phase::Ended, ended, "{at} {shown}");
         assert_eq!(r.countdown().is_some(), ended);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn pausing_during_a_switch_is_visible() {
+    let r = rig();
+    r.prober.answer("720p", 1000, Err(FailReason::Refused));
+    r.playing(&["1080p", "720p"], 600.0).await;
+    r.engine().set_quality(Quality::Fixed(720));
+    r.send(Event::Paused { paused: true });
+    settle().await;
+    assert_eq!((r.now().phase, r.now().paused), (Phase::Switching, true));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unlisted_source_is_explained() {
+    let r = rig();
+    let title = r.simple(&["1080p"]);
+    settle().await;
+    r.engine().play_stream(title, "nope", 0.0);
+    settle().await;
+    assert_eq!(r.now().phase, Phase::Failed);
+    let notice = r.now().notice.unwrap();
+    assert_eq!(notice, "That source is no longer listed.");
+}
+
+#[tokio::test(start_paused = true)]
+async fn quality_chosen_after_the_end_is_used() {
+    let r = rig();
+    r.playing(&["1080p", "720p"], 5990.0).await;
+    r.end().await;
+    r.engine().set_quality(Quality::Fixed(720));
+    r.engine().seek_to(60.0);
+    settle().await;
+    assert_eq!(r.loaded(), ["1080p", "720p"]);
+    assert_eq!(r.last_start(), 60.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn reopening_waits_briefly() {
+    let r = rig();
+    r.playing(&["1080p"], 600.0).await;
+    r.send(Event::Ended { load_id: 1 });
+    settle().await;
+    wait_ms(490).await;
+    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Reconnecting, 1));
+    wait_ms(20).await;
+    assert_eq!(r.loaded().len(), 2);
+    // Stopping during the wait cancels it.
+    let r = rig();
+    r.playing(&["1080p"], 600.0).await;
+    r.send(Event::Ended { load_id: 1 });
+    settle().await;
+    r.engine().stop();
+    wait_ms(1000).await;
+    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Idle, 1));
 }
