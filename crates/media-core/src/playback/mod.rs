@@ -117,6 +117,8 @@ enum Command {
         /// Set when the user picked this source.
         stream_id: Option<String>,
         start_seconds: f64,
+        /// Speed and chosen languages carry over.
+        same_series: bool,
     },
     TryNext,
     Stop,
@@ -160,6 +162,17 @@ impl Engine {
     /// Starts the best source, moving to the next one when it fails.
     pub fn play_best(&self, title: OpenTitle, start_seconds: f64) {
         self.play(title, None, start_seconds);
+    }
+
+    /// Like [`Engine::play_best`], for another episode of the series that is playing: speed
+    /// and chosen languages stay.
+    pub fn play_episode(&self, title: OpenTitle) {
+        self.send(Command::Play {
+            title: Box::new(title),
+            stream_id: None,
+            start_seconds: 0.0,
+            same_series: true,
+        });
     }
 
     /// Starts this source only. If it fails, another is offered rather than started.
@@ -249,6 +262,7 @@ impl Engine {
             title: Box::new(title),
             stream_id,
             start_seconds,
+            same_series: false,
         });
     }
 

@@ -7,6 +7,7 @@ mod addons;
 pub mod api;
 mod browse;
 mod player;
+mod sessions;
 pub mod text;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,6 +19,7 @@ use media_core::{
     player::{Player, PlayerEvent},
     probe::Prober,
     registry::{Registry, SecretBox},
+    router::StreamRouter,
     transport::http_client,
 };
 use tokio::sync::mpsc;
@@ -27,6 +29,7 @@ use crate::{
     addons::Addons,
     api::{AppError, AppEvent, AppSnapshot, Command, Reply},
     browse::{Browser, Page},
+    sessions::{Sessions, Titles},
 };
 
 /// What the app needs from the computer it runs on.
@@ -46,8 +49,8 @@ type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
 /// Dropping it stops the player.
 pub struct App {
     addons: Arc<Addons>,
-    browser: Browser,
-    engine: Engine,
+    browser: Arc<Browser>,
+    sessions: Sessions,
 }
 
 impl App {
@@ -58,23 +61,32 @@ impl App {
     ) -> Result<App, AppError> {
         let emit: Emit = Arc::new(emit);
         let registry = Registry::new(services.database.clone(), services.secrets)?;
-        let engine = Engine::new(
-            services.player,
-            services.player_events,
-            None,
-            StartHistory::new(services.database),
-        );
-        player::report(&engine, emit.clone());
         let addons = Arc::new(Addons::new(
             registry,
             http_client()?,
             services.open_in_browser,
             emit.clone(),
         ));
+        let browser = Arc::new(Browser::new(addons.clone(), emit.clone()));
+        let history = StartHistory::new(services.database.clone());
+        let engine = Engine::new(
+            services.player,
+            services.player_events,
+            None,
+            history.clone(),
+        );
+        let titles = Arc::new(Titles::new(
+            addons.clone(),
+            StreamRouter::with_history(history),
+            services.prober,
+            services.display_height,
+            emit.clone(),
+        ));
+        player::report(&engine, titles.clone(), emit);
         Ok(App {
-            browser: Browser::new(addons.clone(), emit),
+            sessions: Sessions::new(titles, browser.clone(), engine, services.database)?,
             addons,
-            engine,
+            browser,
         })
     }
 
@@ -84,7 +96,7 @@ impl App {
                 snapshot: AppSnapshot {
                     addons: self.addons.items()?,
                     catalogs: self.addons.catalogs()?,
-                    player: player::snapshot(&self.engine.updates().borrow()),
+                    player: self.sessions.player(),
                 },
             }),
             Command::InspectAddon { text } => self.addons.inspect(&text).await,
@@ -114,6 +126,7 @@ impl App {
             Command::Search { request_id, text } => self.browser.search(request_id, &text),
             Command::RetryRow { request_id, row_id } => self.browser.retry(&request_id, &row_id),
             Command::GetMeta { kind, id } => self.browser.meta(&kind, &id).await,
+            command => self.sessions.dispatch(command).await,
         }
     }
 }

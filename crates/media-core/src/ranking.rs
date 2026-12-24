@@ -93,6 +93,15 @@ pub struct RankContext {
     /// What the previous episode played from.
     pub follow: Option<Follow>,
     pub filters: Filters,
+    pub plays: Plays,
+}
+
+/// The kinds of source, beyond direct links, that this app has a player for. Others are
+/// listed but never chosen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Plays {
+    pub torrents: bool,
+    pub youtube: bool,
 }
 
 /// Sources like the previous episode's come first among equals.
@@ -226,12 +235,12 @@ pub fn estimate_start_ms(c: &Candidate) -> Option<u32> {
 fn assess(candidate: Candidate, ctx: &RankContext) -> Ranked {
     let bitrate_mbps = bitrate(candidate.facts.size_bytes, ctx.runtime);
     let mut ranked = Ranked {
-        playable: matches!(
-            candidate.stream.source,
-            StreamSource::Direct { .. }
-                | StreamSource::Torrent { .. }
-                | StreamSource::YouTube { .. }
-        ),
+        playable: match candidate.stream.source {
+            StreamSource::Direct { .. } => true,
+            StreamSource::Torrent { .. } => ctx.plays.torrents,
+            StreamSource::YouTube { .. } => ctx.plays.youtube,
+            StreamSource::External { .. } | StreamSource::Unsupported { .. } => false,
+        },
         start_ms: estimate_start_ms(&candidate),
         bitrate_mbps,
         hidden_by: hidden_by(&candidate, bitrate_mbps, &ctx.filters),
@@ -486,6 +495,10 @@ mod tests {
 
     fn context() -> RankContext {
         RankContext {
+            plays: Plays {
+                torrents: true,
+                youtube: true,
+            },
             quality: Quality::Auto,
             display_height: 2160,
             runtime: Some(Duration::from_secs(7200)),

@@ -53,7 +53,7 @@ async fn inspect_then_install() {
 
     let item = r.install(&addon.address()).await;
     assert_eq!(addon_events(&r), [1]);
-    assert_eq!(r.addons().await, [item.clone()]);
+    assert_eq!(r.addons().await, std::slice::from_ref(&item));
     assert!(item.enabled && item.allow_probe && item.configurable);
     assert_eq!(
         (item.tier, item.timeout_ms, item.health),
@@ -129,7 +129,7 @@ async fn needs_configuration_opens_its_page() {
     let target = json!({"type": "text", "text": addon.address()});
     r.ok(json!({"type": "openConfiguration", "target": target}))
         .await;
-    assert_eq!(*r.opened.lock().unwrap(), [page.clone()]);
+    assert_eq!(*r.opened.lock().unwrap(), [page]);
     assert!(r.addons().await.is_empty());
 
     let good = Addon::start(manifest(

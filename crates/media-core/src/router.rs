@@ -147,15 +147,34 @@ impl StreamRouter {
         addons: Vec<RouterAddon>,
         ctx: RankContext,
     ) -> StreamSession {
+        let slots = addons
+            .into_iter()
+            .filter(|a| a.addon.enabled)
+            .map(|a| Slot::new(a, kind, video_id))
+            .collect();
+        self.start(Request::new("stream", kind, video_id), slots, ctx)
+    }
+
+    /// For a video that brings its own sources, so that no addon is asked for more.
+    pub fn open_fixed(
+        &self,
+        video_id: &str,
+        addon: RouterAddon,
+        streams: Vec<RawStream>,
+        ctx: RankContext,
+    ) -> StreamSession {
+        let mut slot = Slot::new(addon, "", video_id);
+        slot.finish(Ok(streams));
+        slot.is_fixed = true;
+        self.start(Request::new("stream", "", video_id), vec![slot], ctx)
+    }
+
+    fn start(&self, request: Request, slots: Vec<Slot>, ctx: RankContext) -> StreamSession {
         let mut worker = Worker {
             session_id: uuid::Uuid::new_v4().to_string(),
             revision: 0,
-            request: Request::new("stream", kind, video_id),
-            slots: addons
-                .into_iter()
-                .filter(|a| a.addon.enabled)
-                .map(|a| Slot::new(a, kind, video_id))
-                .collect(),
+            request,
+            slots,
             ctx,
             ids: RandomState::new(),
             cache: self.cache.clone(),
@@ -216,6 +235,8 @@ struct Slot {
     task: Option<AbortHandle>,
     /// The user asked for this addon again, so it is not skipped.
     wanted: bool,
+    /// The sources came with the video and cannot be asked for again.
+    is_fixed: bool,
 }
 
 impl Slot {
@@ -235,6 +256,7 @@ impl Slot {
             message: None,
             task: None,
             wanted: false,
+            is_fixed: false,
         }
     }
 
@@ -360,7 +382,7 @@ impl Worker {
     fn start(&mut self, index: usize, reuse: bool) {
         let key = self.cache_key(index);
         let slot = &mut self.slots[index];
-        if slot.status == AddonStatus::Unsupported {
+        if slot.status == AddonStatus::Unsupported || slot.is_fixed {
             return;
         }
         if let Some(task) = slot.task.take() {

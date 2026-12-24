@@ -7,7 +7,7 @@ use media_core::{
     input::{AddonInput, parse_input},
     manifest::Manifest,
     model::parse_catalog,
-    ranking::{Filters, Quality, RankContext, Ranked},
+    ranking::{Filters, Plays, Quality, RankContext, Ranked},
     registry::{InstalledAddon, Tier},
     router::{AddonProgress, AddonStatus, Phase, RouterAddon, StreamRouter},
     transport::{HttpTransport, Request, SnippetTransport, Transport, http_client},
@@ -257,6 +257,10 @@ async fn streams(
     }
 
     let context = RankContext {
+        plays: Plays {
+            torrents: true,
+            youtube: true,
+        },
         quality: quality.parse().map_or(Quality::Auto, Quality::Fixed),
         display_height: 2160,
         runtime: None,

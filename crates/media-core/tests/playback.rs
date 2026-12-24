@@ -15,7 +15,7 @@ use media_core::{
     model::Video,
     playback::{
         Engine, OpenTitle, PlaybackPhase as Phase, PlaybackSnapshot, TitleOpener,
-        choose::next_video,
+        choose::{first_video, next_video, previous_video},
     },
     player::{
         FailReason, LoadRequest, Player, PlayerError, PlayerEvent as Event, TorrentSource, Track,
@@ -1120,6 +1120,43 @@ fn next_video_rules() {
     assert!(next_video(&plain, "b", "2026-12-24").is_none());
 }
 
+#[test]
+fn first_and_previous_video_rules() {
+    let old = Some("2020-01-01T00:00:00.000Z");
+    let v = |id: &str, s, e, released| video(id, Some(s), Some(e), released);
+    let list = [
+        v("s0e1", 0, 1, old),
+        v("s1e1", 1, 1, Some("2030-01-01")),
+        v("s1e3", 1, 3, old),
+        v("s1e2", 1, 2, None),
+        v("s2e1", 2, 1, old),
+    ];
+    let first = |list: &[Video]| first_video(list, "2026-12-24").map(|v| v.id.clone());
+    assert_eq!(first(&list).as_deref(), Some("s1e2"));
+    assert_eq!(
+        first(&list[..2]).as_deref(),
+        Some("s0e1"),
+        "only a special is out"
+    );
+    assert_eq!(
+        first(&list[1..2]).as_deref(),
+        Some("s1e1"),
+        "nothing is out"
+    );
+    assert_eq!(first(&[]), None);
+    let previous = |id| previous_video(&list, id).map(|v| v.id.as_str());
+    assert_eq!(previous("s2e1"), Some("s1e3"));
+    assert_eq!(
+        previous("s1e1"),
+        None,
+        "specials do not come before the series"
+    );
+    assert_eq!(previous("s0e1"), None);
+    let plain = [video("a", None, None, None), video("b", None, None, None)];
+    assert_eq!(previous_video(&plain, "b").unwrap().id, "a");
+    assert!(previous_video(&plain, "a").is_none());
+}
+
 /// Opens every episode with the same sources.
 struct FakeOpener {
     prober: Arc<FakeProber>,
@@ -1736,10 +1773,16 @@ async fn chosen_languages_survive_a_source_change() {
     wait_ms(100).await;
     r.tracks().await;
     assert_eq!(picks(&r), [chosen, chosen, chosen].concat());
+    // The episode before this one, too.
+    r.first_frame().await;
+    r.engine().play_episode(r.simple(&["1080p"]));
+    settle().await;
+    r.tracks().await;
+    assert_eq!(picks(&r).len(), 8);
     // Another title starts fresh.
     r.play(&["1080p"]).await;
     r.tracks().await;
-    assert_eq!(picks(&r).len(), 6);
+    assert_eq!(picks(&r).len(), 8);
 }
 
 #[tokio::test(start_paused = true)]

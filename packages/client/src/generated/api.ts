@@ -15,6 +15,10 @@ export type AddonItem = { installId: string, name: string, version: string, desc
  */
 displayUrl: string | null, resources: Array<string>, types: Array<string>, enabled: boolean, tier: Tier, order: number, pinnedForMeta: boolean, configurable: boolean, warnings: Array<Warning>, health: Health, timeoutMs: number, allowProbe: boolean, sharePlayback: boolean, shareLibrary: boolean, };
 
+export type AddonProgress = { installId: string, name: string, status: AddonStatus, count: number, elapsedMs: number | null, message: string | null, };
+
+export type AddonStatus = "waiting" | "done" | "empty" | "timeout" | "error" | "skipped" | "unsupported";
+
 export type AppError = { code: ErrorCode, 
 /**
  * A finished sentence, safe to show.
@@ -25,7 +29,7 @@ message: string,
  */
 retryable: boolean, };
 
-export type AppEvent = { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, };
+export type AppEvent = { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, };
 
 export type AppSnapshot = { addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, player: PlayerSnapshot, };
 
@@ -51,7 +55,31 @@ export type Command = { "type": "getSnapshot" } | { "type": "inspectAddon", text
 /**
  * `nextSkip` of the page before, or 0.
  */
-skip: number, } | { "type": "search", requestId: string, text: string, } | { "type": "retryRow", requestId: string, rowId: string, } | { "type": "getMeta", kind: string, id: string, };
+skip: number, } | { "type": "search", requestId: string, text: string, } | { "type": "retryRow", requestId: string, rowId: string, } | { "type": "getMeta", kind: string, id: string, } | { "type": "openStreamSession", metaKind: string, metaId: string, 
+/**
+ * Left out, the addon's suggestion or the first released episode is used.
+ */
+videoId: string | null, 
+/**
+ * Shown when no addon has details.
+ */
+name: string, } | { "type": "loadRemaining", sessionId: string, } | { "type": "retryAddon", sessionId: string, installId: string, } | { "type": "closeStreamSession", sessionId: string, } | { "type": "playBest", sessionId: string, 
+/**
+ * Left out, the best quality for this screen is used.
+ */
+quality: Quality | null, } | { "type": "playStream", sessionId: string, streamId: string, } | { "type": "tryNext" } | { "type": "stop" } | { "type": "playNext" } | { "type": "playPrevious" } | { "type": "cancelNext" } | { "type": "setPaused", paused: boolean, } | { "type": "seek", positionMs: number, } | { "type": "setQuality", quality: Quality, } | { "type": "setVolume", 
+/**
+ * From 0 to 100.
+ */
+percent: number, } | { "type": "setMuted", muted: boolean, } | { "type": "setSpeed", 
+/**
+ * From 0.25 to 4.
+ */
+speed: number, } | { "type": "selectAudio", trackId: number, } | { "type": "selectSubtitle", 
+/**
+ * `null` turns subtitles off.
+ */
+trackId: number | null, };
 
 export type ConfigTarget = { "type": "installed", installId: string, } | { "type": "text", text: string, };
 
@@ -93,7 +121,7 @@ paused: boolean, streamId: string | null, attempt: number, maxAttempts: number, 
 /**
  * The position up to which the video has been downloaded.
  */
-bufferedMs: number, bufferingPercent: number | null, volume: number, muted: boolean, speed: number, quality: Quality, qualities: Array<QualityOption>, audioTracks: Array<Track>, subtitleTracks: Array<Track>, next: NextEpisode | null, 
+bufferedMs: number, bufferingPercent: number | null, volume: number, muted: boolean, speed: number, quality: Quality, qualities: Array<QualityOption>, audioTracks: Array<Track>, subtitleTracks: Array<Track>, title: PlayingTitle | null, next: NextEpisode | null, previous: NextEpisode | null, timing: StartTiming | null, 
 /**
  * Every source that failed for this title, in order.
  */
@@ -111,7 +139,15 @@ notice: string | null,
  */
 error: AppError | null, };
 
+export type PlayingTitle = { metaId: string, metaKind: string, videoId: string, name: string, 
+/**
+ * The episode, for example `S2 E4 · Title`.
+ */
+label: string | null, artwork: string | null, };
+
 export type PosterShape = "poster" | "square" | "landscape";
+
+export type ProbeState = "none" | "running" | "ok" | "failed";
 
 /**
  * `"auto"`, `"lower"` or the number of lines.
@@ -128,9 +164,68 @@ export type Reply = { "type": "done" } | { "type": "snapshot", snapshot: AppSnap
 /**
  * Without titles that earlier pages held.
  */
-items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, };
+items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, };
+
+/**
+ * Milliseconds since Play was pressed.
+ */
+export type StartTiming = { chosenMs: number, loadSentMs: number, openedMs: number | null, firstFrameMs: number | null, attempts: number, };
 
 export type StreamFailure = { streamId: string, message: string, };
+
+/**
+ * One source. Links in addon text are replaced, because they can be private.
+ */
+export type StreamItem = { streamId: string, 
+/**
+ * Every addon that offered this source.
+ */
+addonNames: Array<string>, kind: StreamKind, name: string | null, description: string | null, filename: string | null, 
+/**
+ * The number of lines, for example 1080.
+ */
+resolution: number | null, hdr: string | null, videoCodec: string | null, audio: string | null, 
+/**
+ * ISO 639-2 codes.
+ */
+languages: Array<string>, sizeBytes: number | null, bitrateMbps: number | null, seeders: number | null, 
+/**
+ * Whether the addon says a debrid service already has it.
+ */
+labelledCached: boolean | null, probe: ProbeState, 
+/**
+ * Why it stands where it stands.
+ */
+reasons: Array<string>, 
+/**
+ * The filter that hides it.
+ */
+hiddenBy: string | null, 
+/**
+ * Set when it cannot be played.
+ */
+unsupportedReason: string | null, };
+
+export type StreamKind = "direct" | "torrent" | "youtube" | "external" | "unsupported";
+
+export type StreamPhase = "fetching" | "enough" | "complete";
+
+/**
+ * The sources for one video.
+ */
+export type StreamSession = { sessionId: string, 
+/**
+ * A view with a lower number is older.
+ */
+revision: number, videoId: string, phase: StreamPhase, addons: Array<AddonProgress>, 
+/**
+ * Best first, with hidden sources at the end.
+ */
+streams: Array<StreamItem>, hiddenCount: number, 
+/**
+ * What Play would start.
+ */
+pickedStreamId: string | null, };
 
 export type Tier = "primary" | "backup";
 

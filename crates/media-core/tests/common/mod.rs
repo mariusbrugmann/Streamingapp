@@ -17,7 +17,7 @@ use media_core::{
     manifest::Manifest,
     player::FailReason,
     probe::{ProbeOk, Prober},
-    ranking::{Filters, Quality, RankContext},
+    ranking::{Filters, Plays, Quality, RankContext},
     registry::{InstalledAddon, Tier},
     router::{AddonStatus, Phase, RouterAddon, SessionSnapshot, StreamRouter, StreamSession},
     transport::{Reply, Request, Transport, TransportError},
@@ -103,6 +103,10 @@ pub fn addon(id: &str, tier: Tier, transport: &Arc<Fake>) -> RouterAddon {
 
 pub fn context() -> RankContext {
     RankContext {
+        plays: Plays {
+            torrents: true,
+            youtube: true,
+        },
         quality: Quality::Auto,
         display_height: 1080,
         runtime: None,

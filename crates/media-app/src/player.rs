@@ -1,5 +1,7 @@
 //! Describes playback to the interface.
 
+use std::sync::Arc;
+
 use media_core::{
     playback::{Engine, PlaybackPhase, PlaybackSnapshot},
     player::TrackKind,
@@ -8,21 +10,27 @@ use media_core::{
 use crate::{
     Emit,
     api::{AppError, AppEvent, ErrorCode, PlayerSnapshot, Track},
+    sessions::Titles,
     text::clean,
 };
 
 /// Sends every change until the engine is gone.
-pub fn report(engine: &Engine, emit: Emit) {
+pub fn report(engine: &Engine, titles: Arc<Titles>, emit: Emit) {
     let mut updates = engine.updates();
     tokio::spawn(async move {
         while updates.changed().await.is_ok() {
-            let player = snapshot(&updates.borrow_and_update());
+            let player = {
+                let now = updates.borrow_and_update().clone();
+                titles.follow(now.session_id.as_deref());
+                snapshot(&now, &titles)
+            };
             emit(AppEvent::PlayerChanged { player });
         }
     });
 }
 
-pub fn snapshot(p: &PlaybackSnapshot) -> PlayerSnapshot {
+pub fn snapshot(p: &PlaybackSnapshot, titles: &Titles) -> PlayerSnapshot {
+    let (title, previous) = titles.playing(p.session_id.as_deref());
     let tracks = |kind: TrackKind| -> Vec<Track> {
         p.tracks
             .iter()
@@ -56,6 +64,9 @@ pub fn snapshot(p: &PlaybackSnapshot) -> PlayerSnapshot {
         qualities: p.qualities.iter().map(Into::into).collect(),
         audio_tracks: tracks(TrackKind::Audio),
         subtitle_tracks: tracks(TrackKind::Subtitle),
+        title,
+        previous,
+        timing: p.timing.as_ref().map(Into::into),
         next: p.next.as_ref().map(Into::into),
         failures: p.failures.iter().map(Into::into).collect(),
         offered_stream_id: p.offered_stream_id.clone(),

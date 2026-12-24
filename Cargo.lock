@@ -2628,6 +2628,7 @@ dependencies = [
  "libc",
  "libmpv2",
  "libmpv2-sys",
+ "media-app",
  "media-core",
  "serde_json",
  "tempfile",

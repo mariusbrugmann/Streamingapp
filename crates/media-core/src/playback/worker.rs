@@ -299,11 +299,21 @@ impl Worker {
                 title,
                 stream_id,
                 start_seconds,
+                same_series,
             } => {
-                if self.speed != 1.0 {
+                let mut kept = ChosenTracks::default();
+                if same_series {
+                    if let Some(current) = &self.current {
+                        kept = current.chosen_tracks.clone();
+                    }
+                } else if self.speed != 1.0 {
                     self.set_speed(1.0);
                 }
-                return self.play(*title, stream_id, start_seconds);
+                let publish = self.play(*title, stream_id, start_seconds);
+                if let Some(current) = &mut self.current {
+                    current.chosen_tracks = kept;
+                }
+                return publish;
             }
             Command::SetVolume(percent) => {
                 // The player reports what it did, so a failure shows as no change.

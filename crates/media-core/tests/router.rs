@@ -6,7 +6,8 @@ use std::{sync::atomic::Ordering, time::Duration};
 
 use common::*;
 use media_core::{
-    ranking::{Quality, RankContext},
+    model::parse_streams,
+    ranking::{Filters, Plays, Quality, RankContext},
     registry::Tier,
     router::{AddonStatus, Phase, StreamRouter},
     transport::TransportError,
@@ -323,4 +324,50 @@ async fn unrelated_context_change_keeps_addons_skipped() {
     let after = until(&session, |s| s.revision > before.revision).await;
     assert_eq!(status(&after, "b"), AddonStatus::Skipped);
     assert_eq!(backup.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sources_that_came_with_the_video_ask_no_addon() {
+    let transport = fake(0, streams(&["other"]));
+    let list = parse_streams(&streams(&["own"]).unwrap()).unwrap();
+    let router = StreamRouter::new();
+    let own = addon("a", Tier::Primary, &transport);
+    let session = router.open_fixed("tt1", own, list, context());
+    session.retry("a");
+    session.load_remaining();
+    sleep(Duration::from_secs(1)).await;
+    let now = session.updates().borrow().clone();
+    assert_eq!((now.phase, now.streams.len()), (Phase::Complete, 1));
+    assert_eq!(now.addons[0].status, AddonStatus::Done);
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sources_without_a_player_are_never_picked() {
+    let list = json!({"streams": [
+        {"name": "2160p", "infoHash": "ABCDEF0123456789abcdef0123456789abcdef01"},
+        {"name": "1080p", "ytId": "x"},
+        {"name": "720p", "url": "https://a.example/v"},
+    ]});
+    let ctx = RankContext {
+        plays: Plays::default(),
+        filters: Filters {
+            allow_torrents: true,
+            ..Filters::default()
+        },
+        ..context()
+    };
+    let addons = vec![addon("a", Tier::Primary, &fake(0, Ok(list)))];
+    let now = finished(&StreamRouter::new().open("movie", "tt1", addons, ctx)).await;
+    let picked = now.picked.unwrap();
+    let first = &now.streams[0].candidate;
+    assert_eq!(
+        (first.stream.name.as_deref(), &first.stream_id),
+        (Some("720p"), &picked)
+    );
+    assert!(
+        now.streams[1..]
+            .iter()
+            .all(|r| !r.playable && r.hidden_by.is_none())
+    );
 }

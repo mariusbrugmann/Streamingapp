@@ -1,7 +1,7 @@
 //! Catalog rows, paging, search and title details.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -40,6 +40,15 @@ pub struct Browser {
     home: Arc<Mutex<Rows>>,
     search: Arc<Mutex<Rows>>,
     paging: Mutex<Paging>,
+    /// The latest details, so that opening a title never asks for them twice.
+    details: Mutex<VecDeque<(String, String, Details)>>,
+}
+
+/// What an addon says about a title.
+#[derive(Clone)]
+pub struct Details {
+    pub meta: Arc<model::Meta>,
+    pub install_id: String,
 }
 
 /// One page of a catalog.
@@ -95,6 +104,7 @@ impl Browser {
             home: rows(|request_id, row| AppEvent::CatalogRowChanged { request_id, row }),
             search: rows(|request_id, group| AppEvent::SearchGroupChanged { request_id, group }),
             paging: Mutex::default(),
+            details: Mutex::default(),
         }
     }
 
@@ -181,6 +191,28 @@ impl Browser {
     }
 
     pub async fn meta(&self, kind: &str, id: &str) -> Result<Reply, AppError> {
+        let found = self.look_up(kind, id).await?;
+        let meta = Box::new(describe(&found.meta, &found.install_id));
+        let mut details = lock(&self.details);
+        details.retain(|(k, i, _)| (k.as_str(), i.as_str()) != (kind, id));
+        details.push_front((kind.to_owned(), id.to_owned(), found));
+        details.truncate(4);
+        Ok(Reply::Meta { meta })
+    }
+
+    /// The details most recently shown for this title, or fresh ones.
+    pub async fn details(&self, kind: &str, id: &str) -> Result<Details, AppError> {
+        let shown = lock(&self.details)
+            .iter()
+            .find(|(k, i, _)| (k.as_str(), i.as_str()) == (kind, id))
+            .map(|(_, _, found)| found.clone());
+        match shown {
+            Some(found) => Ok(found),
+            None => self.look_up(kind, id).await,
+        }
+    }
+
+    async fn look_up(&self, kind: &str, id: &str) -> Result<Details, AppError> {
         let candidates = self.fetcher.addons.for_details(kind, id)?;
         if candidates.is_empty() {
             let message = "No installed addon has details about this title.";
@@ -192,8 +224,10 @@ impl Browser {
             let found = self.fetcher.get(&addon, &request).await;
             match found.and_then(|body| parse_meta(&body)) {
                 Ok(Some(meta)) => {
-                    let meta = Box::new(describe(&meta, &addon.install_id));
-                    return Ok(Reply::Meta { meta });
+                    return Ok(Details {
+                        meta: Arc::new(meta),
+                        install_id: addon.install_id,
+                    });
                 }
                 Ok(None) | Err(TransportError::Status(404)) => {}
                 Err(_) => failed = true,

@@ -43,15 +43,45 @@ pub fn next_candidate<'a>(
         .find(|r| startable(r, torrents) && !tried.contains(&r.candidate.stream_id))
 }
 
+/// The episode to open a series with: the first released one that is not a special.
+/// `today` is written `YYYY-MM-DD`.
+pub fn first_video<'a>(videos: &'a [Video], today: &str) -> Option<&'a Video> {
+    let released = || videos.iter().filter(|v| is_released(v, today));
+    released()
+        .filter_map(|v| Some((number(v)?, v)))
+        .filter(|(at, _)| at.0 > 0)
+        .min_by_key(|(at, _)| *at)
+        .map(|(_, v)| v)
+        .or_else(|| released().next())
+        .or_else(|| videos.first())
+}
+
+/// The episode before this one. Specials and the story stay apart.
+pub fn previous_video<'a>(videos: &'a [Video], current_id: &str) -> Option<&'a Video> {
+    let index = videos.iter().position(|v| v.id == current_id)?;
+    let Some(current) = number(&videos[index]) else {
+        return videos[..index].last();
+    };
+    videos
+        .iter()
+        .filter_map(|v| Some((number(v)?, v)))
+        .filter(|(at, _)| *at < current && (at.0 == 0) == (current.0 == 0))
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, v)| v)
+}
+
+fn is_released(video: &Video, today: &str) -> bool {
+    video
+        .released
+        .as_ref()
+        .is_none_or(|date| date.chars().take(10).le(today.chars()))
+}
+
 /// The episode after this one. `today` is written `YYYY-MM-DD`; episodes released later
 /// are skipped, those without a date are not.
 pub fn next_video<'a>(videos: &'a [Video], current_id: &str, today: &str) -> Option<&'a Video> {
     let index = videos.iter().position(|v| v.id == current_id)?;
-    let released = |v: &&Video| {
-        v.released
-            .as_ref()
-            .is_none_or(|date| date.chars().take(10).le(today.chars()))
-    };
+    let released = |v: &&Video| is_released(v, today);
     let Some(current) = number(&videos[index]) else {
         return videos[index + 1..].iter().find(released);
     };

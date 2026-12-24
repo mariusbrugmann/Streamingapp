@@ -22,7 +22,7 @@ use media_core::{
     playback::{Engine, OpenTitle, PlaybackSnapshot},
     prepare::Preparer,
     probe::HttpProber,
-    ranking::{Filters, Quality, RankContext},
+    ranking::{Filters, Plays, Quality, RankContext},
     registry::{InstalledAddon, Tier},
     router::{Phase, RouterAddon, StreamRouter},
     transport::SnippetTransport,
@@ -272,6 +272,10 @@ pub async fn title(sources: &[(&str, String)], quality: Quality, test_links: boo
         },
     };
     let context = RankContext {
+        plays: Plays {
+            torrents: true,
+            youtube: true,
+        },
         quality,
         display_height: 1080,
         runtime: None,

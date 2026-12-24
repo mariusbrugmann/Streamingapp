@@ -23,6 +23,12 @@ pub fn clean(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// For text about a source. Some addons repeat private links in it.
+pub fn clean_without_links(text: &str, max_chars: usize) -> String {
+    static LINK: LazyLock<Regex> = LazyLock::new(|| pattern(r"\S*(?:://|magnet:\?)\S*"));
+    clean(&LINK.replace_all(text, "[link]"), max_chars)
+}
+
 /// Whether text that must go back to the addon unchanged can also be shown.
 pub fn is_clean(text: &str) -> bool {
     clean(text, 100) == text
@@ -76,6 +82,15 @@ mod tests {
         assert_eq!(clean("👨‍👩‍👧", 9), "👨‍👩‍👧");
         assert_eq!(clean(" a\r\nb\u{2066}\0 ", 9), "a\nb");
         assert_eq!(clean("<b>x</b>", 99), "<b>x</b>", "shown as it is, as text");
+    }
+
+    #[test]
+    fn links_are_replaced() {
+        let text = "Film 1080p\nhttps://a.example/KEY?x=1 (magnet:?xt=KEY) 5:1";
+        assert_eq!(
+            clean_without_links(text, 99),
+            "Film 1080p\n[link] [link] 5:1"
+        );
     }
 
     #[test]

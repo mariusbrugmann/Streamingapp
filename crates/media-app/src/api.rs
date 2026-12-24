@@ -4,10 +4,12 @@
 
 use media_core::{
     database::DatabaseError,
+    history,
     input::InputError,
     playback::{self, choose},
     ranking,
     registry::{self, RegistryError},
+    router,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use ts_rs::TS;
@@ -154,6 +156,71 @@ pub enum Command {
         kind: String,
         id: String,
     },
+    /// Starts collecting sources.
+    OpenStreamSession {
+        meta_kind: String,
+        meta_id: String,
+        /// Left out, the addon's suggestion or the first released episode is used.
+        video_id: Option<String>,
+        /// Shown when no addon has details.
+        name: String,
+    },
+    /// Asks the addons that were skipped because enough was found.
+    LoadRemaining {
+        session_id: String,
+    },
+    RetryAddon {
+        session_id: String,
+        install_id: String,
+    },
+    /// Says that the title's page was left. A title that is playing goes on.
+    CloseStreamSession {
+        session_id: String,
+    },
+    PlayBest {
+        session_id: String,
+        /// Left out, the best quality for this screen is used.
+        quality: Option<Quality>,
+    },
+    /// Changes the source when this title is already playing.
+    PlayStream {
+        session_id: String,
+        stream_id: String,
+    },
+    /// Accepts the offered source.
+    TryNext,
+    /// Also cancels a start.
+    Stop,
+    PlayNext,
+    PlayPrevious,
+    CancelNext,
+    SetPaused {
+        paused: bool,
+    },
+    Seek {
+        position_ms: u64,
+    },
+    SetQuality {
+        quality: Quality,
+    },
+    SetVolume {
+        /// From 0 to 100.
+        percent: u8,
+    },
+    SetMuted {
+        muted: bool,
+    },
+    SetSpeed {
+        /// From 0.25 to 4.
+        speed: f64,
+    },
+    SelectAudio {
+        track_id: i64,
+    },
+    SelectSubtitle {
+        /// `null` turns subtitles off.
+        track_id: Option<i64>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -216,6 +283,9 @@ pub enum Reply {
     Meta {
         meta: Box<Meta>,
     },
+    Session {
+        session: StreamSessionView,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -237,6 +307,9 @@ pub enum AppEvent {
     CatalogRowChanged {
         request_id: String,
         row: CatalogRow,
+    },
+    StreamSessionChanged {
+        session: StreamSessionView,
     },
     SearchGroupChanged {
         request_id: String,
@@ -444,7 +517,10 @@ pub struct PlayerSnapshot {
     pub qualities: Vec<QualityOption>,
     pub audio_tracks: Vec<Track>,
     pub subtitle_tracks: Vec<Track>,
+    pub title: Option<PlayingTitle>,
     pub next: Option<NextEpisode>,
+    pub previous: Option<NextEpisode>,
+    pub timing: Option<StartTiming>,
     /// Every source that failed for this title, in order.
     pub failures: Vec<StreamFailure>,
     /// What `tryNext` would play, after a source the user chose has failed.
@@ -640,4 +716,174 @@ pub struct Video {
     pub released: Option<String>,
     pub thumbnail: Option<String>,
     pub overview: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct PlayingTitle {
+    pub meta_id: String,
+    pub meta_kind: String,
+    pub video_id: String,
+    pub name: String,
+    /// The episode, for example `S2 E4 · Title`.
+    pub label: Option<String>,
+    pub artwork: Option<String>,
+}
+
+/// Milliseconds since Play was pressed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct StartTiming {
+    pub chosen_ms: u32,
+    pub load_sent_ms: u32,
+    pub opened_ms: Option<u32>,
+    pub first_frame_ms: Option<u32>,
+    pub attempts: u32,
+}
+
+impl From<&history::StartTiming> for StartTiming {
+    fn from(timing: &history::StartTiming) -> StartTiming {
+        StartTiming {
+            chosen_ms: timing.chosen_ms,
+            load_sent_ms: timing.load_sent_ms,
+            opened_ms: timing.opened_ms,
+            first_frame_ms: timing.first_frame_ms,
+            attempts: timing.attempts,
+        }
+    }
+}
+
+/// The sources for one video.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts", rename = "StreamSession")]
+pub struct StreamSessionView {
+    pub session_id: String,
+    /// A view with a lower number is older.
+    pub revision: u64,
+    pub video_id: String,
+    pub phase: StreamPhase,
+    pub addons: Vec<AddonProgress>,
+    /// Best first, with hidden sources at the end.
+    pub streams: Vec<StreamItem>,
+    pub hidden_count: u32,
+    /// What Play would start.
+    pub picked_stream_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum StreamPhase {
+    Fetching,
+    /// Good sources are ready; some addons are still working or were skipped.
+    Enough,
+    Complete,
+}
+
+impl From<router::Phase> for StreamPhase {
+    fn from(phase: router::Phase) -> StreamPhase {
+        match phase {
+            router::Phase::Fetching => StreamPhase::Fetching,
+            router::Phase::Enough => StreamPhase::Enough,
+            router::Phase::Complete => StreamPhase::Complete,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct AddonProgress {
+    pub install_id: String,
+    pub name: String,
+    pub status: AddonStatus,
+    pub count: u32,
+    pub elapsed_ms: Option<u64>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum AddonStatus {
+    Waiting,
+    Done,
+    Empty,
+    Timeout,
+    Error,
+    /// Not needed, because faster addons already found enough.
+    Skipped,
+    /// The addon does not cover this title.
+    Unsupported,
+}
+
+impl From<router::AddonStatus> for AddonStatus {
+    fn from(status: router::AddonStatus) -> AddonStatus {
+        match status {
+            router::AddonStatus::Waiting => AddonStatus::Waiting,
+            router::AddonStatus::Done => AddonStatus::Done,
+            router::AddonStatus::Empty => AddonStatus::Empty,
+            router::AddonStatus::Timeout => AddonStatus::Timeout,
+            router::AddonStatus::Error => AddonStatus::Error,
+            router::AddonStatus::Skipped => AddonStatus::Skipped,
+            router::AddonStatus::Unsupported => AddonStatus::Unsupported,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum StreamKind {
+    Direct,
+    Torrent,
+    Youtube,
+    External,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum ProbeState {
+    None,
+    Running,
+    Ok,
+    Failed,
+}
+
+/// One source. Links in addon text are replaced, because they can be private.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct StreamItem {
+    pub stream_id: String,
+    /// Every addon that offered this source.
+    pub addon_names: Vec<String>,
+    pub kind: StreamKind,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub filename: Option<String>,
+    /// The number of lines, for example 1080.
+    pub resolution: Option<u16>,
+    pub hdr: Option<String>,
+    pub video_codec: Option<String>,
+    pub audio: Option<String>,
+    /// ISO 639-2 codes.
+    pub languages: Vec<String>,
+    pub size_bytes: Option<u64>,
+    pub bitrate_mbps: Option<f64>,
+    pub seeders: Option<u32>,
+    /// Whether the addon says a debrid service already has it.
+    pub labelled_cached: Option<bool>,
+    pub probe: ProbeState,
+    /// Why it stands where it stands.
+    pub reasons: Vec<String>,
+    /// The filter that hides it.
+    pub hidden_by: Option<String>,
+    /// Set when it cannot be played.
+    pub unsupported_reason: Option<String>,
 }
