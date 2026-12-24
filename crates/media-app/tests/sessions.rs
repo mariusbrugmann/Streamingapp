@@ -9,7 +9,7 @@ use media_app::api::{
     AddonStatus, AppEvent, ErrorCode, PlayerPhase, PlayerSnapshot, ProbeState, Reply, StreamKind,
     StreamPhase, StreamSessionView,
 };
-use media_core::player::{PlayerEvent, Track, TrackKind};
+use media_core::player::{FailReason, PlayerEvent, Track, TrackKind};
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
@@ -355,6 +355,37 @@ async fn play_best_then_choose_from_the_list() {
     player(&r, |p| p.stream_id.as_ref() == Some(&other.stream_id)).await;
     assert_eq!(loaded(&r), ["1080p", "720p"]);
     assert_eq!(r.player.loads.lock().unwrap()[1].start_seconds, 600.0);
+}
+
+#[tokio::test]
+async fn a_failure_says_whether_the_user_chose_the_source() {
+    let r = rig();
+    library(&r).await;
+    let id = open(&r, "movie", "m", None).await.session_id;
+    let first = complete(&r, &id).await.streams[0].stream_id.clone();
+    let fail = async |load_id: u64| {
+        for _ in 0..400 {
+            if loaded(&r).len() as u64 >= load_id {
+                let reason = FailReason::HttpStatus(404);
+                r.say(PlayerEvent::Failed { load_id, reason });
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("load {load_id} never came");
+    };
+    r.play(&id).await;
+    fail(1).await;
+    fail(2).await;
+    let gave_up = player(&r, |p| p.phase == PlayerPhase::Failed).await;
+    // Something is offered in both cases, so that alone does not tell them apart.
+    assert!(gave_up.offered_stream_id.is_some());
+    assert!(!gave_up.chosen_by_user);
+
+    r.ok(json!({"type": "playStream", "sessionId": id, "streamId": first}))
+        .await;
+    fail(3).await;
+    player(&r, |p| p.phase == PlayerPhase::Failed && p.chosen_by_user).await;
 }
 
 #[tokio::test]

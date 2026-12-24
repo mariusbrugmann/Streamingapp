@@ -7,7 +7,7 @@ import { Failure } from "../parts/Notice.tsx";
 import { SourceList } from "../parts/SourceList.tsx";
 import { dayName, qualityName, releaseDay } from "../format.ts";
 import { go, paths, replace } from "../router.ts";
-import { attempt, knownPreview, openTitle, useApp, useClient, useKept } from "../state.ts";
+import { attempt, closeTitle, knownPreview, openTitle, useApp, useClient, useKept } from "../state.ts";
 
 type Details = { meta: Meta | null; error: string | null };
 
@@ -38,6 +38,13 @@ export function Detail({ kind, id, videoId }: {
     // Only when the page opens. Later requests come from the button.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const retryDetails = () => {
+    // They may name another episode, so the sources have to be found again.
+    closeTitle(client);
+    setSessionId(null);
+    loadDetails();
+  };
 
   // Sources come second, because the details say which episode comes first.
   const loadSources = useCallback(() => {
@@ -87,7 +94,7 @@ export function Detail({ kind, id, videoId }: {
           play={(quality) => session && void play(client.playBest(session.sessionId, quality))}
         />
         {!settled && <p role="status" className="dim">Loading details</p>}
-        {error && <Failure message={error} retry={loadDetails} />}
+        {error && <Failure message={error} retry={retryDetails} />}
         {about?.description && <p className="text">{about.description}</p>}
         {meta && <People meta={meta} />}
         {meta && meta.videos.length > 1 && (

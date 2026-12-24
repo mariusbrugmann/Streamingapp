@@ -24,7 +24,7 @@ export const idlePlayer: PlayerSnapshot = {
   maxAttempts: 4, positionMs: 0, durationMs: null, bufferedMs: 0, bufferingPercent: null,
   volume: 100, muted: false, speed: 1, quality: "auto", qualities: [], audioTracks: [],
   subtitleTracks: [], title: null, next: null, previous: null, timing: null, failures: [],
-  offeredStreamId: null, notice: null, error: null,
+  offeredStreamId: null, chosenByUser: false, notice: null, error: null,
 };
 
 const KEPT_SESSIONS = 4;

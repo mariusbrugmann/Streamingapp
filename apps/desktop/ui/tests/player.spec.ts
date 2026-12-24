@@ -11,8 +11,9 @@ const states: Partial<Record<ScenarioName, Shown>> = {
   "player-playing": { text: ["Nine Winters", "S1 E1 · The Long Table"], action: "Pause" },
   "player-paused": { text: "12:34", action: "Play" },
   "player-buffering": { text: "Loading 40%", action: "Pause" },
+  "player-switching-now": { text: ["Changing source", "12:34", "Nine Winters"], action: "Sources" },
   "player-switching": { text: "Changing source. This one plays until the new one is ready." },
-  "player-reconnecting": { text: "Connection lost. Reconnecting" },
+  "player-reconnecting": { text: ["Connection lost. Reconnecting", "12:34"], action: "Sources" },
   "player-notice": { text: "The server did not respond in time." },
   "player-chosen-failed": {
     text: ["The source you chose did not play", "The server replied with error 404."],
@@ -245,6 +246,23 @@ test("leaving returns to the episode that was playing", async ({ page }) => {
   await expect(page.getByRole("button", { name: /^2 Weather/ })).toHaveAttribute(
     "aria-pressed", "true",
   );
+});
+
+test("an unknown length is not shown as zero", async ({ page }) => {
+  await open(page, "player-reconnecting");
+  await expect(position(page)).toHaveAttribute("aria-valuetext", "12:34, length unknown");
+});
+
+test("the bar stays as it is while another source opens", async ({ page }) => {
+  await open(page, "player-playing");
+  await control(page, "Sources").click();
+  await page.getByRole("list", { name: "Sources" }).getByRole("button").nth(1).click();
+  await expect(page.locator("header.bar")).toBeVisible();
+  for (let n = 0; n < 24; n++) {
+    await expect(position(page)).toHaveAttribute("aria-valuetext", /^12:.* of 1:52:00$/,
+      { timeout: 1 });
+    await page.waitForTimeout(50);
+  }
 });
 
 test("a failed choice offers the next source", async ({ page }) => {

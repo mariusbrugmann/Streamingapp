@@ -6,9 +6,13 @@ import type {
 import { idlePlayer } from "../store.ts";
 import { ADDONS, EPISODES, SOURCES, addon, details, series, title, titles } from "./data.ts";
 import {
-  CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, scenarios, type RowPlan, type ScenarioName,
+  CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, REOPENING, scenarios, type RowPlan, type ScenarioName,
   type SourcePlan,
 } from "./scenarios.ts";
+
+const ALSO = "Also offered by another addon under a much longer name than usual";
+/** A start that worked. */
+const STARTED = { chosenMs: 200, loadSentMs: 210, openedMs: 450, firstFrameMs: 700, attempts: 1 };
 
 export { scenarios, type Scenario, type ScenarioName } from "./scenarios.ts";
 
@@ -133,13 +137,17 @@ export function mockTransport(name: ScenarioName): Transport {
     await wait(250);
     if (scenario.meta === "error" && !detailsFailed) {
       detailsFailed = true;
+      noDetails = true;
       throw fail("notFound", "Details about this title were not found.", true);
     }
+    noDetails = false;
     return { type: "meta", meta: details(preview(kind, id)) };
   }
 
   const sessions = new Map<string, StreamSession & { metaId: string; metaKind: string }>();
   let sessionCount = 0;
+  /** Without details nobody knows the first episode, and the series itself has no sources. */
+  let noDetails = false;
   let asked: SourcePlan[] = [];
 
   function change(sessionId: string, update: (session: StreamSession) => Partial<StreamSession>) {
@@ -159,7 +167,9 @@ export function mockTransport(name: ScenarioName): Transport {
   function open(metaKind: string, metaId: string, videoId: string | null): StreamSession {
     const sessionId = `session-${++sessionCount}`;
     asked = scenario.asked ?? NORMAL_SOURCES();
-    const first = metaKind === "series" ? "e1-1" : metaId;
+    const unknown = metaKind === "series" && noDetails && !videoId;
+    if (unknown) asked = asked.map((plan) => ({ ...plan, status: "empty" }));
+    const first = metaKind === "series" && !unknown ? "e1-1" : metaId;
     sessions.set(sessionId, {
       sessionId, metaId, metaKind, revision: 0, videoId: videoId ?? first,
       phase: asked.some((plan) => plan.status !== "unsupported") ? "fetching" : "complete",
@@ -179,7 +189,9 @@ export function mockTransport(name: ScenarioName): Transport {
     const streams = plan.status === "done" ? (plan.streams ?? []) : [];
     change(sessionId, (session) => ({
       // Like the app: playable sources first, the more lines the better.
-      streams: [...session.streams, ...streams].sort((a, b) => rank(a) - rank(b)),
+      streams: [...session.streams.map((s) => s.name !== plan.also ? s : {
+        ...s, addonNames: [...s.addonNames, plan.name], reasons: [...s.reasons, ALSO],
+      }), ...streams].sort((a, b) => rank(a) - rank(b)),
       addons: session.addons.map((a) => a.installId === plan.installId
         ? { ...a, status: plan.status, count: streams.length, elapsedMs: plan.afterMs,
           message: plan.message ?? null }
@@ -273,6 +285,7 @@ export function mockTransport(name: ScenarioName): Transport {
     setPlayer({
       ...idlePlayer, revision: player.revision, volume: player.volume, muted: player.muted,
       ...describe(sessionId), phase: "choosing", quality, attempt: 1, positionMs: 0,
+      chosenByUser: streamId !== null,
     });
     const tried = new Set<string>();
     for (let attempt = 1; ; attempt++) {
@@ -283,21 +296,20 @@ export function mockTransport(name: ScenarioName): Transport {
       const source = streamId
         ? sessions.get(sessionId)?.streams.find((s) => s.streamId === streamId)
         : choose(sessionId, quality, tried);
-      if (!source) return giveUp(null);
+      if (!source) return giveUp(offered(sessionId, quality, tried));
       setPlayer({ phase: attempt > 1 ? "fallback" : "opening", streamId: source.streamId, attempt });
       await wait(500);
       if (mine !== start) return;
       if (!source.name?.includes("dead")) {
         return setPlayer({
           phase: "playing", bufferedMs: 60_000,
-          timing: { chosenMs: 200, loadSentMs: 210, openedMs: 450, firstFrameMs: 700,
-            attempts: attempt },
+          timing: { ...STARTED, attempts: attempt },
         });
       }
       tried.add(source.streamId);
       const failure = { streamId: source.streamId, message: "The server replied with error 404." };
       setPlayer({ failures: [...player.failures, failure] });
-      if (streamId) return giveUp(choose(sessionId, quality, tried)?.streamId ?? null);
+      if (streamId) return giveUp(offered(sessionId, quality, tried));
     }
   }
 
@@ -307,6 +319,10 @@ export function mockTransport(name: ScenarioName): Transport {
       error: fail("nothingToPlay", "No source could be played."),
     });
   }
+
+  /** Once everything has failed, the best one again. */
+  const offered = (sessionId: string, quality: Quality, tried: Set<string>) =>
+    (choose(sessionId, quality, tried) ?? choose(sessionId, quality, new Set()))?.streamId ?? null;
 
   function choose(sessionId: string, quality: Quality, tried: Set<string>) {
     const left = sessions.get(sessionId)?.streams.filter(
@@ -322,9 +338,14 @@ export function mockTransport(name: ScenarioName): Transport {
     setPlayer({ phase: "switching", quality, notice: null });
     await wait(600);
     if (mine !== start) return;
-    setPlayer(streamId
-      ? { phase: "playing", streamId }
-      : { phase: "playing", notice: "No source at this quality." });
+    if (streamId) {
+      const { durationMs, timing } = player;
+      setPlayer({ streamId, durationMs: null, timing: REOPENING, chosenByUser: true });
+      await wait(400);
+      if (mine !== start) return;
+      return setPlayer({ phase: "playing", durationMs, timing });
+    }
+    setPlayer({ phase: "playing", notice: "No source at this quality." });
   }
 
   /** Real players also need a moment, and report the old position until then. */
@@ -360,7 +381,7 @@ export function mockTransport(name: ScenarioName): Transport {
         reason: value === 1440 ? "No source at this quality" : null,
       })),
       timing: ["choosing", "opening", "fallback", "failed"].includes(scenario.phase!) ? null
-        : { chosenMs: 200, loadSentMs: 210, openedMs: 450, firstFrameMs: 700, attempts: 1 },
+        : STARTED,
       failures: failed ? [failure] : [],
       error: failed ? fail("nothingToPlay", "No source could be played.") : null,
       ...(scenario.phase === "choosing" || scenario.phase === "opening"

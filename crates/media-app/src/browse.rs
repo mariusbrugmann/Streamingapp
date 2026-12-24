@@ -31,7 +31,7 @@ use crate::{
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
-const AT_ONCE: usize = 8;
+const ROWS_AT_ONCE: usize = 8;
 const REUSE_FOR: Duration = Duration::from_secs(300);
 const MAX_KEPT: usize = 200;
 
@@ -99,7 +99,7 @@ impl Browser {
             fetcher: Arc::new(Fetcher {
                 addons,
                 emit,
-                running: Semaphore::new(AT_ONCE),
+                running: Mutex::default(),
                 kept: Mutex::default(),
             }),
             home: rows(|request_id, row| AppEvent::CatalogRowChanged { request_id, row }),
@@ -133,6 +133,9 @@ impl Browser {
                 continue;
             }
             if let Some(source) = rows.rows.get(row_id).cloned() {
+                if !self.fetcher.addons.find(&source.addon.install_id)?.enabled {
+                    break;
+                }
                 let event = rows.event;
                 (self.fetcher.emit)(event(request_id.to_owned(), source.row(None)));
                 self.load(slot, &mut rows, source);
@@ -301,7 +304,7 @@ impl Browser {
         let (fetcher, slot) = (self.fetcher.clone(), slot.clone());
         let request_id = rows.request_id.clone();
         rows.tasks.spawn(async move {
-            let result = fetcher.get(&source.addon, &source.request).await;
+            let result = fetcher.get_in_turn(&source.addon, &source.request).await;
             let row = source.row(Some(result));
             // Checked under the lock, so nothing about a replaced request gets out.
             let rows = lock(&slot);
@@ -345,15 +348,31 @@ impl Source {
 
 type Key = (String, Request);
 
-/// Asks addons for catalogs and details, a few at a time, and remembers the answers.
+/// Asks addons for catalogs and details and remembers the answers.
 struct Fetcher {
     addons: Arc<Addons>,
     emit: Emit,
-    running: Semaphore,
+    /// Room for the row requests of each addon, so that one that hangs only holds up itself.
+    running: Mutex<HashMap<String, Arc<Semaphore>>>,
     kept: Mutex<HashMap<Key, (Instant, Arc<Value>)>>,
 }
 
 impl Fetcher {
+    /// For rows, of which there can be many: only a few requests at a time.
+    async fn get_in_turn(
+        &self,
+        addon: &InstalledAddon,
+        request: &Request,
+    ) -> Result<Arc<Value>, TransportError> {
+        let room = lock(&self.running)
+            .entry(addon.install_id.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(ROWS_AT_ONCE)))
+            .clone();
+        // Never closed, so this cannot fail.
+        let _running = room.acquire().await;
+        self.get(addon, request).await
+    }
+
     async fn get(
         &self,
         addon: &InstalledAddon,
@@ -362,8 +381,6 @@ impl Fetcher {
         if let Some(body) = self.kept(addon, request) {
             return Ok(body);
         }
-        // Never closed, so this cannot fail.
-        let _running = self.running.acquire().await;
         let transport = self.addons.transport(&addon.input);
         let reply = timeout(LIMIT, transport.get(request))
             .await
@@ -436,7 +453,6 @@ fn describe(meta: &model::Meta, install_id: &str) -> Meta {
             .map(|link| MetaLink {
                 name: clean(&link.name, 200),
                 category: clean(&link.category, 50),
-                url: link.url.clone(),
             })
             .collect(),
         trailers: meta

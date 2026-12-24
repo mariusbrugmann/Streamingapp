@@ -96,6 +96,8 @@ pub struct PlaybackSnapshot {
     pub failures: Vec<StreamFailure>,
     /// What [`Engine::try_next`] would play.
     pub offered_stream_id: Option<String>,
+    /// Whether the user picked the source, not the app.
+    pub chosen_by_user: bool,
     pub timing: Option<StartTiming>,
     pub quality: Quality,
     pub qualities: Vec<QualityOption>,

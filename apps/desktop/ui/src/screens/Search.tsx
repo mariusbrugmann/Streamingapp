@@ -1,25 +1,26 @@
 import { useCallback, useEffect, useState } from "react";
-import { toAppError } from "@app/client";
+import { toAppError, type AddonItem } from "@app/client";
 import { Failure, InstallLink, Notice } from "../parts/Notice.tsx";
 import { Row } from "../parts/Row.tsx";
 import { attempt, useApp, useClient } from "../state.ts";
 
-/** The text whose results are in the app's state. */
-let searched = "";
+/** What the results in the app's state are for: this text, asked of these addons. */
+let searched: { text: string; addons: AddonItem[] } | null = null;
 
 export function Search({ text }: { text: string }) {
   const client = useClient();
   const groups = useApp((s) => s.rows["search"]);
+  const addons = useApp((s) => s.addons);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    searched = text;
+    searched = { text, addons };
     setError(null);
     client.search(text).catch((e: unknown) => setError(toAppError(e).message));
-  }, [client, text]);
+  }, [client, text, addons]);
   useEffect(() => {
-    if (text && text !== searched) load();
-  }, [text, load]);
+    if (text && (text !== searched?.text || addons !== searched.addons)) load();
+  }, [text, addons, load]);
 
   if (!text) {
     return <Notice title="Search">Type a title to search your addons.</Notice>;

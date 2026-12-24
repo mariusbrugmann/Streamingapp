@@ -199,6 +199,8 @@ dt { flex: 0 0 5.5rem; color: var(--dim); }
   border-radius: 0.35rem;
   background: var(--ground);
 }
+.source .facts, .source .why { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source .facts > * + *, .source .why > * + * { margin-left: 1rem; }
 .source .facts { font-weight: 650; }
 .source .text, .source .why, .source .name { font-size: 0.9rem; }
 .source .text, .source .name {

@@ -70,6 +70,7 @@ pub fn snapshot(p: &PlaybackSnapshot, titles: &Titles) -> PlayerSnapshot {
         next: p.next.as_ref().map(Into::into),
         failures: p.failures.iter().map(Into::into).collect(),
         offered_stream_id: p.offered_stream_id.clone(),
+        chosen_by_user: p.chosen_by_user,
         notice: p.notice.clone().filter(|_| !failed),
         error: failed.then(|| {
             let message = p.notice.clone();

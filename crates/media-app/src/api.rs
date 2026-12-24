@@ -528,6 +528,8 @@ pub struct PlayerSnapshot {
     pub failures: Vec<StreamFailure>,
     /// What `tryNext` would play, after a source the user chose has failed.
     pub offered_stream_id: Option<String>,
+    /// Whether the user picked the source, not the app.
+    pub chosen_by_user: bool,
     /// Why the last switch did not happen.
     pub notice: Option<String>,
     /// Set while the phase is `failed`.
@@ -691,13 +693,13 @@ pub struct Meta {
     pub source_addon_id: String,
 }
 
+/// Without its address, which can contain the full address of an addon.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "api.ts")]
 pub struct MetaLink {
     pub name: String,
     pub category: String,
-    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]

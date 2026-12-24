@@ -200,6 +200,7 @@ function Source({ item, failure, picked, playing, play }: {
   playing: boolean;
   play: () => void;
 }) {
+  // Facts and reasons can change while someone is about to click, so each has one line.
   const about = (
     <>
       <span className="facts">
@@ -210,13 +211,13 @@ function Source({ item, failure, picked, playing, play }: {
       {item.description && <span className="text">{item.description}</span>}
       {!item.description && item.filename && <span className="text">{item.filename}</span>}
       <span className="why dim">
+        {failure && <span className="bad">Did not play: {failure}</span>}
         {[playing ? "Playing now" : picked && "Best pick", ...item.reasons.slice(1),
           item.probe === "running" && "Testing the link", `From ${item.addonNames.join(", ")}`]
           .filter(Boolean).map((text, n) => <span key={n}>{text}</span>)}
       </span>
       {item.hiddenBy && <span className="bad">Hidden by: {item.hiddenBy}</span>}
       {item.unsupportedReason && <span className="bad">{item.unsupportedReason}</span>}
-      {failure && <span className="bad">Did not play: {failure}</span>}
     </>
   );
   return (

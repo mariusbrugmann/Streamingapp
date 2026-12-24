@@ -17,13 +17,16 @@ const STEP_MS = 10_000;
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 /** Phases in which there can be a picture. */
-const WITH_VIDEO: PlayerPhase[] = ["playing", "paused", "buffering", "switching", "reconnecting"];
+const WITH_VIDEO: PlayerPhase[] = ["playing", "paused", "buffering"];
+/** Something was playing, and a source may be opened again. The controls stay meanwhile. */
+const CHANGING: PlayerPhase[] = ["switching", "reconnecting"];
 
 export function Player() {
   const client = useClient();
   const player = useApp((s) => s.player);
   const fullscreen = useApp((s) => s.fullscreen);
-  const video = WITH_VIDEO.includes(player.phase) && player.timing?.firstFrameMs != null;
+  const video = CHANGING.includes(player.phase)
+    || (WITH_VIDEO.includes(player.phase) && player.timing?.firstFrameMs != null);
 
   // The video is behind the page, so the page has to let it through.
   useLayoutEffect(() => {
@@ -104,9 +107,10 @@ function Before({ player, leave }: { player: PlayerSnapshot; leave: () => void }
   let body: ReactNode;
   if (phase === "failed") {
     const offered = player.offeredStreamId !== null;
+    const chosen = player.chosenByUser;
     body = (
       <>
-        <h2>{offered ? "The source you chose did not play" : "No source could be played"}</h2>
+        <h2>{chosen ? "The source you chose did not play" : "No source could be played"}</h2>
         {failures.length === 0 && <p>{player.error?.message}</p>}
         <ul className="reasons">
           {failures.map((failure, n) => <li key={n}>{failure.message}</li>)}
@@ -118,7 +122,7 @@ function Before({ player, leave }: { player: PlayerSnapshot; leave: () => void }
               className="primary"
               onClick={() => void attempt(client.tryNext())}
             >
-              Try the next one
+              {chosen ? "Try the next one" : "Try again"}
             </button>
           )}
           {back}
@@ -208,7 +212,8 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [held, setHeld] = useState(false);
   const surface = useRef<HTMLDivElement>(null);
-  const { phase, paused, muted, volume, title, durationMs, next, previous } = player;
+  const { phase, paused, muted, volume, title, next, previous } = player;
+  const durationMs = useLength(player);
 
   const busy = menuOpen || sourcesOpen || held || paused || phase !== "playing";
   const awake = useAwake();
@@ -282,7 +287,7 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
       <footer className="bar">
         <Scrubber
           positionMs={positionMs}
-          durationMs={durationMs ?? 0}
+          durationMs={durationMs}
           bufferedMs={player.bufferedMs}
           seek={seek}
         />
@@ -306,59 +311,68 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
           />
           <Volume volume={volume} set={(percent) => void attempt(client.setVolume(percent))} />
           <div className="end">
-          <QualityMenu
-            quality={player.quality}
-            options={player.qualities}
-            choose={(quality) => void attempt(client.setQuality(quality))}
-            onOpen={setMenuOpen}
-          />
-          {player.audioTracks.length > 1 && (
-            <Menu
-              label="Audio"
-              value={trackName(player.audioTracks.find((t) => t.selected))}
-              items={player.audioTracks.map(trackItem)}
-              choose={(id) => void attempt(client.selectAudio(Number(id)))}
+            <QualityMenu
+              quality={player.quality}
+              options={player.qualities}
+              choose={(quality) => void attempt(client.setQuality(quality))}
               onOpen={setMenuOpen}
             />
-          )}
-          <Menu
-            label="Subtitles"
-            value={trackName(player.subtitleTracks.find((t) => t.selected))}
-            items={[
-              { key: "", name: "Off", chosen: !player.subtitleTracks.some((t) => t.selected) },
-              ...player.subtitleTracks.map(trackItem),
-            ]}
-            choose={(id) => void attempt(client.selectSubtitle(id ? Number(id) : null))}
-            onOpen={setMenuOpen}
-          />
-          <Menu
-            label="Speed"
-            value={`${player.speed}×`}
-            items={SPEEDS.map((speed) => ({
-              key: String(speed), name: `${speed}×`, chosen: speed === player.speed,
-            }))}
-            choose={(speed) => void attempt(client.setSpeed(Number(speed)))}
-            onOpen={setMenuOpen}
-          />
-          {session && (
-            <button
-              type="button"
-              aria-expanded={sourcesOpen}
-              onClick={() => setSourcesOpen(!sourcesOpen)}
-            >
-              Sources
-            </button>
-          )}
-          <Button
-            name={fullscreen ? "Leave fullscreen" : "Fullscreen"}
-            icon={fullscreen ? "window" : "fullscreen"}
-            press={actions.fullscreen}
-          />
+            {player.audioTracks.length > 1 && (
+              <Menu
+                label="Audio"
+                value={trackName(player.audioTracks.find((t) => t.selected))}
+                items={player.audioTracks.map(trackItem)}
+                choose={(id) => void attempt(client.selectAudio(Number(id)))}
+                onOpen={setMenuOpen}
+              />
+            )}
+            <Menu
+              label="Subtitles"
+              value={trackName(player.subtitleTracks.find((t) => t.selected))}
+              items={[
+                { key: "", name: "Off", chosen: !player.subtitleTracks.some((t) => t.selected) },
+                ...player.subtitleTracks.map(trackItem),
+              ]}
+              choose={(id) => void attempt(client.selectSubtitle(id ? Number(id) : null))}
+              onOpen={setMenuOpen}
+            />
+            <Menu
+              label="Speed"
+              value={`${player.speed}×`}
+              items={SPEEDS.map((speed) => ({
+                key: String(speed), name: `${speed}×`, chosen: speed === player.speed,
+              }))}
+              choose={(speed) => void attempt(client.setSpeed(Number(speed)))}
+              onOpen={setMenuOpen}
+            />
+            {session && (
+              <button
+                type="button"
+                aria-expanded={sourcesOpen}
+                onClick={() => setSourcesOpen(!sourcesOpen)}
+              >
+                Sources
+              </button>
+            )}
+            <Button
+              name={fullscreen ? "Leave fullscreen" : "Fullscreen"}
+              icon={fullscreen ? "window" : "fullscreen"}
+              press={actions.fullscreen}
+            />
           </div>
         </div>
       </footer>
     </div>
   );
+}
+
+/** The length is unknown while a source opens. Another source is about as long. */
+function useLength({ sessionId, durationMs }: PlayerSnapshot): number | null {
+  const last = useRef({ sessionId, durationMs });
+  if (durationMs !== null || last.current.sessionId !== sessionId) {
+    last.current = { sessionId, durationMs };
+  }
+  return last.current.durationMs;
 }
 
 function Button({ name, icon, press }: {
@@ -383,7 +397,7 @@ function trackName(track: Track | undefined): string {
 }
 
 /** What is going on, for as long as it goes on. */
-function Status({ player: { phase, bufferingPercent, notice } }: { player: PlayerSnapshot }) {
+function Status({ player: { phase, timing, bufferingPercent, notice } }: { player: PlayerSnapshot }) {
   const [old, setOld] = useState<string | null>(null);
   useEffect(() => {
     setOld(null);
@@ -392,7 +406,10 @@ function Status({ player: { phase, bufferingPercent, notice } }: { player: Playe
     return () => clearTimeout(wait);
   }, [notice]);
   let text = notice && notice !== old ? notice : "";
-  if (phase === "switching") text = "Changing source. This one plays until the new one is ready.";
+  if (phase === "switching") {
+    text = timing?.firstFrameMs == null ? "Changing source"
+      : "Changing source. This one plays until the new one is ready.";
+  }
   if (phase === "reconnecting") text = "Connection lost. Reconnecting";
   if (phase === "buffering") {
     text = bufferingPercent === null ? "Loading" : `Loading ${bufferingPercent}%`;

@@ -49,7 +49,8 @@ test("details already known are shown while the rest loads", async ({ page }) =>
 test("a source does not move under the pointer or focus", async ({ page }) => {
   for (const hold of ["pointer", "focus"]) {
     await open(page, "detail");
-    const first = sources(page).first();
+    // The one above it changes as well when the second addon answers.
+    const first = sources(page).nth(1);
     await expect(first).toBeVisible();
     await (hold === "pointer" ? first.hover() : first.getByRole("button").first().focus());
     const before = await first.boundingBox();
@@ -76,7 +77,8 @@ test("sources can be sorted, filtered and shown when hidden", async ({ page }) =
   await page.getByLabel("Sort").selectOption("Size");
   await expect(sources(page).first()).toContainText("2160p");
   await page.getByLabel("From").selectOption("Slow Links");
-  await expect(sources(page)).toHaveCount(3);
+  // Three of its own and one that both addons have.
+  await expect(sources(page)).toHaveCount(4);
   await open(page, "sources-hidden");
   await expect(sources(page)).toHaveCount(0);
   await control(page, "Show 3 hidden").click();
@@ -91,6 +93,15 @@ test("an addon that failed can be asked again", async ({ page }) => {
   await open(page, "sources-enough");
   await control(page, "Load the rest").click();
   await expect(sources(page)).toHaveCount(6);
+});
+
+test("details found by trying again bring the first episode and its sources", async ({ page }) => {
+  await open(page, "detail-failed", "/title/series/s2");
+  await expect(page.getByText("No sources found")).toBeVisible();
+  await control(page, "Try again").click();
+  await expect(page.getByText("S1 E1 The Long Table")).toBeVisible();
+  await expect(sources(page)).toHaveCount(6);
+  await expect(control(page, /^Play$/)).toBeEnabled();
 });
 
 test("copied diagnostics hold no link", async ({ page, context }) => {

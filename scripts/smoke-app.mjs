@@ -54,19 +54,27 @@ async function launch() {
   });
   child.ended = new Promise((done) => child.once("exit", done));
   const limit = Date.now() + 30_000;
+  let state = "";
   for (;;) {
     if (child.exitCode !== null) throw new Error(`The app ended with code ${child.exitCode}`);
-    if (Date.now() > limit) throw new Error("The page could not be reached");
+    if (Date.now() > limit) throw new Error(`The page could not be reached. ${state}`);
+    // Connecting before the page exists can miss it, so ask for the list first.
     try {
-      browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
-      const page = browser.contexts()[0]?.pages().find((p) => p.url().includes("tauri.localhost"));
-      if (page) return page;
-      await browser.close();
-    } catch {
-      // Not listening yet.
+      const list = await fetch(`http://127.0.0.1:${PORT}/json/list`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      const pages = await list.json();
+      state = `pages: ${pages.map((p) => `${p.type} ${p.url}`).join(", ")}`;
+      if (pages.some((p) => p.url.includes("tauri.localhost"))) break;
+    } catch (error) {
+      state = `${error} ${error.cause ?? ""}`;
     }
     await sleep(250);
   }
+  browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`, { timeout: 15_000 });
+  const page = browser.contexts()[0].pages().find((p) => p.url().includes("tauri.localhost"));
+  if (!page) throw new Error("Connected, but the page is not there");
+  return page;
 }
 
 async function close() {

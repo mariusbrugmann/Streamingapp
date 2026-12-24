@@ -97,7 +97,10 @@ export type LoadStatus = "loading" | "ready" | "empty" | "error";
 
 export type Meta = { background: string | null, logo: string | null, runtime: string | null, cast: Array<string>, directors: Array<string>, country: string | null, language: string | null, awards: string | null, links: Array<MetaLink>, trailers: Array<Trailer>, videos: Array<Video>, defaultVideoId: string | null, sourceAddonId: string, id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
 
-export type MetaLink = { name: string, category: string, url: string, };
+/**
+ * Without its address, which can contain the full address of an addon.
+ */
+export type MetaLink = { name: string, category: string, };
 
 export type MetaPreview = { id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
 
@@ -130,6 +133,10 @@ failures: Array<StreamFailure>,
  * What `tryNext` would play, after a source the user chose has failed.
  */
 offeredStreamId: string | null, 
+/**
+ * Whether the user picked the source, not the app.
+ */
+chosenByUser: boolean, 
 /**
  * Why the last switch did not happen.
  */

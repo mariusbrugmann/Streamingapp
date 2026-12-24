@@ -225,6 +225,53 @@ async fn at_most_eight_requests_run_at_once() {
 }
 
 #[tokio::test]
+async fn a_hanging_addon_does_not_hold_up_others() {
+    let r = rig();
+    let lists: Vec<Value> = (0..16)
+        .map(|n| catalog(&format!("c{n}"), json!([])))
+        .collect();
+    let (stuck, _) = addon(&r, "Stuck", json!(lists)).await;
+    for n in 0..16 {
+        let never = ResponseTemplate::new(200).set_delay(Duration::from_secs(60));
+        stuck
+            .answer(&format!("/catalog/movie/c{n}.json"), never)
+            .await;
+    }
+    let (well, well_id) = addon(&r, "Well", json!([catalog("w", json!([]))])).await;
+    well.reply("/catalog/movie/w.json", titles(&["a"])).await;
+    let film = json!({"meta": {"id": "a", "type": "movie", "name": "Film"}});
+    well.reply("/meta/movie/a.json", film).await;
+    home(&r, "h").await;
+    sleep(Duration::from_millis(100)).await;
+    let healthy = async {
+        assert_eq!(row(&r, "h", "List w").await.status, LoadStatus::Ready);
+        assert_eq!(meta(&r, "a").await.preview.name, "Film");
+        r.ok(
+            json!({"type": "getCatalog", "installId": well_id, "kind": "movie",
+            "id": "w", "genre": null, "skip": 0}),
+        )
+        .await;
+    };
+    let limit = Duration::from_secs(2);
+    assert!(tokio::time::timeout(limit, healthy).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_row_of_a_removed_addon_cannot_be_retried() {
+    let r = rig();
+    let (one, id) = addon(&r, "One", json!([catalog("c", json!([]))])).await;
+    one.answer("/catalog/movie/c.json", ResponseTemplate::new(500))
+        .await;
+    let row_id = home(&r, "h").await[0].row_id.clone();
+    row(&r, "h", "List c").await;
+    r.ok(json!({"type": "removeAddon", "installId": id})).await;
+    let asked = one.asked().await.len();
+    let retry = json!({"type": "retryRow", "requestId": "h", "rowId": row_id});
+    assert_eq!(r.error(retry).await.code, ErrorCode::NotFound);
+    assert_eq!(one.asked().await.len(), asked);
+}
+
+#[tokio::test]
 async fn new_search_cancels_the_old() {
     let r = rig();
     let (one, _) = addon(&r, "One", json!([catalog("s", search_only())])).await;
@@ -360,7 +407,8 @@ async fn meta_falls_back_to_the_next_addon() {
     two.reply("/meta/movie/t.json", json!({"meta": null})).await;
     let details = json!({"meta": {"id": "t", "type": "movie", "name": "Film", "runtime": "2h",
         "videos": [{"id": "v", "title": "Part", "streams": [{"url": "https://a.example/SECRET"}]}],
-        "links": [{"name": "Someone", "category": "actor", "url": "stremio:///search"}]}});
+        "links": [{"name": "Someone", "category": "actor",
+            "url": "stremio:///discover/https%3A%2F%2Fa.example%2FSECRET%2Fmanifest.json/movie/top"}]}});
     three.reply("/meta/movie/t.json", details).await;
     let found = meta(&r, "t").await;
     assert_eq!(

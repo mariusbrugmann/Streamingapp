@@ -20,6 +20,8 @@ export type SourcePlan = {
   status: AddonStatus;
   streams?: StreamItem[];
   message?: string;
+  /** The name of a source that another addon also has. */
+  also?: string;
 };
 
 export type Scenario = {
@@ -71,7 +73,7 @@ export function ask(
 
 export const NORMAL_SOURCES = (): SourcePlan[] => [
   ask("quick", "done", SOURCES.quick()),
-  ask("slow", "done", SOURCES.slow()),
+  { ...ask("slow", "done", SOURCES.slow()), also: "1080p" },
 ];
 
 const late = { message: "The addon did not reply in time." };
@@ -81,6 +83,11 @@ const ODD = {
   ...title(1),
   name: `<img src=x onerror="window.hacked=true"> <b>Bold</b> 🎬👨‍👩‍👧 مدينة الملح`,
   description: `${"Unbreakable".repeat(40)}\n<script>window.hacked=true</script>\nשלום עולם`,
+};
+
+/** What is known about the start while a video is opened again. */
+export const REOPENING = {
+  chosenMs: 0, loadSentMs: 1, openedMs: null, firstFrameMs: null, attempts: 1,
 };
 
 const all = {
@@ -255,8 +262,14 @@ const all = {
   "player-switching": {
     about: "Changing quality while the old video plays", route: "/player", phase: "switching",
   },
+  "player-switching-now": {
+    about: "The new source is being opened", route: "/player", phase: "switching",
+    player: { durationMs: null, timing: REOPENING },
+  },
   "player-reconnecting": {
     about: "The connection was lost", route: "/player", phase: "reconnecting",
+    // The app opens the video again, so what it knew about it is gone.
+    player: { durationMs: null, timing: REOPENING },
   },
   "player-notice": {
     about: "A switch did not work", route: "/player", phase: "playing",
@@ -264,9 +277,12 @@ const all = {
   },
   "player-chosen-failed": {
     about: "The chosen source failed", route: "/player", phase: "failed",
+    player: { offeredStreamId: "offered", chosenByUser: true },
+  },
+  "player-all-failed": {
+    about: "Every source failed", route: "/player", phase: "failed",
     player: { offeredStreamId: "offered" },
   },
-  "player-all-failed": { about: "Every source failed", route: "/player", phase: "failed" },
   "player-next-soon": {
     about: "The next episode is about to start", route: "/player", phase: "playing",
     player: {

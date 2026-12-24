@@ -29,19 +29,20 @@ export function useSeek(positionMs: number, video: string, seek: (ms: number) =>
 
 export function Scrubber({ positionMs, durationMs, bufferedMs, seek }: {
   positionMs: number;
-  durationMs: number;
+  /** Null while it is unknown. Then there is no place to go to. */
+  durationMs: number | null;
   bufferedMs: number;
   seek: (ms: number) => void;
 }) {
   const bar = useRef<HTMLDivElement>(null);
   const [dragged, setDragged] = useState<number | null>(null);
-  const at = Math.min(dragged ?? positionMs, durationMs);
+  const at = Math.min(dragged ?? positionMs, durationMs ?? Infinity);
   const share = (ms: number) => `${durationMs ? Math.min(100, (ms / durationMs) * 100) : 0}%`;
 
   const read = (event: PointerEvent) => {
     const box = bar.current!.getBoundingClientRect();
     const part = (event.clientX - box.left) / box.width;
-    return Math.round(Math.min(1, Math.max(0, part)) * durationMs);
+    return Math.round(Math.min(1, Math.max(0, part)) * (durationMs ?? 0));
   };
   return (
     <div className="scrubber">
@@ -53,11 +54,12 @@ export function Scrubber({ positionMs, durationMs, bufferedMs, seek }: {
         tabIndex={0}
         aria-label="Position"
         aria-valuemin={0}
-        aria-valuemax={Math.round(durationMs / 1000)}
+        aria-valuemax={Math.round((durationMs ?? at) / 1000)}
         aria-valuenow={Math.round(at / 1000)}
-        aria-valuetext={`${clock(at)} of ${clock(durationMs)}`}
+        aria-valuetext={durationMs === null ? `${clock(at)}, length unknown`
+          : `${clock(at)} of ${clock(durationMs)}`}
         onPointerDown={(event) => {
-          if (event.button !== 0) return;
+          if (event.button !== 0 || durationMs === null) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           setDragged(read(event));
         }}
@@ -73,7 +75,7 @@ export function Scrubber({ positionMs, durationMs, bufferedMs, seek }: {
         <span className="played" style={{ width: share(at) }} />
         <span className="handle" style={{ left: share(at) }} />
       </div>
-      <span>{clock(durationMs)}</span>
+      <span>{durationMs === null ? "–:––" : clock(durationMs)}</span>
     </div>
   );
 }

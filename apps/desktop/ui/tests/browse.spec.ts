@@ -73,6 +73,23 @@ test("search waits 300 ms and shows only the last search", async ({ page }) => {
   await expect(page).toHaveURL(/#\/$/);
 });
 
+test("the same search asks again after addons have changed", async ({ page }) => {
+  await open(page, "home", "/search/harbour");
+  const result = page.getByRole("region").first();
+  await expect(result).toBeVisible();
+  await expect(page.getByText("Still searching")).toHaveCount(0);
+  await page.getByRole("link", { name: "Addons", exact: true }).click();
+  await page.goBack();
+  await expect(result).toBeVisible();
+  await expect(page.getByText("Still searching")).toHaveCount(0, { timeout: 1 });
+  await page.getByRole("link", { name: "Addons", exact: true }).click();
+  await control(page, "Remove Quick Links").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByText("Quick Links")).toHaveCount(0);
+  await page.goBack();
+  await expect(page.getByText("Still searching")).toBeVisible();
+});
+
 test("discover changes list and genre and loads more", async ({ page }) => {
   await open(page, "discover");
   const titles = posters(page);

@@ -197,7 +197,11 @@ fn close(handle: AppHandle) {
     });
     thread::spawn(move || {
         let shell: State<Shell> = handle.state();
-        if let Some(Running { app, player }) = lock(&shell.running).take() {
+        // On its own line, so that commands arriving now are refused instead of waiting.
+        let running = lock(&shell.running).take();
+        if let Some(Running { app, player }) = running {
+            // First of all the sound. A command still at work can hold on to the app.
+            let _ = tauri::async_runtime::block_on(app.dispatch(Command::Stop));
             drop(app);
             // The app lets go of the player a moment later, from its own tasks.
             while Arc::strong_count(&player) > 1 {

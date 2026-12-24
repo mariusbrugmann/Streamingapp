@@ -1281,6 +1281,7 @@ impl Worker {
                 .filter(|c| matches!(c.stage, Stage::Failed))
                 .and_then(|c| c.offered(self.torrents.is_some()))
                 .map(|candidate| candidate.stream_id),
+            chosen_by_user: current.is_some_and(|c| c.chosen),
             timing: current.map(|c| c.timing.clone()),
             quality: current.map_or(Quality::Auto, |c| c.title.context.quality),
             qualities: current.map_or(Vec::new(), |c| {
