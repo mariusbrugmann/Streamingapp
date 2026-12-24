@@ -10,7 +10,12 @@ function Save-Screen([string]$name) {
     $graphics = [System.Drawing.Graphics]::FromImage($image)
     $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
     $image.Save((Join-Path $Out "$name.png"))
-    $graphics.Dispose(); $image.Dispose()
+    # A small copy in the log, for reading without downloading artifacts.
+    $small = New-Object System.Drawing.Bitmap $image, 640, ([int](640 * $bounds.Height / $bounds.Width))
+    $stream = New-Object System.IO.MemoryStream
+    $small.Save($stream, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    Write-Host "SCREEN $name $([Convert]::ToBase64String($stream.ToArray()))"
+    $graphics.Dispose(); $image.Dispose(); $small.Dispose()
 }
 
 $media = Join-Path $env:RUNNER_TEMP 'media'
@@ -20,6 +25,7 @@ ffmpeg -loglevel error -y -f lavfi -i 'testsrc2=duration=40:size=1280x720:rate=3
 if ($LASTEXITCODE) { throw 'ffmpeg failed' }
 $server = Start-Process python -ArgumentList '-m', 'http.server', '8123', '--bind', '127.0.0.1', '--directory', $media -PassThru
 $process = $null
+$env:VIDEO_PROOF_TRACE = Join-Path $Out 'trace.txt'
 try {
     Start-Sleep 2
     $process = Start-Process $App -ArgumentList 'http://127.0.0.1:8123/clip.mkv' -PassThru
@@ -27,12 +33,17 @@ try {
     Save-Screen 'playing'
     if ($process.HasExited) { throw "The app exited with code $($process.ExitCode)" }
     $process.Refresh()
+    Write-Host "Responding: $($process.Responding)  Window: $($process.MainWindowTitle)"
     $timer = [Diagnostics.Stopwatch]::StartNew()
     if (-not $process.CloseMainWindow()) { throw 'The app has no window' }
-    if (-not $process.WaitForExit(5000)) { throw 'The app did not close' }
+    $closed = $process.WaitForExit(5000)
+    $timer.Stop()
+    Save-Screen 'closing'
+    if (-not $closed) { throw 'The app did not close' }
     Write-Host "Closed in $($timer.ElapsedMilliseconds) ms"
     if ($timer.ElapsedMilliseconds -gt 2000) { throw 'Closing took over 2 seconds' }
 } finally {
     if ($process -and -not $process.HasExited) { $process.Kill() }
     $server.Kill()
+    if (Test-Path $env:VIDEO_PROOF_TRACE) { Get-Content $env:VIDEO_PROOF_TRACE | ForEach-Object { Write-Host "TRACE $_" } }
 }

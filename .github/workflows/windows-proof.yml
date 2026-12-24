@@ -22,7 +22,10 @@ jobs:
       - run: rustup toolchain install 1.97 --profile minimal && rustup default 1.97
       - uses: Swatinem/rust-cache@v2
       - name: Get mpv
-        run: ./scripts/fetch-mpv.ps1
+        run: >-
+          ./scripts/fetch-mpv.ps1
+          -Url https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-24-af4a2cd749/mpv-dev-x86_64-20261224-git-af4a2cd749.7z
+          -Sha256 ead8b771123d1b2178dd9ecf5d6967b568e021f3be1a6fee94f2d7110e85fa43
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Build

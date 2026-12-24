@@ -10,9 +10,11 @@ mod report;
 
 use std::{
     collections::HashMap,
+    fs::OpenOptions,
+    io::Write,
     os::windows::process::CommandExt,
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -20,9 +22,21 @@ use std::{
 use player_mpv::{Player, PlayerConfig, PlayerEvent};
 use report::{StartTiming, SystemInfo, format_report, host_only};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
+use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const EXIT_LIMIT: Duration = Duration::from_millis(1500);
+
+/// Appends a timed line to the file named by VIDEO_PROOF_TRACE, for the build's own test.
+fn trace(stage: &str) {
+    static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
+    let elapsed = STARTED.elapsed().as_millis();
+    if let Some(path) = std::env::var_os("VIDEO_PROOF_TRACE")
+        && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path)
+    {
+        let _ = writeln!(file, "{elapsed} ms: {stage}");
+    }
+}
 
 #[derive(Default)]
 struct Starts {
@@ -150,6 +164,12 @@ fn start_player(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let player = Player::new(config, {
         let (app, starts) = (app.clone(), starts.clone());
         move |event| {
+            if !matches!(
+                event,
+                PlayerEvent::Position { .. } | PlayerEvent::Duration { .. }
+            ) {
+                trace(&format!("{event:?}"));
+            }
             starts.lock().unwrap().record(&event);
             if matches!(
                 event,
@@ -171,20 +191,30 @@ fn start_player(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 fn close(app: AppHandle) {
     thread::spawn(|| {
         thread::sleep(EXIT_LIMIT);
-        std::process::exit(0);
+        trace("closing took too long; ending the process");
+        // A normal exit runs shutdown code in every loaded library, which can wait
+        // forever on threads that are already gone.
+        // SAFETY: ending our own process needs nothing to be valid afterwards.
+        unsafe {
+            let _ = TerminateProcess(GetCurrentProcess(), 0);
+        }
     });
     thread::spawn(move || {
         let player = app.state::<Proof>().player.lock().unwrap().take();
+        trace("destroying the player");
         drop(player);
+        trace("player destroyed");
         app.exit(0);
     });
 }
 
 fn main() {
+    trace("started");
     tauri::Builder::default()
         .setup(|app| start_player(app.handle()))
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
+                trace("close requested");
                 api.prevent_close();
                 let _ = window.hide();
                 close(window.app_handle().clone());
