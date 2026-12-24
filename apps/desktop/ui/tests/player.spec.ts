@@ -139,6 +139,16 @@ test("controls hide and return", async ({ page }) => {
   await expect(pause).toBeVisible();
 });
 
+test("quick volume presses all count", async ({ page }) => {
+  await open(page, "player-playing");
+  await expect(control(page, "Pause")).toBeVisible();
+  const volume = page.getByRole("slider", { name: "Volume" });
+  for (let n = 0; n < 5; n++) await page.keyboard.press("ArrowDown");
+  await expect(volume).toHaveValue("75");
+  await page.waitForTimeout(400);
+  await expect(volume).toHaveValue("75");
+});
+
 test("seeking shows the chosen time until the player reports it", async ({ page }) => {
   await open(page, "player-playing");
   const bar = (await position(page).boundingBox())!;

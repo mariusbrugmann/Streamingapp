@@ -212,7 +212,7 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [held, setHeld] = useState(false);
   const surface = useRef<HTMLDivElement>(null);
-  const { phase, paused, muted, volume, title, next, previous } = player;
+  const { phase, paused, muted, title, next, previous } = player;
   const durationMs = useLength(player);
 
   const busy = menuOpen || sourcesOpen || held || paused || phase !== "playing";
@@ -225,12 +225,15 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
   const step = (by: number) =>
     seek(Math.max(0, Math.min(positionMs + by, durationMs ?? Infinity)));
 
+  const { volume, setVolume } = useVolume(player.volume, (percent) =>
+    void attempt(client.setVolume(percent)));
+
   const actions = {
     pause: () => void attempt(client.setPaused(!paused)),
     back: () => step(-STEP_MS),
     ahead: () => step(STEP_MS),
-    louder: () => void attempt(client.setVolume(volume + 5)),
-    quieter: () => void attempt(client.setVolume(volume - 5)),
+    louder: () => setVolume(volume + 5),
+    quieter: () => setVolume(volume - 5),
     mute: () => void attempt(client.setMuted(!muted)),
     fullscreen: () => void attempt(client.setFullscreen(!fullscreen)),
     next: () => next && void attempt(client.playNext()),
@@ -309,7 +312,7 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
             icon={muted ? "muted" : "sound"}
             press={actions.mute}
           />
-          <Volume volume={volume} set={(percent) => void attempt(client.setVolume(percent))} />
+          <Volume volume={volume} set={setVolume} />
           <div className="end">
             <QualityMenu
               quality={player.quality}
@@ -418,25 +421,33 @@ function Status({ player: { phase, timing, bufferingPercent, notice } }: { playe
 }
 
 /** The slider follows the hand, and the player afterwards. */
-function Volume({ volume, set }: { volume: number; set: (percent: number) => void }) {
+/** The chosen volume, as long as reports can still be about an earlier one. */
+function useVolume(reported: number, set: (percent: number) => void) {
   const [chosen, setChosen] = useState<number | null>(null);
   useEffect(() => {
     if (chosen === null) return;
-    if (chosen === volume) return setChosen(null);
     const wait = setTimeout(() => setChosen(null), 1000);
     return () => clearTimeout(wait);
-  }, [chosen, volume]);
+  }, [chosen]);
+  return {
+    volume: chosen ?? reported,
+    setVolume(percent: number) {
+      const next = Math.min(100, Math.max(0, percent));
+      setChosen(next);
+      set(next);
+    },
+  };
+}
+
+function Volume({ volume, set }: { volume: number; set: (percent: number) => void }) {
   return (
     <input
       type="range"
       aria-label="Volume"
       min={0}
       max={100}
-      value={chosen ?? volume}
-      onChange={(event) => {
-        setChosen(Number(event.target.value));
-        set(Number(event.target.value));
-      }}
+      value={volume}
+      onChange={(event) => set(Number(event.target.value))}
     />
   );
 }

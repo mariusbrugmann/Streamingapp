@@ -82,6 +82,13 @@ export function createClient(transport: Transport): Client {
     return reply as Extract<Reply, { type: T }>;
   }
   const done = async (command: Command) => void (await send(command, "done"));
+  /** Two commands under way at once could overtake each other, so the player's take turns. */
+  let turn: Promise<unknown> = Promise.resolve();
+  const control = (command: Command) => {
+    const mine = turn.then(() => done(command));
+    turn = mine.catch(() => {});
+    return mine;
+  };
   const addon = async (command: Command) => (await send(command, "addon")).addon;
 
   let requests = 0;
@@ -126,20 +133,20 @@ export function createClient(transport: Transport): Client {
     retryAddon: (sessionId, installId) => done({ type: "retryAddon", sessionId, installId }),
     closeStreamSession: (sessionId) => done({ type: "closeStreamSession", sessionId }),
 
-    playBest: (sessionId, quality) => done({ type: "playBest", sessionId, quality }),
-    playStream: (sessionId, streamId) => done({ type: "playStream", sessionId, streamId }),
-    tryNext: () => done({ type: "tryNext" }),
-    stop: () => done({ type: "stop" }),
-    playNext: () => done({ type: "playNext" }),
-    playPrevious: () => done({ type: "playPrevious" }),
-    cancelNext: () => done({ type: "cancelNext" }),
-    setPaused: (paused) => done({ type: "setPaused", paused }),
-    seek: (positionMs) => done({ type: "seek", positionMs: Math.max(0, Math.round(positionMs)) }),
-    setQuality: (quality) => done({ type: "setQuality", quality }),
+    playBest: (sessionId, quality) => control({ type: "playBest", sessionId, quality }),
+    playStream: (sessionId, streamId) => control({ type: "playStream", sessionId, streamId }),
+    tryNext: () => control({ type: "tryNext" }),
+    stop: () => control({ type: "stop" }),
+    playNext: () => control({ type: "playNext" }),
+    playPrevious: () => control({ type: "playPrevious" }),
+    cancelNext: () => control({ type: "cancelNext" }),
+    setPaused: (paused) => control({ type: "setPaused", paused }),
+    seek: (positionMs) => control({ type: "seek", positionMs: Math.max(0, Math.round(positionMs)) }),
+    setQuality: (quality) => control({ type: "setQuality", quality }),
     setVolume: (percent) =>
-      done({ type: "setVolume", percent: Math.round(Math.min(100, Math.max(0, percent))) }),
-    setMuted: (muted) => done({ type: "setMuted", muted }),
-    setSpeed: (speed) => done({ type: "setSpeed", speed }),
+      control({ type: "setVolume", percent: Math.round(Math.min(100, Math.max(0, percent))) }),
+    setMuted: (muted) => control({ type: "setMuted", muted }),
+    setSpeed: (speed) => control({ type: "setSpeed", speed }),
     setFullscreen: async (on) => {
       try {
         await transport.setFullscreen(on);
@@ -147,8 +154,8 @@ export function createClient(transport: Transport): Client {
         throw toAppError(error);
       }
     },
-    selectAudio: (trackId) => done({ type: "selectAudio", trackId }),
-    selectSubtitle: (trackId) => done({ type: "selectSubtitle", trackId }),
+    selectAudio: (trackId) => control({ type: "selectAudio", trackId }),
+    selectSubtitle: (trackId) => control({ type: "selectSubtitle", trackId }),
 
     inspectAddon: async (text) =>
       (await send({ type: "inspectAddon", text }, "inspection")).inspection,

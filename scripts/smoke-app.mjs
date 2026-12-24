@@ -179,16 +179,17 @@ try {
     await ready(page).toHaveURL(/#\/player$/);
   });
 
-  await step("switches to 720p and keeps its position", async () => {
+  // One of the two is playing already, depending on the size of the screen.
+  for (const quality of ["1080p", "720p"]) await step(`switches to ${quality} and keeps its position`, async () => {
     await wake(page);
     const before = await position(page);
     const since = Date.now();
     await button(page, /^Quality/).click();
-    await page.getByRole("menuitemradio", { name: "720p" }).click();
+    await page.getByRole("menuitemradio", { name: quality }).click();
     await button(page, "Sources").click();
     const playing = page.getByRole("list", { name: "Sources" }).getByRole("listitem")
       .filter({ hasText: "Playing now" });
-    await ready(playing).toContainText("Alive 720p");
+    await ready(playing).toContainText(`Alive ${quality}`);
     await button(page, "Close").click();
     await sleep(500);
     const expected = before + (Date.now() - since) / 1000;

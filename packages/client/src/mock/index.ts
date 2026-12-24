@@ -530,7 +530,8 @@ export function mockTransport(name: ScenarioName): Transport {
         void seek(command.positionMs);
         return done;
       case "setVolume":
-        setPlayer({ volume: command.percent });
+        // Real players report it a moment later.
+        void wait(100).then(() => setPlayer({ volume: command.percent }));
         return done;
       case "setMuted":
         setPlayer({ muted: command.muted });

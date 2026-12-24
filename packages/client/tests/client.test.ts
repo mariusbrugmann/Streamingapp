@@ -48,6 +48,30 @@ function row(rowId: string, status: CatalogRow["status"]): CatalogRow {
   };
 }
 
+test("the player gets commands one after the other", async () => {
+  const waiting: (() => void)[] = [];
+  const { client, sent } = wire((command) => new Promise((resolve, reject) => {
+    const fails = command.type === "setPaused";
+    waiting.push(() => fails ? reject(new Error("no")) : resolve({ type: "done" }));
+  }));
+  const types = () => sent.map((c) => c.type).filter((type) => type !== "getSnapshot");
+  const all = [client.setPaused(true), client.setVolume(90), client.stop()];
+  const failed = expect(all[0]).rejects.toMatchObject({ code: "internal" });
+  await vi.waitFor(() => expect(types()).toEqual(["setPaused"]));
+  // One that fails does not hold up the rest.
+  waiting.shift()!();
+  await vi.waitFor(() => expect(types()).toEqual(["setPaused", "setVolume"]));
+  // Others do not wait for the player.
+  void client.refreshAddon("a");
+  await vi.waitFor(() => expect(types()).toContain("refreshAddon"));
+  expect(types()).not.toContain("stop");
+  waiting.shift()!();
+  await vi.waitFor(() => expect(types()).toContain("stop"));
+  waiting.pop()!();
+  await failed;
+  await all[2];
+});
+
 test("keeps the newest revision whichever arrives first", async () => {
   const { client, say } = wire(() => {
     say({ type: "streamSessionChanged", session: session("s", 5) });
