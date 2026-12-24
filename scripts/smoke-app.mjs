@@ -100,10 +100,20 @@ async function close() {
   await browser.close();
 }
 
-async function step(name, work) {
+let failures = 0;
+
+/** With `goOn`, the steps after it do not depend on this one. */
+async function step(name, work, { goOn = false } = {}) {
   const started = Date.now();
-  await work();
-  console.log(`ok   ${name} (${Date.now() - started} ms)`);
+  try {
+    await work();
+    console.log(`ok   ${name} (${Date.now() - started} ms)`);
+  } catch (error) {
+    console.log(`FAIL ${name} (${Date.now() - started} ms)`);
+    if (!goOn) throw error;
+    console.log(error);
+    failures++;
+  }
 }
 
 const button = (page, name) => page.getByRole("button", { name, exact: typeof name === "string" });
@@ -391,7 +401,7 @@ try {
       "library libraryRemove film", "player start film", "player pause film", "player start film",
       "player stop film",
     ]);
-  });
+  }, { goOn: true });
 
   await step("closes within 2 s while an addon does not answer", async () => {
     addon.heard.length = 0;
@@ -411,12 +421,12 @@ try {
       width: screen.availWidth, height: screen.availHeight,
     }));
     console.log(JSON.stringify(box));
+    await close();
     expect(box.left).toBeGreaterThanOrEqual(0);
     expect(box.top).toBeGreaterThanOrEqual(0);
     expect(box.right).toBeLessThanOrEqual(box.width);
     expect(box.bottom).toBeLessThanOrEqual(box.height);
-    await close();
-  });
+  }, { goOn: true });
 
   await step("stores no readable address of an addon, video, subtitle or poster", async () => {
     await sleep(2000);
@@ -436,4 +446,4 @@ try {
     for (const line of readFileSync(trace, "utf8").trim().split("\n")) console.log(`TRACE ${line}`);
   }
 }
-process.exit(0);
+process.exit(failures ? 1 : 0);

@@ -9,6 +9,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from 
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 /** Part of the addon's address, like the private keys real addons have there. */
@@ -143,7 +144,7 @@ export async function startAddon(port = 7123) {
       server.close();
     },
   };
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     const path = decodeURIComponent(new URL(request.url, origin).pathname);
     const inside = path.startsWith(`/${KEY}/`) ? path.slice(KEY.length + 1) : "";
     const video = videos[inside.replace(/^\/video\//, "")];
@@ -157,6 +158,9 @@ export async function startAddon(port = 7123) {
     const [, resource, id, action] =
       /^\/(player|library)\/\w+\/(.+)\/action=(\w+).*\.json$/.exec(inside) ?? [];
     if (resource) {
+      // It arrives late, as if from far away, and not at all when the app is gone by then.
+      await sleep(400);
+      if (response.destroyed) return undefined;
       addon.heard.push(`${resource} ${action} ${id}`);
       if (addon.hangs) return undefined;
     }
