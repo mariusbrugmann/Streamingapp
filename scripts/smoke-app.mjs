@@ -113,6 +113,9 @@ async function step(name, work, { goOn = false } = {}) {
     if (!goOn) throw error;
     console.log(error);
     failures++;
+    look(`failed-${failures}`);
+    if (child.exitCode === null) child.kill();
+    await child.ended;
   }
 }
 

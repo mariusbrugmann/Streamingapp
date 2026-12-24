@@ -170,7 +170,7 @@ export async function startAddon(port = 7123) {
       : inside.startsWith("/subtitles/") ? { subtitles } : known[inside] ?? search(inside, all);
     if (addon.offersShort && answer?.streams) {
       answer.streams[0] = {
-        name: "Short 1080p WEB-DL cached", url: `${origin}/${KEY}/video/short.mkv`,
+        name: "Short 720p WEB-DL cached", url: `${origin}/${KEY}/video/short.mkv`,
       };
     }
     response.writeHead(answer ? 200 : 404, { "Content-Type": "application/json" });
