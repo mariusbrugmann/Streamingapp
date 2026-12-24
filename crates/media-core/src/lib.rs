@@ -4,4 +4,7 @@ pub mod input;
 mod json;
 pub mod manifest;
 pub mod model;
+pub mod registry;
+#[cfg(windows)]
+pub mod secrets_windows;
 pub mod transport;
