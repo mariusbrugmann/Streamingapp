@@ -458,7 +458,9 @@ export function mockTransport(name: ScenarioName): Transport {
     if (scenario.startError) throw fail("storage", scenario.startError);
     switch (command.type) {
       case "getSnapshot":
-        return { type: "snapshot", snapshot: { addons, catalogs: catalogs(), player } };
+        return { type: "snapshot", snapshot: {
+          addons, catalogs: catalogs(), player, library: [], continueWatching: [],
+        } };
       case "getHome":
         return { type: "home", rows: rows("home", command.requestId) };
       case "search":
@@ -473,6 +475,14 @@ export function mockTransport(name: ScenarioName): Transport {
         return getCatalog(command.skip, command.kind);
       case "getMeta":
         return getMeta(command.kind, command.id);
+      case "getTitleState": {
+        const { metaKind, metaId } = command;
+        return { type: "titleState", state: { metaKind, metaId, inLibrary: false, videos: {} } };
+      }
+      case "setInLibrary":
+      case "setWatched":
+      case "removeFromContinue":
+        return done;
       case "openStreamSession":
         await wait(scenario.meta === "never" ? Infinity : 100);
         return {

@@ -15,7 +15,9 @@ function wire(answer: Answer) {
     send: async (command) => {
       sent.push(command);
       if (command.type === "getSnapshot") {
-        return { type: "snapshot", snapshot: { addons: [], catalogs: [], player: idlePlayer } };
+        return { type: "snapshot", snapshot: {
+          addons: [], catalogs: [], player: idlePlayer, library: [], continueWatching: [],
+        } };
       }
       return answer(command);
     },

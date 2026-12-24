@@ -1,7 +1,7 @@
 //! Follows playback and saves how far each video was watched.
 
 use std::{
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -12,7 +12,7 @@ use media_core::{
 };
 use tokio::time::Instant;
 
-use crate::lock;
+use crate::{library::Shelf, lock};
 
 /// Playing for less than this is only a look, and changes nothing.
 const COUNTS_AFTER: Duration = Duration::from_secs(30);
@@ -32,6 +32,7 @@ pub struct Watching {
 
 pub struct Recorder {
     library: Library,
+    shelf: Arc<Shelf>,
     sitting: Mutex<Option<Sitting>>,
 }
 
@@ -54,9 +55,10 @@ struct Sitting {
 }
 
 impl Recorder {
-    pub fn new(library: Library) -> Recorder {
+    pub fn new(library: Library, shelf: Arc<Shelf>) -> Recorder {
         Recorder {
             library,
+            shelf,
             sitting: Mutex::default(),
         }
     }
@@ -66,7 +68,7 @@ impl Recorder {
         let mut current = lock(&self.sitting);
         if current.as_ref().map(|s| &s.session_id) != now.session_id.as_ref() {
             if let Some(mut old) = current.take() {
-                old.save(&self.library);
+                self.save(&mut old);
             }
             *current = now.session_id.as_ref().map(|id| {
                 let watching = watching(id).filter(|w| w.info.kind != "tv");
@@ -74,16 +76,20 @@ impl Recorder {
             });
         }
         if let Some(sitting) = current.as_mut().filter(|sitting| !sitting.left)
-            && sitting.take(now)
+            && let Some(tell) = sitting.take(now)
         {
-            sitting.save(&self.library);
+            if tell {
+                self.save(sitting);
+            } else {
+                sitting.save(&self.library);
+            }
         }
     }
 
     /// Saves the last position now. Later news about this sitting no longer counts.
     pub fn leave(&self) {
         if let Some(sitting) = lock(&self.sitting).as_mut().filter(|s| !s.left) {
-            sitting.save(&self.library);
+            self.save(sitting);
             sitting.left = true;
         }
     }
@@ -92,6 +98,16 @@ impl Recorder {
     pub fn begin(&self) {
         self.leave();
         *lock(&self.sitting) = None;
+    }
+
+    /// Also tells the interface, which is not worth doing for every position.
+    fn save(&self, sitting: &mut Sitting) {
+        if sitting.save(&self.library)
+            && let Some(Watching { info, .. }) = &sitting.watching
+        {
+            // It finds out the next time it asks.
+            let _ = self.shelf.changed(&info.kind, &info.id);
+        }
     }
 }
 
@@ -115,8 +131,9 @@ impl Sitting {
         }
     }
 
-    /// Notes what is new, and whether to save it now.
-    fn take(&mut self, now: &PlaybackSnapshot) -> bool {
+    /// Notes what is new. Returns something when it should be saved now, and then whether
+    /// the interface should hear of it.
+    fn take(&mut self, now: &PlaybackSnapshot) -> Option<bool> {
         let at = Instant::now();
         if self.playing {
             self.played += at.duration_since(self.seen_at).min(LONGEST_GAP);
@@ -129,7 +146,8 @@ impl Sitting {
         // Unknown while another source opens, which is about as long.
         self.duration_ms = now.duration_ms.or(self.duration_ms);
         let ended = phase == PlaybackPhase::Ended;
-        let stopped = (now.paused && !self.paused) || (ended && !self.ended);
+        let just_paused = now.paused && !self.paused;
+        let just_ended = ended && !self.ended;
         self.paused = now.paused;
         self.ended = ended;
         self.finished_since = if self.is_finished() {
@@ -141,23 +159,25 @@ impl Sitting {
         let passing = self
             .finished_since
             .is_some_and(|since| at - since < SAVE_EVERY);
-        stopped || (at - self.saved_at >= SAVE_EVERY && !passing)
+        let due = at - self.saved_at >= SAVE_EVERY && !passing;
+        (just_paused || just_ended || due).then_some(just_ended)
     }
 
     fn is_finished(&self) -> bool {
         self.ended || is_finished(self.position_ms, self.duration_ms)
     }
 
-    fn save(&mut self, library: &Library) {
+    /// Returns whether it was worth saving.
+    fn save(&mut self, library: &Library) -> bool {
         let Some(watching) = &self.watching else {
-            return;
+            return false;
         };
         let info = &watching.info;
         let finished = self.is_finished();
         let clip = matches!(info.kind.as_str(), "movie" | "series")
             && self.duration_ms.is_some_and(|all| all < SHORTEST_MS);
         if self.left || clip || (self.played < COUNTS_AFTER && !finished) {
-            return;
+            return false;
         }
         self.saved_at = Instant::now();
         if !self.remembered {
@@ -174,7 +194,7 @@ impl Sitting {
             updated_at: now_ms(),
         };
         // Losing a position is better than disturbing playback.
-        let _ = library.record(&info.kind, &info.id, &state);
+        library.record(&info.kind, &info.id, &state).is_ok()
     }
 }
 

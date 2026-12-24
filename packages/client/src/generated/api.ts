@@ -29,9 +29,13 @@ message: string,
  */
 retryable: boolean, };
 
-export type AppEvent = { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, };
+export type AppEvent = { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, };
 
-export type AppSnapshot = { addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, player: PlayerSnapshot, };
+export type AppSnapshot = { addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, player: PlayerSnapshot, library: Array<LibraryItem>, 
+/**
+ * Newest first.
+ */
+continueWatching: Array<WatchItem>, };
 
 /**
  * A catalog that can be browsed.
@@ -55,7 +59,15 @@ export type Command = { "type": "getSnapshot" } | { "type": "inspectAddon", text
 /**
  * `nextSkip` of the page before, or 0.
  */
-skip: number, } | { "type": "search", requestId: string, text: string, } | { "type": "retryRow", requestId: string, rowId: string, } | { "type": "getMeta", kind: string, id: string, } | { "type": "openStreamSession", metaKind: string, metaId: string, 
+skip: number, } | { "type": "search", requestId: string, text: string, } | { "type": "retryRow", requestId: string, rowId: string, } | { "type": "getMeta", kind: string, id: string, } | { "type": "getTitleState", metaKind: string, metaId: string, } | { "type": "setInLibrary", metaKind: string, metaId: string, 
+/**
+ * Used when no addon has details.
+ */
+name: string, inLibrary: boolean, } | { "type": "setWatched", metaKind: string, metaId: string, 
+/**
+ * Used when no addon has details.
+ */
+name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "openStreamSession", metaKind: string, metaId: string, 
 /**
  * Left out, the addon's suggestion or the first released episode is used.
  */
@@ -96,6 +108,20 @@ export type Inspection = { name: string, version: string, description: string, l
  * Without private parts. Missing for pasted JSON.
  */
 displayUrl: string | null, resources: Array<string>, types: Array<string>, warnings: Array<Warning>, needsConfiguration: boolean, installedAs: string | null, };
+
+export type LibraryItem = { meta: MetaPreview, 
+/**
+ * Milliseconds since 1970.
+ */
+addedAt: number, watchedAt: number | null, progress: Progress, 
+/**
+ * The episode or film to play next, if one is left.
+ */
+nextVideoId: string | null, nextLabel: string | null, 
+/**
+ * How far the next one was watched.
+ */
+watch: WatchState | null, };
 
 export type LoadStatus = "loading" | "ready" | "empty" | "error";
 
@@ -160,6 +186,8 @@ export type PosterShape = "poster" | "square" | "landscape";
 
 export type ProbeState = "none" | "running" | "ok" | "failed";
 
+export type Progress = "new" | "inProgress" | "watched";
+
 /**
  * `"auto"`, `"lower"` or the number of lines.
  */
@@ -175,7 +203,7 @@ export type Reply = { "type": "done" } | { "type": "snapshot", snapshot: AppSnap
 /**
  * Without titles that earlier pages held.
  */
-items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, };
+items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, } | { "type": "titleState", state: TitleState, };
 
 /**
  * Milliseconds since Play was pressed.
@@ -240,6 +268,12 @@ pickedStreamId: string | null, };
 
 export type Tier = "primary" | "backup";
 
+export type TitleState = { metaKind: string, metaId: string, inLibrary: boolean, 
+/**
+ * By video ID. Videos that were never watched are missing.
+ */
+videos: { [key in string]: WatchState }, };
+
 export type Track = { id: number, label: string, language: string | null, selected: boolean, 
 /**
  * `"file"` for tracks inside the video.
@@ -255,3 +289,26 @@ export type Video = { id: string, title: string, season: number | null, episode:
 released: string | null, thumbnail: string | null, overview: string | null, };
 
 export type Warning = "adult" | "p2p" | "insecure";
+
+/**
+ * A video to go on with.
+ */
+export type WatchItem = { meta: MetaPreview, videoId: string, 
+/**
+ * The episode, for example `S2 E4 · Title`.
+ */
+label: string | null, 
+/**
+ * Missing for an episode that was not started yet.
+ */
+watch: WatchState | null, };
+
+export type WatchState = { 
+/**
+ * Zero when there is nothing to resume.
+ */
+positionMs: number, durationMs: number | null, watched: boolean, 
+/**
+ * Milliseconds since 1970.
+ */
+updatedAt: number, };

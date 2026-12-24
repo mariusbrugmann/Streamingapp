@@ -8,8 +8,8 @@ use std::{
 
 use media_core::{
     database::Database,
-    library::{Library, TitleInfo},
-    model::{Meta, PosterShape, StreamSource, Video},
+    library::Library,
+    model::{Meta, StreamSource, Video},
     playback::{
         Engine, OpenTitle, TitleOpener,
         choose::{first_video, previous_video, video_label},
@@ -31,6 +31,7 @@ use crate::{
         PlayingTitle, ProbeState, Reply, StreamItem, StreamKind, StreamSessionView,
     },
     browse::Browser,
+    library::title_info,
     lock, player,
     recorder::{Recorder, Watching},
     text::{clean, clean_without_links, image, runtime},
@@ -130,21 +131,6 @@ impl Show {
     }
 }
 
-impl Show {
-    fn info(&self) -> TitleInfo {
-        let preview = self.meta.as_ref().map(|meta| &meta.preview);
-        TitleInfo {
-            kind: self.kind.clone(),
-            id: self.id.clone(),
-            name: self.name.clone(),
-            release_info: preview.and_then(|p| p.release_info.clone()),
-            poster: preview.and_then(|p| p.poster.clone()),
-            poster_shape: preview.map_or(PosterShape::Poster, |p| p.poster_shape),
-            videos: self.videos().to_vec(),
-        }
-    }
-}
-
 impl Open {
     /// Drops every title that is neither on a page, nor playing, nor about to follow.
     fn tidy(&mut self) {
@@ -210,7 +196,12 @@ impl Titles {
         let open = lock(&self.open);
         let entry = open.entries.get(session_id)?;
         Some(Watching {
-            info: entry.show.info(),
+            info: title_info(
+                &entry.show.kind,
+                &entry.show.id,
+                &entry.show.name,
+                entry.show.meta.as_deref(),
+            ),
             has_details: entry.show.meta.is_some(),
             video_id: entry.video_id.clone(),
         })

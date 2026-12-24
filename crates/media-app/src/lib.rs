@@ -6,6 +6,7 @@
 mod addons;
 pub mod api;
 mod browse;
+mod library;
 mod player;
 mod recorder;
 mod sessions;
@@ -31,6 +32,7 @@ use crate::{
     addons::Addons,
     api::{AppError, AppEvent, AppSnapshot, Command, Reply},
     browse::{Browser, Page},
+    library::Shelf,
     recorder::Recorder,
     sessions::{Sessions, Titles},
 };
@@ -53,6 +55,7 @@ type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
 pub struct App {
     addons: Arc<Addons>,
     browser: Arc<Browser>,
+    shelf: Arc<Shelf>,
     sessions: Sessions,
 }
 
@@ -87,24 +90,36 @@ impl App {
             library.clone(),
             emit.clone(),
         ));
-        let recorder = Arc::new(Recorder::new(library));
+        let shelf = Arc::new(Shelf::new(
+            library.clone(),
+            browser.clone(),
+            services.database.clone(),
+            emit.clone(),
+        ));
+        let recorder = Arc::new(Recorder::new(library.clone(), shelf.clone()));
         player::report(&engine, titles.clone(), recorder.clone(), emit);
         Ok(App {
             sessions: Sessions::new(titles, browser.clone(), engine, recorder, services.database)?,
             addons,
             browser,
+            shelf,
         })
     }
 
     pub async fn dispatch(&self, command: Command) -> Result<Reply, AppError> {
         match command {
-            Command::GetSnapshot => Ok(Reply::Snapshot {
-                snapshot: AppSnapshot {
-                    addons: self.addons.items()?,
-                    catalogs: self.addons.catalogs()?,
-                    player: self.sessions.player(),
-                },
-            }),
+            Command::GetSnapshot => {
+                let (library, continue_watching) = self.shelf.items()?;
+                Ok(Reply::Snapshot {
+                    snapshot: AppSnapshot {
+                        addons: self.addons.items()?,
+                        catalogs: self.addons.catalogs()?,
+                        player: self.sessions.player(),
+                        library,
+                        continue_watching,
+                    },
+                })
+            }
             Command::InspectAddon { text } => self.addons.inspect(&text).await,
             Command::InstallAddon { text } => self.addons.install(&text).await,
             Command::UpdateAddon { install_id, patch } => self.addons.update(&install_id, patch),
@@ -131,7 +146,40 @@ impl App {
             }
             Command::Search { request_id, text } => self.browser.search(request_id, &text),
             Command::RetryRow { request_id, row_id } => self.browser.retry(&request_id, &row_id),
-            Command::GetMeta { kind, id } => self.browser.meta(&kind, &id).await,
+            Command::GetMeta { kind, id } => {
+                let reply = self.browser.meta(&kind, &id).await?;
+                self.shelf.described(&kind, &id).await?;
+                Ok(reply)
+            }
+            Command::GetTitleState { meta_kind, meta_id } => Ok(Reply::TitleState {
+                state: self.shelf.title_state(&meta_kind, &meta_id)?,
+            }),
+            Command::SetInLibrary {
+                meta_kind,
+                meta_id,
+                name,
+                in_library,
+            } => {
+                let shelf = &self.shelf;
+                shelf
+                    .set_in_library(&meta_kind, &meta_id, &name, in_library)
+                    .await
+            }
+            Command::SetWatched {
+                meta_kind,
+                meta_id,
+                name,
+                video_ids,
+                watched,
+            } => {
+                let shelf = &self.shelf;
+                shelf
+                    .set_watched(&meta_kind, &meta_id, &name, &video_ids, watched)
+                    .await
+            }
+            Command::RemoveFromContinue { meta_kind, meta_id } => {
+                self.shelf.remove_from_continue(&meta_kind, &meta_id)
+            }
             command => self.sessions.dispatch(command).await,
         }
     }

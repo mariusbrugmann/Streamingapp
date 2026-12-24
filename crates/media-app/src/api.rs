@@ -2,6 +2,8 @@
 //!
 //! The TypeScript side is generated from this file by `cargo test -p media-app`.
 
+use std::collections::BTreeMap;
+
 use media_core::{
     database::DatabaseError,
     history,
@@ -159,6 +161,32 @@ pub enum Command {
         kind: String,
         id: String,
     },
+    /// Whether a title is in the library, and what was watched of it.
+    GetTitleState {
+        meta_kind: String,
+        meta_id: String,
+    },
+    SetInLibrary {
+        meta_kind: String,
+        meta_id: String,
+        /// Used when no addon has details.
+        name: String,
+        in_library: bool,
+    },
+    /// Marks episodes, or a film by its own ID. Unmarking also forgets the position.
+    SetWatched {
+        meta_kind: String,
+        meta_id: String,
+        /// Used when no addon has details.
+        name: String,
+        video_ids: Vec<String>,
+        watched: bool,
+    },
+    /// Until the title is watched again.
+    RemoveFromContinue {
+        meta_kind: String,
+        meta_id: String,
+    },
     /// Starts collecting sources.
     OpenStreamSession {
         meta_kind: String,
@@ -292,6 +320,9 @@ pub enum Reply {
     Session {
         session: StreamSessionView,
     },
+    TitleState {
+        state: TitleState,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -321,6 +352,14 @@ pub enum AppEvent {
         request_id: String,
         group: CatalogRow,
     },
+    /// Not sent for every saved position, only when a video is left or something is marked.
+    LibraryChanged {
+        library: Vec<LibraryItem>,
+        continue_watching: Vec<WatchItem>,
+    },
+    TitleStateChanged {
+        state: TitleState,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -330,6 +369,81 @@ pub struct AppSnapshot {
     pub addons: Vec<AddonItem>,
     pub catalogs: Vec<CatalogInfo>,
     pub player: PlayerSnapshot,
+    pub library: Vec<LibraryItem>,
+    /// Newest first.
+    pub continue_watching: Vec<WatchItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct WatchState {
+    /// Zero when there is nothing to resume.
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub watched: bool,
+    /// Milliseconds since 1970.
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct TitleState {
+    pub meta_kind: String,
+    pub meta_id: String,
+    pub in_library: bool,
+    /// By video ID. Videos that were never watched are missing.
+    pub videos: BTreeMap<String, WatchState>,
+}
+
+/// A video to go on with.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct WatchItem {
+    pub meta: MetaPreview,
+    pub video_id: String,
+    /// The episode, for example `S2 E4 · Title`.
+    pub label: Option<String>,
+    /// Missing for an episode that was not started yet.
+    pub watch: Option<WatchState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct LibraryItem {
+    pub meta: MetaPreview,
+    /// Milliseconds since 1970.
+    pub added_at: i64,
+    pub watched_at: Option<i64>,
+    pub progress: Progress,
+    /// The episode or film to play next, if one is left.
+    pub next_video_id: Option<String>,
+    pub next_label: Option<String>,
+    /// How far the next one was watched.
+    pub watch: Option<WatchState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum Progress {
+    New,
+    InProgress,
+    /// Every released episode, apart from specials.
+    Watched,
+}
+
+impl From<media_core::watching::Progress> for Progress {
+    fn from(progress: media_core::watching::Progress) -> Progress {
+        match progress {
+            media_core::watching::Progress::New => Progress::New,
+            media_core::watching::Progress::InProgress => Progress::InProgress,
+            media_core::watching::Progress::Watched => Progress::Watched,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

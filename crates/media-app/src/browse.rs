@@ -418,7 +418,7 @@ fn previews(all: &[model::MetaPreview]) -> Vec<MetaPreview> {
         .collect()
 }
 
-fn preview(item: &model::MetaPreview) -> MetaPreview {
+pub fn preview(item: &model::MetaPreview) -> MetaPreview {
     MetaPreview {
         id: item.id.clone(),
         kind: item.kind.clone(),

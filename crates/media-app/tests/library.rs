@@ -5,14 +5,16 @@ mod common;
 use std::{path::Path, sync::Arc, time::Duration};
 
 use common::{FakeBox, Rig, play::*, rig, rig_in};
-use media_app::api::{PlayerPhase, StreamPhase};
+use media_app::api::{AppEvent, LibraryItem, PlayerPhase, Progress, Reply, StreamPhase, WatchItem};
 use media_core::{
     database::Database,
-    library::{Library, WatchState},
+    library::{Library, TitleInfo, WatchState},
+    model::PosterShape,
     player::{FailReason, PlayerEvent},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
+use wiremock::ResponseTemplate;
 
 /// What is on disk about one video.
 fn saved(dir: &TempDir, kind: &str, id: &str, video_id: &str) -> Option<WatchState> {
@@ -223,10 +225,18 @@ async fn the_next_episode_gets_its_own_position() {
     let r = rig();
     let _addon = library(&r).await;
     start(&r, "series", "s").await;
-    r.watch(5950, 5999).await;
+    r.watch(5000, 5040).await;
+    // The next episode is prepared near the end, and its addon needs a running clock.
+    tokio::time::resume();
+    r.take_events();
+    r.say(PlayerEvent::Position {
+        load_id: 1,
+        seconds: 5999.0,
+    });
     r.say(PlayerEvent::Ended { load_id: 1 });
     player(&r, |p| p.phase == PlayerPhase::Ended).await;
-    tokio::time::resume();
+    // The lists know at once, not only when the player is closed.
+    assert_eq!(heard(&r)[0].1[0].video_id, "s2");
     r.ok(json!({"type": "playNext"})).await;
     player(&r, |p| p.phase == PlayerPhase::Opening).await;
     tokio::time::pause();
@@ -281,4 +291,252 @@ async fn a_failed_source_does_not_lose_the_position() {
     player(&r, |p| p.phase == PlayerPhase::Failed).await;
     stop(&r).await;
     assert_eq!(seconds(saved(&r.dir, "movie", "m", "m")), 100);
+}
+
+const FILM: &str = r#"{"metaKind": "movie", "metaId": "m"}"#;
+
+/// A command about the film or the series.
+fn about(command: &str, series: bool, more: Value) -> Value {
+    let mut all: Value = serde_json::from_str(FILM).unwrap();
+    if series {
+        all = json!({"metaKind": "series", "metaId": "s"});
+    }
+    all["type"] = json!(command);
+    for (key, value) in more.as_object().unwrap() {
+        all[key] = value.clone();
+    }
+    all
+}
+
+async fn add(r: &Rig, series: bool, in_library: bool) {
+    let more = json!({"name": "Known name", "inLibrary": in_library});
+    r.ok(about("setInLibrary", series, more)).await;
+}
+
+async fn mark(r: &Rig, ids: &[&str], watched: bool) {
+    let more = json!({"name": "Known name", "videoIds": ids, "watched": watched});
+    r.ok(about("setWatched", true, more)).await;
+}
+
+/// Every time the interface heard of a new library: its titles, and what to continue.
+fn heard(r: &Rig) -> Vec<(Vec<LibraryItem>, Vec<WatchItem>)> {
+    let events = r.take_events().into_iter();
+    events
+        .filter_map(|event| match event {
+            AppEvent::LibraryChanged {
+                library,
+                continue_watching,
+            } => Some((library, continue_watching)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn adding_and_removing() {
+    let r = rig();
+    let _addon = library(&r).await;
+    add(&r, false, true).await;
+    let changes = heard(&r);
+    assert_eq!(changes.len(), 1);
+    let item = &changes[0].0[0];
+    assert_eq!(
+        (item.meta.name.as_str(), item.progress),
+        ("Film", Progress::New)
+    );
+    let now = r.snapshot().await;
+    assert_eq!(
+        (&now.library, &now.continue_watching),
+        (&changes[0].0, &vec![])
+    );
+    let state = about("getTitleState", false, json!({}));
+    assert!(matches!(r.ok(state).await, Reply::TitleState { state } if state.in_library));
+    add(&r, false, false).await;
+    assert!(heard(&r)[0].0.is_empty() && r.snapshot().await.library.is_empty());
+}
+
+#[tokio::test]
+async fn a_title_survives_its_addon() {
+    let r = rig();
+    let _addon = library(&r).await;
+    add(&r, true, true).await;
+    let before = r.snapshot().await.library;
+    let id = r.addons().await[0].install_id.clone();
+    r.ok(json!({"type": "removeAddon", "installId": id})).await;
+    let dir = r.dir.clone();
+    drop(r);
+    let r = rig_in(dir);
+    let item = r.snapshot().await.library.remove(0);
+    assert_eq!(item, before[0]);
+    assert_eq!(item.meta.name, "Series");
+    assert_eq!(item.next_label.as_deref(), Some("S1 E1 · Part s1"));
+    add(&r, true, false).await;
+    assert!(r.snapshot().await.library.is_empty());
+}
+
+#[tokio::test]
+async fn works_without_details() {
+    let r = rig();
+    let addon = library(&r).await;
+    addon
+        .answer("/meta/movie/m.json", ResponseTemplate::new(500))
+        .await;
+    add(&r, false, true).await;
+    assert_eq!(r.snapshot().await.library[0].meta.name, "Known name");
+}
+
+#[tokio::test]
+async fn marking_a_season() {
+    let r = rig();
+    let _addon = library(&r).await;
+    mark(&r, &["s1", "s2"], true).await;
+    let events = r.take_events();
+    let states: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AppEvent::TitleStateChanged { state } => Some(state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states.len(), 1);
+    assert_eq!(
+        (states[0].meta_id.as_str(), states[0].in_library),
+        ("s", false)
+    );
+    let watched: Vec<_> = states[0]
+        .videos
+        .iter()
+        .map(|(id, w)| (id.as_str(), w.watched))
+        .collect();
+    assert_eq!(watched, [("s1", true), ("s2", true)]);
+    // Everything released was watched, so there is nothing to continue.
+    assert!(r.snapshot().await.continue_watching.is_empty());
+    mark(&r, &["s2"], false).await;
+    let next = &r.snapshot().await.continue_watching[0];
+    assert_eq!(
+        (next.video_id.as_str(), next.label.as_deref()),
+        ("s2", Some("S1 E2 · Part s2"))
+    );
+    assert_eq!(next.watch, None);
+}
+
+#[tokio::test]
+async fn stopping_moves_a_title_to_the_front() {
+    let r = rig();
+    let _addon = library(&r).await;
+    mark(&r, &["s1"], true).await;
+    start(&r, "movie", "m").await;
+    r.watch(1, 40).await;
+    assert_eq!(r.snapshot().await.continue_watching.len(), 2);
+    r.take_events();
+    stop(&r).await;
+    let changes = heard(&r);
+    let ids: Vec<_> = changes[0]
+        .1
+        .iter()
+        .map(|item| item.meta.id.as_str())
+        .collect();
+    assert_eq!((changes.len(), ids), (1, vec!["m", "s"]));
+    let watch = changes[0].1[0].watch.as_ref().unwrap();
+    assert_eq!(
+        (watch.position_ms, watch.duration_ms),
+        (40_000, Some(6_000_000))
+    );
+}
+
+#[tokio::test]
+async fn removing_from_continue_keeps_the_position() {
+    let r = rig();
+    let _addon = library(&r).await;
+    watched_to(&r, 60).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    r.ok(about("removeFromContinue", false, json!({}))).await;
+    assert!(r.snapshot().await.continue_watching.is_empty());
+    assert_eq!(seconds(saved(&r.dir, "movie", "m", "m")), 60);
+}
+
+#[tokio::test]
+async fn new_episodes_appear() {
+    let r = rig();
+    let addon = library(&r).await;
+    mark(&r, &["s1", "s2"], true).await;
+    let videos: Vec<Value> = [1, 2, 3]
+        .iter()
+        .map(|n| json!({"id": format!("s{n}"), "season": 1, "episode": n, "title": "New"}))
+        .collect();
+    let series = json!({"id": "s", "type": "series", "name": "Series", "videos": videos});
+    addon
+        .reply("/meta/series/s.json", json!({"meta": series}))
+        .await;
+    tokio::time::pause();
+    // Until then the earlier reply is used again.
+    tokio::time::advance(Duration::from_secs(301)).await;
+    tokio::time::resume();
+    r.take_events();
+    r.ok(json!({"type": "getMeta", "kind": "series", "id": "s"}))
+        .await;
+    let changes = heard(&r);
+    assert_eq!(
+        (changes.len(), changes[0].1[0].video_id.as_str()),
+        (1, "s3")
+    );
+    // The same again is no news.
+    r.ok(json!({"type": "getMeta", "kind": "series", "id": "s"}))
+        .await;
+    assert!(heard(&r).is_empty());
+}
+
+#[tokio::test]
+async fn saving_does_not_flood() {
+    let r = rig();
+    let _addon = library(&r).await;
+    start(&r, "movie", "m").await;
+    r.take_events();
+    r.watch(1, 60).await;
+    assert!(heard(&r).is_empty());
+}
+
+#[tokio::test]
+async fn at_most_50_to_continue_and_text_is_cleaned() {
+    let r = rig();
+    let db = Database::open(&Path::new(r.dir.path()).join("app.db")).unwrap();
+    let store = Library::new(db, Arc::new(FakeBox));
+    for n in 0..60 {
+        let id = format!("f{n}");
+        store
+            .remember(&TitleInfo {
+                kind: "movie".into(),
+                id: id.clone(),
+                name: "Odd\u{202e} name\u{7}".into(),
+                release_info: None,
+                poster: Some("file:///x.png".into()),
+                poster_shape: PosterShape::Poster,
+                videos: Vec::new(),
+            })
+            .unwrap();
+        let state = WatchState {
+            video_id: id.clone(),
+            position_ms: 1000,
+            duration_ms: None,
+            watched: false,
+            updated_at: n,
+        };
+        store.record("movie", &id, &state).unwrap();
+    }
+    let items = r.snapshot().await.continue_watching;
+    assert_eq!((items.len(), items[0].video_id.as_str()), (50, "f59"));
+    assert_eq!(
+        (items[0].meta.name.as_str(), &items[0].meta.poster),
+        ("Odd name", &None)
+    );
+}
+
+#[tokio::test]
+async fn a_series_opens_at_the_right_episode() {
+    let r = rig();
+    let _addon = library(&r).await;
+    mark(&r, &["s1"], true).await;
+    assert_eq!(open(&r, "series", "s", None).await.video_id, "s2");
+    // Asking for one still wins.
+    assert_eq!(open(&r, "series", "s", Some("s1")).await.video_id, "s1");
 }
