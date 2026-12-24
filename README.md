@@ -4,8 +4,11 @@ A Windows media client for the open [Stremio addon protocol](https://github.com/
 
 **It ships empty.** There are no bundled addons, suggested addons, scrapers or content. You install the addons you choose and are responsible for what you use them for.
 
-**Status:** early development. There is no usable app yet. What exists:
+**Status:** early development. The Windows app can install addons, browse, search and play direct links, with quality switching and automatic next episode. It has no installer, library, torrents or settings page yet. The [checklist](docs/app/checklist.md) describes how to try it.
 
+- `apps/desktop`: the Windows app: the interface (`ui`) and its window (`src-tauri`)
+- `packages/client`: everything the interface can ask for, in TypeScript, with a mock
+- `crates/media-app`: joins the parts below behind that client
 - `crates/media-core`: installs addons, asks them for sources in parallel, filters and ranks the results, starts the best one and falls back when it fails
 - `crates/player-mpv`: playback through mpv
 - `crates/addon-cli`: a command-line tool for trying addons
@@ -27,6 +30,20 @@ cargo run -p addon-cli -- streams movie tt1254207 --primary https://addon.exampl
 
 Configured addon links often contain private keys. To keep them out of your shell history, put them in the `ADDON_PRIMARY` and `ADDON_BACKUP` environment variables, separated by spaces.
 
+## Work on the interface
+
+Needs [Node.js](https://nodejs.org) 22. This runs the interface in a browser with invented data, on any system:
+
+```bash
+npm install
+```
+
+```bash
+npm run dev -w apps/desktop/ui
+```
+
+A menu in the corner switches between situations such as an addon that is offline. To replace the design, change or replace `apps/desktop/ui`; it uses only `@app/client`, so nothing else has to change. The [interface breakdown](docs/superpowers/specs/2026-12-24-ui-ux-breakdown.md) lists every screen, state and command.
+
 ## Build and test
 
 Tests for `player-mpv` need Linux with `libmpv-dev` and `ffmpeg`.
@@ -34,6 +51,16 @@ Tests for `player-mpv` need Linux with `libmpv-dev` and `ffmpeg`.
 ```bash
 cargo test
 ```
+
+```bash
+npm test
+```
+
+```bash
+npm run test:ui
+```
+
+`scripts/smoke-app.mjs` works the finished app on Windows. The [Windows app workflow](.github/workflows/windows-app.yml) shows how the app is built.
 
 To measure how quickly a tested link starts:
 

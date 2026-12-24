@@ -1,0 +1,71 @@
+name: Windows app
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - apps/desktop/**
+      - crates/**
+      - packages/**
+      - scripts/**
+      - docs/app/checklist.md
+      - package-lock.json
+      - Cargo.lock
+      - .github/workflows/windows-app.yml
+permissions:
+  contents: read
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      # So the app runs on PCs without the Visual C++ runtime.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: rustup toolchain install 1.97 --profile minimal && rustup default 1.97
+      - uses: Swatinem/rust-cache@v2
+      - name: Get mpv
+        run: >-
+          ./scripts/fetch-mpv.ps1
+          -Url https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-24-af4a2cd749/mpv-dev-x86_64-20261224-git-af4a2cd749.7z
+          -Sha256 ead8b771123d1b2178dd9ecf5d6967b568e021f3be1a6fee94f2d7110e85fa43
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Build the interface
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit 1 }
+          npm run build
+      - name: Build the app
+        run: |
+          $env:LIB = "$pwd\vendor\mpv;$env:LIB"
+          $env:PATH = "$pwd\vendor\mpv;$env:PATH"
+          cargo test --release -p desktop
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --release -p desktop
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Collect files
+        run: |
+          New-Item -ItemType Directory streamingapp | Out-Null
+          Copy-Item target/release/streamingapp.exe, vendor/mpv/libmpv-2.dll, vendor/mpv/mpv-build.txt, LICENSE, docs/app/checklist.md streamingapp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: streamingapp
+          path: streamingapp
+      - name: Try it
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Out-Null }
+          node scripts/smoke-app.mjs streamingapp/streamingapp.exe screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-screenshots
+          path: screenshots
+          if-no-files-found: ignore
