@@ -79,6 +79,8 @@ pub struct RankContext {
     pub display_height: u16,
     pub runtime: Option<Duration>,
     pub throughput_mbps: Option<f64>,
+    /// Sources in this group match the previous episode's release.
+    pub preferred_binge_group: Option<String>,
     pub filters: Filters,
 }
 
@@ -104,6 +106,8 @@ pub struct Candidate {
     pub addon_names: Vec<String>,
     pub tier: Tier,
     pub addon_order: i64,
+    /// Whether at least one of the addons lets the app test its links.
+    pub allow_probe: bool,
     pub probe: Probe,
     /// Recent time to first frame for this addon and host.
     pub history_ms: Option<u32>,
@@ -378,6 +382,8 @@ fn sort_key(r: &Ranked, ctx: &RankContext) -> impl Ord + use<> {
         ),
         (
             distance,
+            ctx.preferred_binge_group.is_some()
+                && c.stream.binge_group != ctx.preferred_binge_group,
             missing_filtered_value(r, &ctx.filters),
             language,
             c.tier,
@@ -436,6 +442,7 @@ mod tests {
             addon_names: vec!["A".into()],
             tier: Tier::Primary,
             addon_order: 1,
+            allow_probe: true,
             probe: Probe::None,
             history_ms: Some(history_ms),
         }
@@ -453,6 +460,7 @@ mod tests {
             display_height: 2160,
             runtime: Some(Duration::from_secs(7200)),
             throughput_mbps: None,
+            preferred_binge_group: None,
             filters: Filters::default(),
         }
     }

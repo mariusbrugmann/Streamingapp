@@ -1,144 +1,20 @@
 //! Runs on Tokio's paused clock, so the seconds here take no real time.
 
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
+mod common;
 
-use async_trait::async_trait;
+use std::{sync::atomic::Ordering, time::Duration};
+
+use common::*;
 use media_core::{
-    input::parse_input,
-    manifest::Manifest,
-    ranking::{Filters, Quality, RankContext},
-    registry::{InstalledAddon, Tier},
-    router::{AddonStatus, Phase, RouterAddon, SessionSnapshot, StreamRouter, StreamSession},
-    transport::{Reply, Request, Transport, TransportError},
+    ranking::{Quality, RankContext},
+    registry::Tier,
+    router::{AddonStatus, Phase, StreamRouter},
+    transport::TransportError,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::time::{Instant, sleep};
 
 const HASH: &str = "abcdef0123456789abcdef0123456789abcdef01";
-
-struct Fake {
-    delay: Duration,
-    reply: Result<Value, TransportError>,
-    max_age: Option<Duration>,
-    calls: AtomicUsize,
-    finished: AtomicUsize,
-}
-
-#[async_trait]
-impl Transport for Fake {
-    async fn manifest(&self) -> Result<Manifest, TransportError> {
-        unreachable!("the router never asks for a manifest")
-    }
-
-    async fn get(&self, request: &Request) -> Result<Reply, TransportError> {
-        assert_eq!(request, &Request::new("stream", "movie", "tt1"));
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        sleep(self.delay).await;
-        self.finished.fetch_add(1, Ordering::SeqCst);
-        Ok(Reply {
-            body: self.reply.clone()?,
-            max_age: self.max_age,
-        })
-    }
-}
-
-fn fake(delay_ms: u64, reply: Result<Value, TransportError>) -> Arc<Fake> {
-    fake_with_age(delay_ms, reply, None)
-}
-
-fn fake_with_age(
-    delay_ms: u64,
-    reply: Result<Value, TransportError>,
-    max_age: Option<Duration>,
-) -> Arc<Fake> {
-    Arc::new(Fake {
-        delay: Duration::from_millis(delay_ms),
-        reply,
-        max_age,
-        calls: AtomicUsize::new(0),
-        finished: AtomicUsize::new(0),
-    })
-}
-
-fn streams(names: &[&str]) -> Result<Value, TransportError> {
-    let list: Vec<Value> = names
-        .iter()
-        .map(|name| {
-            let path = name.replace(' ', "-");
-            json!({"name": name, "url": format!("https://cdn.example/{path}")})
-        })
-        .collect();
-    Ok(json!({ "streams": list }))
-}
-
-fn addon(id: &str, tier: Tier, transport: &Arc<Fake>) -> RouterAddon {
-    let manifest = json!({"id": "x", "name": id, "types": ["movie"], "resources": ["stream"]});
-    RouterAddon {
-        addon: InstalledAddon {
-            install_id: id.to_owned(),
-            input: parse_input(&format!("https://{id}.example")).unwrap(),
-            manifest: Manifest::from_value(&manifest).unwrap(),
-            enabled: true,
-            tier,
-            order: 1,
-            timeout: tier.default_timeout(),
-            allow_probe: true,
-            share_playback: false,
-            share_library: false,
-        },
-        transport: transport.clone(),
-    }
-}
-
-fn context() -> RankContext {
-    RankContext {
-        quality: Quality::Auto,
-        display_height: 1080,
-        runtime: None,
-        throughput_mbps: None,
-        filters: Filters::default(),
-    }
-}
-
-fn open(addons: Vec<RouterAddon>) -> StreamSession {
-    StreamRouter::new().open("movie", "tt1", addons, context())
-}
-
-async fn until(
-    session: &StreamSession,
-    wanted: impl Fn(&SessionSnapshot) -> bool,
-) -> SessionSnapshot {
-    let mut updates = session.updates();
-    tokio::time::timeout(Duration::from_secs(30), updates.wait_for(|s| wanted(s)))
-        .await
-        .expect("the session never reached the expected state")
-        .unwrap()
-        .clone()
-}
-
-async fn finished(session: &StreamSession) -> SessionSnapshot {
-    until(session, |s| s.phase == Phase::Complete).await
-}
-
-fn status(snapshot: &SessionSnapshot, id: &str) -> AddonStatus {
-    let addon = snapshot.addons.iter().find(|a| a.install_id == id);
-    addon.unwrap().status
-}
-
-fn names(snapshot: &SessionSnapshot) -> Vec<&str> {
-    snapshot
-        .streams
-        .iter()
-        .map(|r| r.candidate.stream.name.as_deref().unwrap_or(""))
-        .collect()
-}
-
 const GOOD: [&str; 3] = ["⚡ 1080p a", "1080p b", "1080p c"];
 
 #[tokio::test(start_paused = true)]

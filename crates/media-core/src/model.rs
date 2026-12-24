@@ -30,6 +30,16 @@ pub enum StreamSource {
     },
 }
 
+impl StreamSource {
+    /// The server a direct link points to.
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            StreamSource::Direct { url, .. } => url.host_str(),
+            _ => None,
+        }
+    }
+}
+
 /// Stream addresses and headers can carry private keys, so only hosts are printed.
 impl fmt::Debug for StreamSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

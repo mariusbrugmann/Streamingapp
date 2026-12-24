@@ -18,6 +18,7 @@ use tokio::{
 };
 
 use crate::{
+    history::StartHistory,
     model::{RawStream, StreamSource, parse_streams},
     ranking::{Candidate, Probe, RankContext, Ranked, rank},
     registry::{InstalledAddon, Tier},
@@ -106,12 +107,14 @@ impl Cache {
 #[derive(Default)]
 pub struct StreamRouter {
     cache: Arc<Cache>,
+    history: Option<StartHistory>,
 }
 
 enum Command {
     LoadRemaining,
     Retry(String),
     SetContext(Box<RankContext>),
+    SetProbe(String, Probe),
 }
 
 /// The sources for one video. Dropping it cancels every request still running.
@@ -123,6 +126,14 @@ pub struct StreamSession {
 impl StreamRouter {
     pub fn new() -> StreamRouter {
         StreamRouter::default()
+    }
+
+    /// Also estimates start times from earlier ones.
+    pub fn with_history(history: StartHistory) -> StreamRouter {
+        StreamRouter {
+            history: Some(history),
+            ..StreamRouter::default()
+        }
     }
 
     /// Must be called inside a Tokio runtime. The addon list is fixed from here on, so
@@ -146,6 +157,9 @@ impl StreamRouter {
             ctx,
             ids: RandomState::new(),
             cache: self.cache.clone(),
+            history: self.history.clone(),
+            past_starts: HashMap::new(),
+            probes: HashMap::new(),
             tasks: JoinSet::new(),
             may_skip: true,
             enough: false,
@@ -177,6 +191,10 @@ impl StreamSession {
     /// Filters and orders again without asking any addon.
     pub fn set_context(&self, ctx: RankContext) {
         self.send(Command::SetContext(Box::new(ctx)));
+    }
+
+    pub(crate) fn set_probe(&self, stream_id: &str, probe: Probe) {
+        self.send(Command::SetProbe(stream_id.to_owned(), probe));
     }
 
     fn send(&self, command: Command) {
@@ -266,6 +284,10 @@ struct Worker {
     /// Randomly keyed, so stream IDs reveal nothing about the address behind them.
     ids: RandomState,
     cache: Arc<Cache>,
+    history: Option<StartHistory>,
+    /// Looked up once per addon and host.
+    past_starts: HashMap<(String, String), Option<u32>>,
+    probes: HashMap<String, Probe>,
     tasks: JoinSet<FetchResult>,
     may_skip: bool,
     enough: bool,
@@ -310,10 +332,14 @@ impl Worker {
                     self.start(index, false);
                 }
             }
+            Command::SetProbe(stream_id, probe) => {
+                self.probes.insert(stream_id, probe);
+            }
             Command::SetContext(ctx) => {
                 self.ctx = *ctx;
                 // What was enough for one quality may not be for another.
-                self.enough = self.has_enough(&rank(self.candidates(), &self.ctx));
+                let candidates = self.candidates();
+                self.enough = self.has_enough(&rank(candidates, &self.ctx));
                 if !self.enough {
                     self.start_skipped();
                 }
@@ -443,7 +469,7 @@ impl Worker {
     }
 
     /// Merges sources offered by several addons, keeping the best-placed addon's text.
-    fn candidates(&self) -> Vec<Candidate> {
+    fn candidates(&mut self) -> Vec<Candidate> {
         let mut slots: Vec<&Slot> = self.slots.iter().collect();
         slots.sort_by_key(|slot| (slot.addon.tier, slot.addon.order));
 
@@ -455,22 +481,31 @@ impl Worker {
                 let identity = identity(stream, &addon.install_id, number);
                 if let Some(&place) = places.get(&identity) {
                     let known: &mut Candidate = &mut candidates[place];
+                    known.allow_probe |= addon.allow_probe;
                     if !known.install_ids.contains(&addon.install_id) {
                         known.install_ids.push(addon.install_id.clone());
                         known.addon_names.push(addon.manifest.name.clone());
                     }
                     continue;
                 }
+                let stream_id = format!("{:016x}", self.ids.hash_one(&identity));
                 candidates.push(Candidate {
-                    stream_id: format!("{:016x}", self.ids.hash_one(&identity)),
+                    probe: self.probes.get(&stream_id).copied().unwrap_or_default(),
+                    history_ms: self.history.as_ref().and_then(|history| {
+                        let host = stream.source.host()?.to_owned();
+                        *self
+                            .past_starts
+                            .entry((addon.install_id.clone(), host))
+                            .or_insert_with_key(|(id, host)| history.expected_ms(id, host))
+                    }),
+                    allow_probe: addon.allow_probe,
+                    stream_id,
                     stream: stream.clone(),
                     facts: read_facts(stream),
                     install_ids: vec![addon.install_id.clone()],
                     addon_names: vec![addon.manifest.name.clone()],
                     tier: addon.tier,
                     addon_order: addon.order,
-                    probe: Probe::None,
-                    history_ms: None,
                 });
                 places.insert(identity, candidates.len() - 1);
             }
