@@ -1,0 +1,33 @@
+[package]
+name = "media-core"
+description = "Stremio addon protocol client: addons, parallel stream lookup and ranking"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+getrandom = "0.4.4"
+hmac = "0.13.0"
+percent-encoding = "2.3"
+regex = "1"
+reqwest = { version = "0.13", features = ["gzip", "brotli"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11.3"
+thiserror = "2.0"
+tokio = { version = "1.55", features = ["macros", "rt", "sync", "time"] }
+url = "2.5"
+uuid = { version = "1.30.0", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.55", features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
+wiremock = "0.6"
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

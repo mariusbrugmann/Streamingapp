@@ -1,0 +1,8 @@
+/target/
+/vendor/mpv/
+node_modules/
+.superpowers/
+apps/*/src-tauri/gen/
+apps/desktop/ui/dist*/
+test-results/
+playwright-report/

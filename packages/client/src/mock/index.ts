@@ -1,0 +1,739 @@
+import type { Transport } from "../client.ts";
+import type {
+  AddonItem, AppError, AppEvent, CatalogRow, Command, ErrorCode, Filters, Inspection, MetaPreview,
+  PlayerSnapshot, Quality, Reply, StreamSession, Track, Warning,
+} from "../generated/api.ts";
+import { idlePlayer, noFilters } from "../store.ts";
+import { ADDONS, EPISODES, SOURCES, addon, details, series, title, titles } from "./data.ts";
+import { Shelf } from "./shelf.ts";
+import {
+  CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, REOPENING, scenarios, type RowPlan, type ScenarioName,
+  type SourcePlan,
+} from "./scenarios.ts";
+
+const ALSO = "Also offered by another addon under a much longer name than usual";
+/** A start that worked. */
+const STARTED = { chosenMs: 200, loadSentMs: 210, openedMs: 450, firstFrameMs: 700, attempts: 1 };
+
+export { scenarios, type Scenario, type ScenarioName } from "./scenarios.ts";
+
+/** Hosts the install box treats specially; any other address works. */
+export const installHosts = {
+  slow: "https://slow.example/manifest.json",
+  offline: "https://offline.example/manifest.json",
+  notAddon: "https://website.example/manifest.json",
+  needsSettings: "https://settings.example/manifest.json",
+};
+
+const FILM_MS = 6_720_000;
+const TICK_MS = 250;
+
+function fail(code: ErrorCode, message: string, retryable = false): AppError {
+  return { code, message, retryable };
+}
+
+const wait = (ms: number) =>
+  new Promise<void>((done) => {
+    // Without an end there is no timer either.
+    if (ms !== Infinity) setTimeout(done, ms);
+  });
+
+const track = (id: number, label: string, language: string | null, selected = false): Track => ({
+  id: `file-${id}`, label, language, selected, source: "file", state: "ready",
+});
+
+const QUALITIES: Quality[] = ["auto", 2160, 1440, 1080, 720, "lower"];
+
+/** Behaves like the app, without addons, network or video. Its steps take real time. */
+export function mockTransport(name: ScenarioName): Transport {
+  const scenario = scenarios[name];
+  const listeners = new Set<(event: AppEvent) => void>();
+  const fullscreenListeners = new Set<(on: boolean) => void>();
+  const emit = (event: AppEvent) => listeners.forEach((listener) => listener(event));
+
+  const shelf = new Shelf(scenario.saved?.() ?? []);
+  let filters: Filters = { ...noFilters, ...scenario.filters };
+  let addons: AddonItem[] = scenario.addons ?? ADDONS;
+  const plans = scenario.plans ?? NORMAL_ROWS;
+  const catalogs = () => {
+    const usable = new Set(addons.filter((a) => a.enabled).map((a) => a.installId));
+    return (scenario.catalogs ?? CATALOGS).filter((c) => usable.has(c.installId));
+  };
+  const addonsChanged = () => emit({ type: "addonsChanged", addons, catalogs: catalogs() });
+
+  // Rows
+
+  const current: Record<"home" | "search", string> = { home: "", search: "" };
+
+  function rows(page: "home" | "search", requestId: string): CatalogRow[] {
+    current[page] = requestId;
+    return catalogs().map((catalog, index) => {
+      const row: CatalogRow = {
+        rowId: `${catalog.installId}:${index}`, installId: catalog.installId,
+        addonName: catalog.addonName, catalogName: catalog.name, kind: catalog.kind,
+        catalogId: catalog.id, status: "loading", items: [], message: null,
+      };
+      const plan = plans[index];
+      if (plan) void fill(page, requestId, row, plan);
+      return row;
+    });
+  }
+
+  async function fill(
+    page: "home" | "search", requestId: string, row: CatalogRow, plan: RowPlan,
+  ) {
+    await wait(plan.afterMs);
+    if (current[page] !== requestId) return;
+    const items = plan.items ?? [];
+    const status = plan.error ? "error" : items.length ? "ready" : "empty";
+    const filled: CatalogRow = { ...row, status, items, message: plan.error ?? null };
+    emit(page === "home"
+      ? { type: "catalogRowChanged", requestId, row: filled }
+      : { type: "searchGroupChanged", requestId, group: filled });
+  }
+
+  function retryRow(requestId: string, rowId: string) {
+    const page = current.home === requestId ? "home" : "search";
+    const index = Number(rowId.split(":")[1]);
+    const catalog = catalogs()[index];
+    if (current[page] !== requestId || !catalog) throw fail("notFound", "That row is gone.");
+    const row: CatalogRow = {
+      rowId, installId: catalog.installId, addonName: catalog.addonName,
+      catalogName: catalog.name, kind: catalog.kind, catalogId: catalog.id, status: "loading",
+      items: [], message: null,
+    };
+    emit(page === "home"
+      ? { type: "catalogRowChanged", requestId, row }
+      : { type: "searchGroupChanged", requestId, group: row });
+    void fill(page, requestId, row, { afterMs: 400, items: titles(index * 10, 12) });
+  }
+
+  let listFailed = false;
+  async function getCatalog(skip: number, kind: string): Promise<Reply> {
+    const mode = scenario.discover ?? "endless";
+    const size = 24;
+    const page = (count: number, hasMore: boolean): Reply => ({
+      type: "catalog", hasMore, nextSkip: skip + count,
+      items: Array.from({ length: count }, (_, n) =>
+        kind === "series" ? series(skip + n) : title(skip + n)),
+    });
+    if (mode === "never" || (mode === "stuckOnMore" && skip > 0)) await wait(Infinity);
+    await wait(300);
+    if (mode === "error" && !listFailed) {
+      listFailed = true;
+      throw fail("unreachable", "The addon replied with error 503.", true);
+    }
+    if (mode === "empty") return page(0, false);
+    return mode === "ends" ? page(9, false) : page(size, true);
+  }
+
+  // Titles
+
+  function preview(kind: string, id: string): MetaPreview {
+    const number = Number(id.slice(1)) || 1;
+    return scenario.title ?? (kind === "series" ? series(number) : title(number));
+  }
+
+  /** Without details, only the name is known. */
+  const saving = ({ metaKind, metaId, name }: { metaKind: string; metaId: string; name: string }) =>
+    scenario.meta ? { ...preview(metaKind, metaId), name, poster: null } : preview(metaKind, metaId);
+
+  function shelfChanged(kind: string, id: string) {
+    emit({ type: "titleStateChanged", state: shelf.state(kind, id) });
+    emit({
+      type: "libraryChanged", library: shelf.library(), continueWatching: shelf.continueWatching(),
+    });
+  }
+
+  /** Saves how far the video was watched. */
+  function record() {
+    const { title: playing, positionMs, durationMs } = player;
+    if (!playing || !durationMs || player.phase === "failed") return;
+    const { metaKind, metaId, videoId } = playing;
+    shelf.record(preview(metaKind, metaId), videoId, positionMs, durationMs);
+    shelfChanged(metaKind, metaId);
+  }
+
+  let detailsFailed = false;
+  async function getMeta(kind: string, id: string): Promise<Reply> {
+    if (scenario.meta === "never") await wait(Infinity);
+    await wait(250);
+    if (scenario.meta === "gone" || (scenario.meta === "error" && !detailsFailed)) {
+      detailsFailed = true;
+      noDetails = true;
+      throw fail("notFound", "Details about this title were not found.", true);
+    }
+    noDetails = false;
+    return { type: "meta", meta: details(preview(kind, id)) };
+  }
+
+  const sessions = new Map<string, StreamSession & { metaId: string; metaKind: string }>();
+  let sessionCount = 0;
+  /** Without details nobody knows the first episode, and the series itself has no sources. */
+  let noDetails = false;
+  let asked: SourcePlan[] = [];
+
+  function change(sessionId: string, update: (session: StreamSession) => Partial<StreamSession>) {
+    const known = sessions.get(sessionId);
+    if (!known) return;
+    const next = { ...known, ...update(known), revision: known.revision + 1 };
+    next.streams = next.streams.map((s) => ({ ...s, hiddenBy: hiddenBy(s, filters) }));
+    const { addons, streams } = next;
+    const enough = addons.some((a) => a.status === "skipped");
+    next.phase = addons.some((a) => a.status === "waiting")
+      ? "fetching" : enough ? "enough" : "complete";
+    next.hiddenCount = streams.filter((s) => s.hiddenBy).length;
+    next.pickedStreamId = streams.find(playable)?.streamId ?? null;
+    sessions.set(sessionId, next);
+    emit({ type: "streamSessionChanged", session: view(next) });
+  }
+
+  function open(metaKind: string, metaId: string, videoId: string | null): StreamSession {
+    const sessionId = `session-${++sessionCount}`;
+    asked = scenario.asked ?? NORMAL_SOURCES();
+    const unknown = metaKind === "series" && noDetails && !videoId;
+    if (unknown) asked = asked.map((plan) => ({ ...plan, status: "empty" }));
+    const first = metaKind === "series" && !unknown ? shelf.toOpen(metaKind, metaId) : metaId;
+    sessions.set(sessionId, {
+      sessionId, metaId, metaKind, revision: 0, videoId: videoId ?? first,
+      phase: asked.some((plan) => plan.status !== "unsupported") ? "fetching" : "complete",
+      streams: [], hiddenCount: 0, pickedStreamId: null,
+      addons: asked.map(({ installId, name, status }) => ({
+        installId, name, count: 0, elapsedMs: null, message: null,
+        status: status === "unsupported" ? "unsupported" : "waiting",
+      })),
+    });
+    for (const plan of asked) if (plan.status !== "unsupported") void answer(sessionId, plan);
+    return view(sessions.get(sessionId)!);
+  }
+
+  async function answer(sessionId: string, plan: SourcePlan) {
+    if (plan.status === "waiting") return;
+    await wait(plan.afterMs);
+    const streams = plan.status === "done" ? (plan.streams ?? []) : [];
+    change(sessionId, (session) => ({
+      // Like the app: playable sources first, the more lines the better.
+      streams: [...session.streams.map((s) => s.name !== plan.also ? s : {
+        ...s, addonNames: [...s.addonNames, plan.name], reasons: [...s.reasons, ALSO],
+      }), ...streams].sort((a, b) => rank(a) - rank(b)),
+      addons: session.addons.map((a) => a.installId === plan.installId
+        ? { ...a, status: plan.status, count: streams.length, elapsedMs: plan.afterMs,
+          message: plan.message ?? null }
+        : a),
+    }));
+  }
+
+  /** What an addon that failed or was skipped finds when asked again. */
+  function askAgain(sessionId: string, wanted: (status: string) => boolean, only?: string) {
+    if (!sessions.has(sessionId)) throw fail("notFound", "This title is no longer open.");
+    for (const plan of asked) {
+      const known = sessions.get(sessionId)?.addons.find((a) => a.installId === plan.installId);
+      if (!known || !wanted(known.status) || (only && only !== plan.installId)) continue;
+      change(sessionId, (session) => ({
+        addons: session.addons.map((a) => a === known ? { ...a, status: "waiting" } : a),
+      }));
+      const streams = plan.streams?.length ? plan.streams : SOURCES.slow();
+      void answer(sessionId, { ...plan, afterMs: 500, status: "done", streams, message: "" });
+    }
+  }
+
+  // Player
+
+  let player: PlayerSnapshot = { ...idlePlayer, revision: 0 };
+  /** Changes with every new start, so that steps of an older one do nothing. */
+  let start = 0;
+  let clock: ReturnType<typeof setInterval> | undefined;
+
+  function setPlayer(update: Partial<PlayerSnapshot>) {
+    player = { ...player, ...update, revision: player.revision + 1 };
+    const runs = player.phase === "playing" || player.phase === "switching";
+    if (runs && !clock) clock = setInterval(tick, TICK_MS);
+    if (!runs && clock) {
+      clearInterval(clock);
+      clock = undefined;
+    }
+    emit({ type: "playerChanged", player });
+  }
+
+  function tick() {
+    if (player.paused) return;
+    const positionMs = Math.min(player.positionMs + TICK_MS * player.speed, FILM_MS);
+    const update: Partial<PlayerSnapshot> = {
+      positionMs, bufferedMs: Math.min(positionMs + 90_000, FILM_MS),
+    };
+    const next = player.next;
+    if (next?.startsInMs != null) {
+      const startsInMs = Math.max(0, next.startsInMs - TICK_MS);
+      update.next = { ...next, startsInMs };
+      if (startsInMs === 0) return void playEpisode(1);
+    }
+    if (positionMs === FILM_MS) update.phase = "ended";
+    setPlayer(update);
+    if (update.phase) record();
+  }
+
+  function describe(sessionId: string): Partial<PlayerSnapshot> {
+    const session = sessions.get(sessionId);
+    if (!session) throw fail("notFound", "This title is no longer open.");
+    const { metaId, metaKind, videoId } = session;
+    const meta = details(preview(metaKind, metaId));
+    const index = meta.videos.findIndex((video) => video.id === videoId);
+    const label = (at: number) => {
+      const video = meta.videos[at];
+      return video && `S${video.season} E${video.episode} · ${video.title}`;
+    };
+    const episode = (at: number) => {
+      const video = meta.videos[at];
+      return video?.season === 1
+        ? { videoId: video.id, label: label(at) ?? "", startsInMs: null } : null;
+    };
+    return {
+      sessionId,
+      title: { metaId, metaKind, videoId, name: meta.name, label: label(index) ?? null,
+        artwork: meta.background },
+      next: index < 0 ? null : episode(index + 1),
+      previous: index < 0 ? null : episode(index - 1),
+      durationMs: FILM_MS,
+      qualities: QUALITIES.map((value) => {
+        const available = session.streams.some((s) => playable(s) && meets(s.resolution, value));
+        return { value, available, reason: available ? null : "No source at this quality" };
+      }),
+      audioTracks: [track(1, "English 5.1", "eng", true), track(2, "Deutsch", "ger")],
+      subtitleTracks: [track(1, "English", "eng"), track(2, "English (forced)", "eng"),
+        track(3, "Nederlands", "dut")],
+    };
+  }
+
+  /** Goes through the same phases as the engine. */
+  async function play(
+    sessionId: string, streamId: string | null, quality: Quality, fromStart = false,
+  ) {
+    const about = describe(sessionId);
+    const { metaKind = "", metaId = "", videoId = "" } = about.title ?? {};
+    const watch = shelf.state(metaKind, metaId).videos[videoId];
+    const mine = ++start;
+    setPlayer({
+      ...idlePlayer, revision: player.revision, volume: player.volume, muted: player.muted,
+      ...about, phase: "choosing", quality, attempt: 1,
+      positionMs: fromStart ? 0 : watch?.positionMs ?? 0,
+      chosenByUser: streamId !== null,
+    });
+    const tried = new Set<string>();
+    for (let attempt = 1; ; attempt++) {
+      await wait(200);
+      while (mine === start && sessions.get(sessionId)?.phase === "fetching"
+        && !choose(sessionId, quality, tried)) await wait(100);
+      if (mine !== start) return;
+      const source = streamId
+        ? sessions.get(sessionId)?.streams.find((s) => s.streamId === streamId)
+        : choose(sessionId, quality, tried);
+      if (!source) return giveUp(offered(sessionId, quality, tried));
+      setPlayer({ phase: attempt > 1 ? "fallback" : "opening", streamId: source.streamId, attempt });
+      await wait(500);
+      if (mine !== start) return;
+      if (!source.name?.includes("dead")) {
+        return setPlayer({
+          phase: "playing", bufferedMs: 60_000,
+          timing: { ...STARTED, attempts: attempt },
+        });
+      }
+      tried.add(source.streamId);
+      const failure = { streamId: source.streamId, message: "The server replied with error 404." };
+      setPlayer({ failures: [...player.failures, failure] });
+      if (streamId) return giveUp(offered(sessionId, quality, tried));
+    }
+  }
+
+  function giveUp(offeredStreamId: string | null) {
+    setPlayer({
+      phase: "failed", offeredStreamId, streamId: null,
+      error: fail("nothingToPlay", "No source could be played."),
+    });
+  }
+
+  /** Once everything has failed, the best one again. */
+  const offered = (sessionId: string, quality: Quality, tried: Set<string>) =>
+    (choose(sessionId, quality, tried) ?? choose(sessionId, quality, new Set()))?.streamId ?? null;
+
+  function choose(sessionId: string, quality: Quality, tried: Set<string>) {
+    const left = sessions.get(sessionId)?.streams.filter(
+      (s) => playable(s) && !tried.has(s.streamId)) ?? [];
+    return left.find((s) => meets(s.resolution, quality)) ?? left[0];
+  }
+
+  async function switchTo(streamId: string | undefined, quality: Quality) {
+    const mine = ++start;
+    if (player.phase === "failed" || player.phase === "ended") {
+      return play(player.sessionId ?? "", streamId ?? null, quality);
+    }
+    setPlayer({ phase: "switching", quality, notice: null });
+    await wait(600);
+    if (mine !== start) return;
+    if (streamId) {
+      const { durationMs, timing } = player;
+      setPlayer({ streamId, durationMs: null, timing: REOPENING, chosenByUser: true });
+      await wait(400);
+      if (mine !== start) return;
+      return setPlayer({ phase: "playing", durationMs, timing });
+    }
+    setPlayer({ phase: "playing", notice: "No source at this quality." });
+  }
+
+  /** Those of an addon have to be fetched first. */
+  async function showSubtitles(id: string | null) {
+    const state = (to: Track["state"]) =>
+      player.subtitleTracks.map((t) => (t.id === id ? { ...t, state: to } : t));
+    if (id?.startsWith("offer-")) {
+      const broken = player.subtitleTracks.find((t) => t.id === id)?.label.includes("broken");
+      setPlayer({ subtitleTracks: state("loading") });
+      await wait(400);
+      if (broken) return setPlayer({ subtitleTracks: state("failed") });
+      setPlayer({ subtitleTracks: state("ready") });
+    }
+    setPlayer({ subtitleTracks: select(player.subtitleTracks, id) });
+  }
+
+  /** Real players also need a moment, and report the old position until then. */
+  async function seek(wanted: number) {
+    const mine = start;
+    await wait(250);
+    if (mine !== start) return;
+    setPlayer({
+      positionMs: Math.min(wanted, FILM_MS),
+      phase: player.phase === "ended" ? "playing" : player.phase,
+    });
+  }
+
+  async function playEpisode(step: 1 | -1) {
+    const session = sessions.get(player.sessionId ?? "");
+    const index = EPISODES.findIndex((video) => video.id === session?.videoId);
+    const video = EPISODES[index + step];
+    if (!session || index < 0 || !video) throw fail("notFound", "There is no such episode.");
+    record();
+    const next = open(session.metaKind, session.metaId, video.id);
+    await play(next.sessionId, null, player.quality);
+  }
+
+  if (scenario.phase) seedPlayer();
+  function seedPlayer() {
+    const { sessionId } = open("series", "s2", null);
+    const failed = scenario.phase === "failed";
+    const failure = { streamId: "gone", message: "The server replied with error 404." };
+    player = {
+      ...player, ...describe(sessionId), positionMs: 754_000, bufferedMs: 1_100_000, attempt: 1,
+      phase: scenario.phase!,
+      qualities: QUALITIES.map((value) => ({
+        value, available: value !== 1440,
+        reason: value === 1440 ? "No source at this quality" : null,
+      })),
+      timing: ["choosing", "opening", "fallback", "failed"].includes(scenario.phase!) ? null
+        : STARTED,
+      failures: failed ? [failure] : [],
+      error: failed ? fail("nothingToPlay", "No source could be played.") : null,
+      ...(scenario.phase === "choosing" || scenario.phase === "opening"
+        ? { positionMs: 0, bufferedMs: 0, durationMs: null } : {}),
+      ...scenario.player,
+    };
+    // Only a playing one moves by itself.
+    if (scenario.phase === "playing") clock = setInterval(tick, TICK_MS);
+  }
+
+  // Addons
+
+  function read(text: string): Inspection & { slow: boolean } {
+    const trimmed = text.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        JSON.parse(trimmed);
+      } catch {
+        throw fail("badJson", "That JSON could not be read: there is a mistake at line 1, column 2.");
+      }
+      throw fail("manifestHasNoAddress",
+        "This manifest does not say where the addon is. Paste the addon's link instead.");
+    }
+    let url: URL;
+    try {
+      url = new URL(trimmed.replace(/^stremio:/, "https:"));
+    } catch {
+      throw fail("badAddress", "That is not a valid address.");
+    }
+    if (url.href === installHosts.offline) {
+      throw fail("unreachable", "The addon could not be reached.", true);
+    }
+    if (url.href === installHosts.notAddon) {
+      throw fail("notAManifest", "That is not an addon manifest: it has no resources.");
+    }
+    const displayUrl = `${url.protocol}//${url.hostname}/…/manifest.json`;
+    const known = addons.find((a) => a.displayUrl === displayUrl);
+    const host = url.hostname.split(".")[0] ?? "addon";
+    const warnings: Warning[] = url.protocol === "http:" ? ["insecure"] : [];
+    return {
+      name: `${host[0]?.toUpperCase()}${host.slice(1)} Addon`, version: "2.0.1",
+      description: "An addon that exists only here.", logo: null, displayUrl,
+      resources: ["catalog", "stream"], types: ["movie"], warnings: [...warnings, "p2p"],
+      needsConfiguration: url.href === installHosts.needsSettings,
+      installedAs: known?.installId ?? null, slow: url.href === installHosts.slow,
+    };
+  }
+
+  function edit(installId: string, update: Partial<AddonItem>): Reply {
+    const known = addons.find((a) => a.installId === installId);
+    if (!known) throw fail("notFound", "That addon is not installed.");
+    const next = { ...known, ...update };
+    addons = addons.map((a) => (a === known ? next : a));
+    addonsChanged();
+    return { type: "addon", addon: next };
+  }
+
+  function install(text: string): Reply {
+    const { slow: _, needsConfiguration, installedAs, ...about } = read(text);
+    if (installedAs) throw fail("alreadyInstalled", "This addon is already installed.");
+    if (needsConfiguration) {
+      throw fail("needsConfiguration",
+        "This addon must be configured on its own page before it can be installed.");
+    }
+    const installId = `installed-${addons.length + 1}`;
+    const added = addon(installId, about.name, { ...about, order: addons.length + 1 });
+    addons = [...addons, added];
+    addonsChanged();
+    return { type: "addon", addon: added };
+  }
+
+  async function handle(command: Command): Promise<Reply> {
+    const done: Reply = { type: "done" };
+    if (scenario.startError) throw fail("storage", scenario.startError);
+    switch (command.type) {
+      case "getSnapshot":
+        return { type: "snapshot", snapshot: {
+          addons, catalogs: catalogs(), player, library: shelf.library(),
+          continueWatching: shelf.continueWatching(),
+          filters,
+        } };
+      case "getHome":
+        return { type: "home", rows: rows("home", command.requestId) };
+      case "search":
+        return {
+          type: "search",
+          groups: command.text.trim() ? rows("search", command.requestId) : [],
+        };
+      case "retryRow":
+        retryRow(command.requestId, command.rowId);
+        return done;
+      case "getCatalog":
+        return getCatalog(command.skip, command.kind);
+      case "getMeta":
+        return getMeta(command.kind, command.id);
+      case "getTitleState": {
+        const { metaKind, metaId } = command;
+        return { type: "titleState", state: shelf.state(metaKind, metaId) };
+      }
+      case "setInLibrary":
+        shelf.setInLibrary(saving(command), command.inLibrary);
+        shelfChanged(command.metaKind, command.metaId);
+        return done;
+      case "setWatched":
+        shelf.setWatched(saving(command), command.videoIds, command.watched);
+        shelfChanged(command.metaKind, command.metaId);
+        return done;
+      case "removeFromContinue":
+        shelf.hide(command.metaKind, command.metaId);
+        shelfChanged(command.metaKind, command.metaId);
+        return done;
+      case "setFilters":
+        filters = command.filters;
+        emit({ type: "filtersChanged", filters });
+        for (const id of sessions.keys()) change(id, () => ({}));
+        return done;
+      case "openStreamSession":
+        await wait(scenario.meta === "never" ? Infinity : 100);
+        return {
+          type: "session", session: open(command.metaKind, command.metaId, command.videoId),
+        };
+      case "loadRemaining":
+        askAgain(command.sessionId, (status) => status === "skipped");
+        return done;
+      case "retryAddon":
+        askAgain(command.sessionId, () => true, command.installId);
+        return done;
+      case "closeStreamSession":
+        if (player.sessionId !== command.sessionId) sessions.delete(command.sessionId);
+        return done;
+      case "playBest":
+        void play(command.sessionId, null, command.quality ?? "auto", command.fromStart);
+        return done;
+      case "playStream":
+        if (player.sessionId === command.sessionId) void switchTo(command.streamId, player.quality);
+        else void play(command.sessionId, command.streamId, "auto");
+        return done;
+      case "setQuality": {
+        const source = choose(player.sessionId ?? "", command.quality, new Set());
+        const fits = source && meets(source.resolution, command.quality);
+        void switchTo(fits ? source.streamId : undefined, command.quality);
+        return done;
+      }
+      case "tryNext":
+        if (player.sessionId) void play(player.sessionId, null, player.quality);
+        return done;
+      case "stop": {
+        record();
+        start++;
+        const { volume, muted, revision } = player;
+        setPlayer({ ...idlePlayer, volume, muted, revision });
+        return done;
+      }
+      case "playNext":
+        void playEpisode(1);
+        return done;
+      case "playPrevious":
+        if (!player.previous) throw fail("notFound", "There is no earlier episode.");
+        void playEpisode(-1);
+        return done;
+      case "cancelNext":
+        if (player.next) setPlayer({ next: { ...player.next, startsInMs: null } });
+        return done;
+      case "setPaused": {
+        const { paused } = command;
+        const { phase } = player;
+        const plays = phase === "playing" || phase === "paused";
+        setPlayer({ paused, phase: plays ? (paused ? "paused" : "playing") : phase });
+        return done;
+      }
+      case "seek":
+        void seek(command.positionMs);
+        return done;
+      case "setVolume":
+        // Real players report it a moment later.
+        void wait(100).then(() => setPlayer({ volume: command.percent }));
+        return done;
+      case "setMuted":
+        setPlayer({ muted: command.muted });
+        return done;
+      case "setSpeed":
+        setPlayer({ speed: command.speed });
+        return done;
+      case "selectAudio":
+        setPlayer({ audioTracks: select(player.audioTracks, command.trackId) });
+        return done;
+      case "selectSubtitle":
+        void showSubtitles(command.trackId);
+        return done;
+      case "setSubtitleDelay":
+        setPlayer({ subtitleDelayMs: command.delayMs });
+        return done;
+      case "setSubtitleSize":
+        setPlayer({ subtitleSize: command.percent });
+        return done;
+      case "addSubtitleFile": {
+        const { name } = command;
+        const id = `offer-own-${player.subtitleTracks.length}`;
+        const own: Track = {
+          id, label: name, language: null, selected: false, source: "yours", state: "ready",
+        };
+        setPlayer({ subtitleTracks: select([...player.subtitleTracks, own], id) });
+        return done;
+      }
+      case "inspectAddon": {
+        const { slow, ...inspection } = read(command.text);
+        await wait(slow ? 3000 : 400);
+        return { type: "inspection", inspection };
+      }
+      case "installAddon":
+        await wait(300);
+        return install(command.text);
+      case "updateAddon": {
+        const { patch, installId } = command;
+        const tier = patch.tier && { timeoutMs: patch.tier === "backup" ? 5000 : 3000 };
+        const health = addons.find((a) => a.installId === installId)?.health;
+        return edit(installId, {
+          ...tier, ...patch, ...(health === "changed" ? { health: "ok" as const } : {}),
+        });
+      }
+      case "reorderAddons": {
+        const place = (a: AddonItem) => {
+          const index = command.installIds.indexOf(a.installId);
+          return index < 0 ? addons.length : index;
+        };
+        addons = [...addons].sort((a, b) => place(a) - place(b))
+          .map((a, index) => ({ ...a, order: index + 1 }));
+        addonsChanged();
+        return done;
+      }
+      case "pinMetaAddon":
+        addons = addons.map((a) => ({ ...a, pinnedForMeta: a.installId === command.installId }));
+        addonsChanged();
+        return done;
+      case "openConfiguration":
+        return done;
+      case "refreshAddon":
+        await wait(600);
+        return edit(command.installId, {
+          health: addons.find((a) => a.installId === command.installId)?.health ?? "ok",
+        });
+      case "removeAddon":
+        addons = addons.filter((a) => a.installId !== command.installId);
+        addonsChanged();
+        return done;
+    }
+  }
+
+  return {
+    send: handle,
+    listen(onEvent) {
+      listeners.add(onEvent);
+      return () => void listeners.delete(onEvent);
+    },
+    async setFullscreen(on) {
+      fullscreenListeners.forEach((listener) => listener(on));
+    },
+    onFullscreen(listener) {
+      fullscreenListeners.add(listener);
+      return () => void fullscreenListeners.delete(listener);
+    },
+  };
+}
+
+function view({ metaId: _, metaKind: __, ...session }: StreamSession & {
+  metaId: string; metaKind: string;
+}): StreamSession {
+  return session;
+}
+
+type Source = StreamSession["streams"][number];
+
+function playable(source: Source): boolean {
+  return !source.unsupportedReason && !source.hiddenBy;
+}
+
+function rank(source: Source): number {
+  const last = playable(source) ? 0 : 10;
+  return last + (source.probe === "failed" ? 5 : 0) - (source.resolution === 1080 ? 1 : 0);
+}
+
+/** Only as strict as trying out the interface needs. */
+function hiddenBy(source: Source, filters: Filters): string | null {
+  const { resolution, sizeBytes, bitrateMbps, name } = source;
+  const {
+    minResolution, maxResolution, maxSizeBytes, minMbps, maxMbps, blockedCodecs, blockedWords,
+  } = filters;
+  const lines = resolution === 2160 ? "4K" : `${resolution}p`;
+  if (resolution && resolution < (minResolution ?? 0)) return lines;
+  if (resolution && resolution > (maxResolution ?? Infinity)) return lines;
+  if (sizeBytes && sizeBytes > (maxSizeBytes ?? Infinity)) return "File size";
+  if (bitrateMbps && (bitrateMbps < (minMbps ?? 0) || bitrateMbps > (maxMbps ?? Infinity))) {
+    return "Bitrate";
+  }
+  if (blockedCodecs.includes(source.videoCodec ?? "")) return source.videoCodec;
+  const word = blockedWords.find((w) => name?.toLowerCase().includes(w.toLowerCase()));
+  return word ? `Blocked word: ${word}` : null;
+}
+
+function meets(resolution: number | null, quality: Quality): boolean {
+  if (quality === "auto") return true;
+  return quality === "lower" ? (resolution ?? 720) < 720 : resolution === quality;
+}
+
+function select(tracks: Track[], id: string | null): Track[] {
+  return tracks.map((t) => ({ ...t, selected: t.id === id }));
+}
+
+

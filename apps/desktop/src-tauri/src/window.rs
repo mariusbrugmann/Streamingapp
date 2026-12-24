@@ -1,0 +1,296 @@
+//! The window, with the video below the interface.
+
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    sync::{
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use media_app::{
+    App, Services,
+    api::{AppError, Command, ErrorCode, Reply},
+};
+use media_core::{
+    database::Database, player::PlayerEvent, probe::HttpProber, secrets_windows::DpapiSecretBox,
+};
+use player_mpv::{MpvPlayer, PlayerConfig};
+use tauri::{
+    AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
+    webview::NewWindowResponse,
+};
+use tauri_plugin_opener::OpenerExt;
+use tokio::sync::mpsc;
+use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+
+use crate::{
+    layering,
+    startup::{StartupError, is_own_page, is_web_address},
+};
+
+const EXIT_LIMIT: Duration = Duration::from_millis(1500);
+/// For telling addons that playing has stopped. The window is already gone then.
+const LAST_WORDS: Duration = Duration::from_millis(700);
+/// Enough for the page to draw after it has asked for its first data.
+const DRAWING: Duration = Duration::from_millis(100);
+/// A page that never asks for anything is shown too, so that its fault can be seen.
+const SHOW_ANYWAY: Duration = Duration::from_secs(5);
+
+/// Appends a timed line to the file named by STREAMINGAPP_TRACE, for the build's own test.
+fn trace(stage: &str) {
+    static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
+    let elapsed = STARTED.elapsed().as_millis();
+    if let Some(path) = std::env::var_os("STREAMINGAPP_TRACE")
+        && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path)
+    {
+        // Only the test reads this.
+        let _ = writeln!(file, "{elapsed} ms: {stage}");
+    }
+}
+
+struct Shell {
+    /// Empty while closing.
+    running: Mutex<Option<Running>>,
+    shown: AtomicBool,
+    fullscreen: AtomicBool,
+}
+
+struct Running {
+    app: Arc<App>,
+    player: Arc<MpvPlayer>,
+}
+
+/// Why nothing works, when the app could not start.
+struct Failed(AppError);
+
+fn lock(running: &Mutex<Option<Running>>) -> MutexGuard<'_, Option<Running>> {
+    running.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[tauri::command]
+async fn dispatch(command: Command, window: WebviewWindow) -> Result<Reply, AppError> {
+    if matches!(command, Command::GetSnapshot) {
+        let window = window.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(DRAWING).await;
+            show(window.app_handle());
+        });
+    }
+    if let Some(Failed(error)) = window.try_state::<Failed>().as_deref() {
+        return Err(error.clone());
+    }
+    let shell: State<Shell> = window.state();
+    let app = lock(&shell.running).as_ref().map(|r| r.app.clone());
+    match app {
+        Some(app) => app.dispatch(command).await,
+        None => Err(AppError::new(ErrorCode::Internal, "The app is closing.")),
+    }
+}
+
+// Off the main thread, which has to be free while the window changes.
+#[tauri::command(async)]
+fn set_fullscreen(on: bool, window: WebviewWindow) -> Result<(), AppError> {
+    window
+        .set_fullscreen(on)
+        .map_err(|_| AppError::new(ErrorCode::Internal, "The window could not change its size."))
+}
+
+/// Makes the window visible the first time.
+fn show(app: &AppHandle) {
+    let shell: State<Shell> = app.state();
+    if !shell.shown.swap(true, Ordering::SeqCst) {
+        trace("shown");
+        bring_forward(app);
+    }
+}
+
+fn bring_forward(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        // Failing here leaves the window where it was, which is all that can be done.
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn build_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let config = &app.config().app.windows[0];
+    WebviewWindowBuilder::from_config(app, config)?
+        // It would save whatever is typed, and so the private keys in addon links.
+        .general_autofill_enabled(false)
+        // Its cache would keep the addresses of posters, which can hold such keys too.
+        .incognito(true)
+        .prevent_overflow()
+        .on_navigation(is_own_page)
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .build()
+}
+
+fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
+    let folder = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| StartupError::Folder)?;
+    fs::create_dir_all(&folder).map_err(|_| StartupError::Folder)?;
+    let cache_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| StartupError::Folder)?
+        .join("cache");
+    let database = Database::open(&folder.join("app.db")).map_err(StartupError::Data)?;
+
+    let main = window.hwnd().map_err(|_| StartupError::Player)?.0 as isize;
+    let config = PlayerConfig {
+        // Windows handles fit in 32 bits, and mpv refuses negative values.
+        window_handle: Some(i64::from(main as u32)),
+        ..PlayerConfig::default()
+    };
+    let (events, player_events) = mpsc::unbounded_channel();
+    let player = MpvPlayer::new(config, move |event| {
+        match event {
+            PlayerEvent::Opened { .. } | PlayerEvent::FirstFrame { .. } => {
+                trace(&format!("{event:?}"));
+                layering::keep_video_below(main);
+            }
+            PlayerEvent::Failed { .. } => trace("failed"),
+            _ => {}
+        }
+        // The app stops listening just before the player goes.
+        let _ = events.send(event);
+    })
+    .map_err(|_| StartupError::Player)?;
+    let player = Arc::new(player);
+
+    let monitor = window.current_monitor().ok().flatten();
+    let height = monitor.map_or(1080, |monitor| monitor.size().height);
+    let (browser, page) = (app.clone(), app.clone());
+    let services = Services {
+        database,
+        secrets: Arc::new(DpapiSecretBox),
+        player: player.clone(),
+        player_events,
+        prober: Arc::new(HttpProber::new().map_err(|_| StartupError::Player)?),
+        open_in_browser: Arc::new(move |url| {
+            if is_web_address(url) {
+                // Without a browser there is nothing to open.
+                let _ = browser.opener().open_url(url.as_str(), None::<&str>);
+            }
+        }),
+        cache_dir,
+        display_height: u16::try_from(height).unwrap_or(u16::MAX),
+    };
+    // Setting up starts tasks, so it has to happen inside the runtime.
+    let app = tauri::async_runtime::block_on(async {
+        App::new(services, move |event| {
+            // Only fails while the window is closing.
+            let _ = page.emit("app", event);
+        })
+    })?;
+    Ok(Running {
+        app: Arc::new(app),
+        player,
+    })
+}
+
+/// Closing mpv's window needs the main thread to keep running, so it happens elsewhere.
+fn close(handle: AppHandle) {
+    thread::spawn(|| {
+        thread::sleep(EXIT_LIMIT);
+        trace("closing took too long; ending the process");
+        // A normal exit runs shutdown code in every loaded library, which can wait
+        // forever on threads that are already gone.
+        // SAFETY: ending our own process needs nothing to be valid afterwards.
+        unsafe {
+            let _ = TerminateProcess(GetCurrentProcess(), 0);
+        }
+    });
+    thread::spawn(move || {
+        let shell: State<Shell> = handle.state();
+        // On its own line, so that commands arriving now are refused instead of waiting.
+        let running = lock(&shell.running).take();
+        if let Some(Running { app, player }) = running {
+            // First of all the sound. A command still at work can hold on to the app.
+            tauri::async_runtime::block_on(async {
+                let _ = app.dispatch(Command::Stop).await;
+                app.finish(LAST_WORDS).await;
+            });
+            drop(app);
+            // The app lets go of the player a moment later, from its own tasks.
+            while Arc::strong_count(&player) > 1 {
+                thread::sleep(Duration::from_millis(5));
+            }
+            drop(player);
+            trace("player destroyed");
+        }
+        handle.exit(0);
+    });
+}
+
+fn on_window_event(window: &Window, event: &WindowEvent) {
+    match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            trace("close requested");
+            api.prevent_close();
+            // The sound stops a moment later.
+            let _ = window.hide();
+            close(window.app_handle().clone());
+        }
+        WindowEvent::Resized(_)
+        | WindowEvent::Moved(_)
+        | WindowEvent::ScaleFactorChanged { .. } => {
+            if let Ok(handle) = window.hwnd() {
+                layering::keep_video_below(handle.0 as isize);
+            }
+            let Some(shell) = window.try_state::<Shell>() else {
+                return;
+            };
+            let now = window.is_fullscreen().unwrap_or(false);
+            if shell.fullscreen.swap(now, Ordering::SeqCst) != now {
+                // The page only misses this while the window is closing.
+                let _ = window.emit("fullscreen", now);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn run() {
+    trace("started");
+    tauri::Builder::default()
+        // Must come first, so that a second start ends before it does anything.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            trace("started again");
+            bring_forward(app);
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let window = build_window(&handle)?;
+            let running = match start(&handle, &window) {
+                Ok(running) => Some(running),
+                Err(error) => {
+                    trace(&error.message);
+                    app.manage(Failed(error));
+                    None
+                }
+            };
+            app.manage(Shell {
+                running: Mutex::new(running),
+                shown: AtomicBool::new(false),
+                fullscreen: AtomicBool::new(false),
+            });
+            thread::spawn(move || {
+                thread::sleep(SHOW_ANYWAY);
+                show(&handle);
+            });
+            Ok(())
+        })
+        .on_window_event(on_window_event)
+        .invoke_handler(tauri::generate_handler![dispatch, set_fullscreen])
+        .run(tauri::generate_context!())
+        .expect("the app could not start");
+}

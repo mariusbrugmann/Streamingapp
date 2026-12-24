@@ -1,0 +1,18 @@
+[package]
+name = "addon-cli"
+description = "Command-line tester for Stremio-protocol addons"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap = { version = "4.6", features = ["derive", "env"] }
+media-core = { path = "../media-core" }
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+serde_json = "1.0"
+wiremock = "0.6"

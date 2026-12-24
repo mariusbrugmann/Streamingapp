@@ -1,0 +1,160 @@
+import type {
+  AddonItem, AppError, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, Filters,
+  LibraryItem, PlayerSnapshot, StreamSession, TitleState, WatchItem,
+} from "./generated/api.ts";
+
+/** Which rows a request fills. Each new request of a kind replaces the one before it. */
+export type RowSet = "home" | "search";
+
+export type State = {
+  /** False until the first snapshot has arrived. */
+  ready: boolean;
+  /** Set when the app could not start. No command works then. */
+  startError: AppError | null;
+  addons: AddonItem[];
+  catalogs: CatalogInfo[];
+  player: PlayerSnapshot;
+  /** Absent until the first request has been answered. */
+  rows: Partial<Record<RowSet, CatalogRow[]>>;
+  sessions: Record<string, StreamSession>;
+  library: LibraryItem[];
+  continueWatching: WatchItem[];
+  filters: Filters;
+  /** What is known about titles that were opened, by `titleKey`. */
+  titles: Record<string, TitleState>;
+  fullscreen: boolean;
+};
+
+export const idlePlayer: PlayerSnapshot = {
+  sessionId: null, revision: -1, phase: "idle", paused: false, streamId: null, attempt: 0,
+  maxAttempts: 4, positionMs: 0, durationMs: null, bufferedMs: 0, bufferingPercent: null,
+  volume: 100, muted: false, speed: 1, subtitleDelayMs: 0,
+  subtitleSize: 100, quality: "auto", qualities: [], audioTracks: [],
+  subtitleTracks: [], title: null, next: null, previous: null, timing: null, failures: [],
+  offeredStreamId: null, chosenByUser: false, notice: null, error: null,
+};
+
+export const noFilters: Filters = {
+  minResolution: null, maxResolution: null, maxSizeBytes: null, minMbps: null, maxMbps: null,
+  languages: [], hdr: "any", blockedCodecs: [], blockedReleases: [], blockedWords: [],
+};
+
+export const titleKey = (kind: string, id: string) => `${kind}/${id}`;
+
+const KEPT_SESSIONS = 4;
+
+/** The latest state of everything the app reports. Late and outdated news is dropped. */
+export class Store {
+  #state: State = {
+    ready: false, startError: null, addons: [], catalogs: [], player: idlePlayer, rows: {}, sessions: {},
+    library: [], continueWatching: [], filters: noFilters, titles: {}, fullscreen: false,
+  };
+  #listeners = new Set<() => void>();
+  /** Kinds of news that came before the snapshot, which is older. */
+  #news = new Set<AppEvent["type"]>();
+  /** The current request of each kind, and rows that arrived before its reply. */
+  #requests: Partial<Record<RowSet, { id: string; early: CatalogRow[]; answered: boolean }>> = {};
+
+  state = (): State => this.#state;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => void this.#listeners.delete(listener);
+  };
+
+  start({ addons, catalogs, player, library, continueWatching, filters }: AppSnapshot) {
+    this.#set({
+      ready: true, player: newer(this.#state.player, player),
+      ...(this.#news.has("addonsChanged") ? {} : { addons, catalogs }),
+      ...(this.#news.has("libraryChanged") ? {} : { library, continueWatching }),
+      ...(this.#news.has("filtersChanged") ? {} : { filters }),
+    });
+  }
+
+  failToStart(startError: AppError) {
+    this.#set({ startError });
+  }
+
+  take(event: AppEvent) {
+    this.#news.add(event.type);
+    switch (event.type) {
+      case "addonsChanged":
+        return this.#set({ addons: event.addons, catalogs: event.catalogs });
+      case "playerChanged":
+        return this.#set({ player: newer(this.#state.player, event.player) });
+      case "catalogRowChanged":
+        return this.#takeRow("home", event.requestId, event.row);
+      case "searchGroupChanged":
+        return this.#takeRow("search", event.requestId, event.group);
+      case "streamSessionChanged":
+        return this.takeSession(event.session);
+      case "libraryChanged":
+        return this.#set({ library: event.library, continueWatching: event.continueWatching });
+      case "filtersChanged":
+        return this.#set({ filters: event.filters });
+      case "titleStateChanged":
+        return this.takeTitle(event.state);
+    }
+  }
+
+  setFullscreen(fullscreen: boolean) {
+    this.#set({ fullscreen });
+  }
+
+  /** Must be called before the request is sent, because events can overtake the reply. */
+  startRows(set: RowSet, id: string) {
+    this.#requests[set] = { id, early: [], answered: false };
+  }
+
+  takeRows(set: RowSet, id: string, rows: CatalogRow[]) {
+    const request = this.#requests[set];
+    if (request?.id !== id) return;
+    request.answered = true;
+    this.#setRows(set, request.early.reduce(replaceRow, rows));
+  }
+
+  #takeRow(set: RowSet, id: string, row: CatalogRow) {
+    const request = this.#requests[set];
+    if (request?.id !== id) return;
+    if (!request.answered) request.early.push(row);
+    else this.#setRows(set, replaceRow(this.#state.rows[set] ?? [], row));
+  }
+
+  #setRows(set: RowSet, rows: CatalogRow[]) {
+    this.#set({ rows: { ...this.#state.rows, [set]: rows } });
+  }
+
+  requestId(set: RowSet): string | undefined {
+    return this.#requests[set]?.id;
+  }
+
+  takeSession(session: StreamSession) {
+    const { sessionId } = session;
+    const { [sessionId]: known, ...others } = this.#state.sessions;
+    if (known && known.revision >= session.revision) return;
+    // Object keys keep their order, so the longest unchanged session comes first.
+    const sessions = { ...others, [sessionId]: session };
+    const playing = this.#state.player.sessionId;
+    const idle = Object.keys(sessions).filter((id) => id !== playing);
+    for (const id of idle.slice(0, -KEPT_SESSIONS)) delete sessions[id];
+    this.#set({ sessions });
+  }
+
+  takeTitle(state: TitleState) {
+    const { metaKind, metaId } = state;
+    this.#set({ titles: { ...this.#state.titles, [titleKey(metaKind, metaId)]: state } });
+  }
+
+  #set(change: Partial<State>) {
+    this.#state = { ...this.#state, ...change };
+    for (const listener of this.#listeners) listener();
+  }
+}
+
+function newer(known: PlayerSnapshot, next: PlayerSnapshot): PlayerSnapshot {
+  return next.revision > known.revision ? next : known;
+}
+
+function replaceRow(rows: CatalogRow[], row: CatalogRow): CatalogRow[] {
+  return rows.map((old) => (old.rowId === row.rowId ? row : old));
+}

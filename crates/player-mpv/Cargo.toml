@@ -1,0 +1,22 @@
+[package]
+name = "player-mpv"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+libmpv2 = { version = "7.0.1", default-features = false }
+libmpv2-sys = "4.0.1"
+media-core = { path = "../media-core" }
+serde_json = "1.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+media-app = { path = "../media-app" }
+tempfile = "3.27"
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread", "sync", "time"] }

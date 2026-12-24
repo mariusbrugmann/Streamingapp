@@ -1,0 +1,21 @@
+[package]
+name = "video-proof"
+description = "Test app: web controls over mpv video on Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = "2.8"
+
+[dependencies]
+media-core = { path = "../../../crates/media-core" }
+player-mpv = { path = "../../../crates/player-mpv" }
+# Without custom-protocol, Tauri treats a plain `cargo build` as a development build.
+tauri = { version = "2.13", features = ["custom-protocol"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

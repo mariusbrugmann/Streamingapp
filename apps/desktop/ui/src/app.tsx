@@ -1,0 +1,125 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Notice } from "./parts/Notice.tsx";
+import { moveWithArrows } from "./parts/arrows.ts";
+import { useRestoredPage } from "./restore.ts";
+import { go, paths, replace, usePlace, type Route } from "./router.ts";
+import { Addons } from "./screens/Addons.tsx";
+import { Detail } from "./screens/Detail.tsx";
+import { Discover } from "./screens/Discover.tsx";
+import { Home } from "./screens/Home.tsx";
+import { Library } from "./screens/Library.tsx";
+import { Player } from "./screens/Player.tsx";
+import { Search } from "./screens/Search.tsx";
+import { closeTitle, setProblem, useApp, useClient, useProblem } from "./state.ts";
+
+const SEARCH_WAIT_MS = 300;
+
+export function App({ extra }: {
+  /** Shown in the top bar. */
+  extra?: ReactNode;
+}) {
+  const client = useClient();
+  const place = usePlace();
+  const { route } = place;
+  const ready = useApp((s) => s.ready);
+  const startError = useApp((s) => s.startError);
+  const page = useRef<HTMLElement>(null);
+  useRestoredPage(page);
+
+  useEffect(() => setProblem(null), [place.key]);
+  useEffect(() => {
+    // The player keeps the title it came from, so that going back finds its sources.
+    if (route.page !== "title" && route.page !== "player") closeTitle(client);
+  }, [client, route.page]);
+
+  if (startError) {
+    return (
+      <main ref={page} tabIndex={-1}>
+        <Notice title="The app could not start">{startError.message}</Notice>
+      </main>
+    );
+  }
+  return (
+    <>
+      {route.page !== "player" && (
+        <header className="top">
+          <nav aria-label="Main">
+            <Link to="/" now={route.page === "home"}>Home</Link>
+            <Link to="/discover" now={route.page === "discover"}>Discover</Link>
+            <Link to="/library" now={route.page === "library"}>Library</Link>
+            <Link to="/addons" now={route.page === "addons"}>Addons</Link>
+          </nav>
+          <SearchBox route={route} />
+          {extra}
+        </header>
+      )}
+      <main ref={page} tabIndex={-1} onKeyDown={moveWithArrows} className={route.page}>
+        {ready && <Screen key={place.key} route={route} />}
+      </main>
+      <Problem />
+    </>
+  );
+}
+
+function Screen({ route }: { route: Route }) {
+  switch (route.page) {
+    case "home": return <Home />;
+    case "discover": return <Discover {...route} />;
+    case "search": return <Search text={route.text} />;
+    case "title": return <Detail {...route} />;
+    case "library": return <Library />;
+    case "addons": return <Addons />;
+    case "player": return <Player />;
+  }
+}
+
+function Link({ to, now, children }: { to: string; now: boolean; children: ReactNode }) {
+  return <a href={`#${to}`} aria-current={now ? "page" : undefined}>{children}</a>;
+}
+
+function SearchBox({ route }: { route: Route }) {
+  const box = useRef<HTMLInputElement>(null);
+  const text = route.page === "search" ? route.text : "";
+  const [draft, setDraft] = useState(text);
+  const [seen, setSeen] = useState(text);
+  if (seen !== text) {
+    setSeen(text);
+    // Going back changes the text; a search that just started must not undo later typing.
+    if (draft.trim() !== text) setDraft(text);
+  }
+
+  useEffect(() => {
+    if (draft.trim() === text) return;
+    const wait = setTimeout(() => {
+      const path = paths.search(draft.trim());
+      if (route.page === "search") replace(path);
+      else if (draft.trim()) go(path);
+    }, SEARCH_WAIT_MS);
+    return () => clearTimeout(wait);
+  }, [draft, text, route.page]);
+
+  return (
+    <input
+      ref={box}
+      type="search"
+      aria-label="Search"
+      placeholder="Search"
+      value={draft}
+      onChange={(event) => setDraft(event.target.value)}
+    />
+  );
+}
+
+function Problem() {
+  const problem = useProblem();
+  return (
+    <div role="alert">
+      {problem && (
+        <div className="problem">
+          <span>{problem}</span>
+          <button type="button" onClick={() => setProblem(null)}>Close</button>
+        </div>
+      )}
+    </div>
+  );
+}

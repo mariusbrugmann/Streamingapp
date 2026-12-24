@@ -1,0 +1,23 @@
+{
+  "name": "streamingapp",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "workspaces": [
+    "packages/client",
+    "apps/desktop/ui"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm test --workspaces --if-present",
+    "test:ui": "npm run test:ui -w apps/desktop/ui",
+    "build": "npm run build -w apps/desktop/ui"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "playwright-core": "1.63.0"
+  }
+}

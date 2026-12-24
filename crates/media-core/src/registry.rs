@@ -1,0 +1,701 @@
+//! Installed addons, stored in SQLite with their addresses encrypted.
+
+use std::{
+    sync::{Arc, MutexGuard},
+    time::Duration,
+};
+
+use hmac::{Hmac, KeyInit, Mac};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+use crate::{
+    database::Database,
+    input::{AddonInput, AddonUrl, Snippet},
+    manifest::Manifest,
+    ranking::Filters,
+};
+
+const SHORTEST_TIMEOUT: Duration = Duration::from_secs(3);
+const LONGEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+const ACTIVE: &str = "(SELECT id FROM profiles WHERE active = 1)";
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("The system could not protect or read the saved addon links.")]
+pub struct SecretError;
+
+/// Encrypts data for storage on this computer.
+pub trait SecretBox: Send + Sync {
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, SecretError>;
+    fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SecretError>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RegistryError {
+    #[error("This addon is already installed.")]
+    AlreadyInstalled(String),
+    #[error("This addon must be configured on its own page before it can be installed.")]
+    NeedsConfiguration,
+    #[error("That addon is not installed.")]
+    NotFound,
+    #[error("The time limit must be between 3 and 5 seconds.")]
+    BadTimeout,
+    #[error(transparent)]
+    Secret(#[from] SecretError),
+    #[error("The saved addons could not be read or changed: {0}")]
+    Database(#[from] rusqlite::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tier {
+    Primary,
+    Backup,
+}
+
+impl Tier {
+    pub fn default_timeout(self) -> Duration {
+        match self {
+            Tier::Primary => Duration::from_secs(3),
+            Tier::Backup => Duration::from_secs(5),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Tier::Primary => "primary",
+            Tier::Backup => "backup",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstalledAddon {
+    /// Identifies this installation. One addon can be installed twice with different settings.
+    pub install_id: String,
+    pub input: AddonInput,
+    pub manifest: Manifest,
+    pub enabled: bool,
+    pub tier: Tier,
+    pub order: i64,
+    pub timeout: Duration,
+    pub allow_probe: bool,
+    pub share_playback: bool,
+    pub share_library: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AddonPatch {
+    pub enabled: Option<bool>,
+    pub tier: Option<Tier>,
+    pub timeout: Option<Duration>,
+    pub allow_probe: Option<bool>,
+    pub share_playback: Option<bool>,
+    pub share_library: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum StoredInput {
+    Url(String),
+    Snippet(Snippet),
+}
+
+impl From<&AddonInput> for StoredInput {
+    fn from(input: &AddonInput) -> StoredInput {
+        match input {
+            AddonInput::Url(url) => StoredInput::Url(url.expose().to_owned()),
+            AddonInput::Snippet(snippet) => StoredInput::Snippet(snippet.clone()),
+        }
+    }
+}
+
+pub struct Registry {
+    db: Database,
+    secrets: Arc<dyn SecretBox>,
+    hash_key: Vec<u8>,
+}
+
+impl Registry {
+    pub fn new(db: Database, secrets: Arc<dyn SecretBox>) -> Result<Registry, RegistryError> {
+        let hash_key = load_hash_key(&db.lock(), secrets.as_ref())?;
+        Ok(Registry {
+            db,
+            secrets,
+            hash_key,
+        })
+    }
+
+    pub fn install(
+        &self,
+        input: AddonInput,
+        manifest: Manifest,
+    ) -> Result<InstalledAddon, RegistryError> {
+        if manifest.behavior_hints.configuration_required {
+            return Err(RegistryError::NeedsConfiguration);
+        }
+        let stored = to_json(&StoredInput::from(&input))?;
+        let hash = self.hash(&stored);
+        let sealed = self.secrets.seal(stored.as_bytes())?;
+        let install_id = uuid::Uuid::new_v4().to_string();
+
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let existing = tx
+            .query_row(
+                "SELECT install_id FROM addons WHERE address_hash = ?",
+                [&hash],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(existing) = existing {
+            return Err(RegistryError::AlreadyInstalled(existing));
+        }
+        tx.execute(
+            "INSERT INTO addons (install_id, sealed_input, address_hash, manifest_json)
+             VALUES (?, ?, ?, ?)",
+            params![install_id, sealed, hash, to_json(&manifest)?],
+        )?;
+        let tier = Tier::Primary;
+        let timeout = tier.default_timeout();
+        let order = tx.query_row(
+            &format!(
+                "INSERT INTO profile_addons
+                 SELECT {ACTIVE}, ?, 1, ?, COALESCE(MAX(sort), 0) + 1, ?, 1, 0, 0
+                 FROM profile_addons WHERE profile_id = {ACTIVE}
+                 RETURNING sort"
+            ),
+            params![install_id, tier.as_str(), millis(timeout)],
+            |row| row.get(0),
+        )?;
+        tx.commit()?;
+        Ok(InstalledAddon {
+            install_id,
+            input,
+            manifest,
+            enabled: true,
+            tier,
+            order,
+            timeout,
+            allow_probe: true,
+            share_playback: false,
+            share_library: false,
+        })
+    }
+
+    /// Every addon in the active profile, in the user's order.
+    pub fn list(&self) -> Result<Vec<InstalledAddon>, RegistryError> {
+        let db = self.db();
+        let mut query = db.prepare(&format!(
+            "SELECT install_id, sealed_input, manifest_json, enabled, tier, sort, timeout_ms,
+                    allow_probe, share_playback, share_library
+             FROM profile_addons JOIN addons USING (install_id)
+             WHERE profile_id = {ACTIVE} ORDER BY sort"
+        ))?;
+        let rows = query.query_map([], |row| Ok(self.read_addon(row)))?;
+        rows.map(|row| row?).collect()
+    }
+
+    pub fn update(&self, install_id: &str, patch: AddonPatch) -> Result<(), RegistryError> {
+        if let Some(timeout) = patch.timeout
+            && !(SHORTEST_TIMEOUT..=LONGEST_TIMEOUT).contains(&timeout)
+        {
+            return Err(RegistryError::BadTimeout);
+        }
+        // One statement, so that edits made at the same time cannot undo each other.
+        let changed = self.db().execute(
+            &format!(
+                "UPDATE profile_addons SET
+                     enabled = COALESCE(?1, enabled),
+                     timeout_ms = COALESCE(?2, IIF(?3 <> tier, ?4, timeout_ms)),
+                     tier = COALESCE(?3, tier),
+                     allow_probe = COALESCE(?5, allow_probe),
+                     share_playback = COALESCE(?6, share_playback),
+                     share_library = COALESCE(?7, share_library)
+                 WHERE install_id = ?8 AND profile_id = {ACTIVE}"
+            ),
+            params![
+                patch.enabled,
+                patch.timeout.map(millis),
+                patch.tier.map(Tier::as_str),
+                patch.tier.map(|tier| millis(tier.default_timeout())),
+                patch.allow_probe,
+                patch.share_playback,
+                patch.share_library,
+                install_id
+            ],
+        )?;
+        if changed == 0 {
+            return Err(RegistryError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Puts the given addons first, in this order. Any left out keep their place after them.
+    pub fn reorder(&self, install_ids: &[String]) -> Result<(), RegistryError> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let count = i64::try_from(install_ids.len()).unwrap_or(i64::MAX);
+        tx.execute(
+            &format!("UPDATE profile_addons SET sort = sort + ? WHERE profile_id = {ACTIVE}"),
+            [count],
+        )?;
+        for (sort, install_id) in (1i64..).zip(install_ids) {
+            let changed = tx.execute(
+                &format!(
+                    "UPDATE profile_addons SET sort = ?
+                     WHERE install_id = ? AND profile_id = {ACTIVE}"
+                ),
+                params![sort, install_id],
+            )?;
+            found(changed)?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Replaces what the addon says about itself.
+    pub fn set_manifest(&self, install_id: &str, manifest: &Manifest) -> Result<(), RegistryError> {
+        let changed = self.db().execute(
+            "UPDATE addons SET manifest_json = ? WHERE install_id = ?",
+            [&to_json(manifest)?, install_id],
+        )?;
+        found(changed)
+    }
+
+    /// The installation with this address, if there is one.
+    pub fn find(&self, input: &AddonInput) -> Result<Option<String>, RegistryError> {
+        let hash = self.hash(&to_json(&StoredInput::from(input))?);
+        let db = self.db();
+        let id = db.query_row(
+            "SELECT install_id FROM addons WHERE address_hash = ?",
+            [hash],
+            |row| row.get(0),
+        );
+        Ok(id.optional()?)
+    }
+
+    pub fn remove(&self, install_id: &str) -> Result<(), RegistryError> {
+        let changed = self
+            .db()
+            .execute("DELETE FROM addons WHERE install_id = ?", [install_id])?;
+        found(changed)
+    }
+
+    /// Chooses the addon asked first for title details, or none.
+    pub fn pin_meta(&self, install_id: Option<&str>) -> Result<(), RegistryError> {
+        let db = self.db();
+        if let Some(install_id) = install_id {
+            db.query_row(
+                "SELECT 1 FROM addons WHERE install_id = ?",
+                [install_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .ok_or(RegistryError::NotFound)?;
+        }
+        db.execute(
+            "UPDATE profiles SET pinned_meta = ? WHERE active = 1",
+            [install_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn pinned_meta(&self) -> Result<Option<String>, RegistryError> {
+        Ok(self.db().query_row(
+            "SELECT pinned_meta FROM profiles WHERE active = 1",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn filters(&self) -> Result<Filters, RegistryError> {
+        let text: String = self.db().query_row(
+            "SELECT filters_json FROM profiles WHERE active = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        // Showing every source is better than not starting.
+        Ok(serde_json::from_str(&text).unwrap_or_default())
+    }
+
+    pub fn set_filters(&self, filters: &Filters) -> Result<(), RegistryError> {
+        self.db().execute(
+            "UPDATE profiles SET filters_json = ? WHERE active = 1",
+            [to_json(filters)?],
+        )?;
+        Ok(())
+    }
+
+    /// Enabled addons able to describe the title, in the order to ask them.
+    pub fn meta_candidates(
+        &self,
+        kind: &str,
+        id: &str,
+    ) -> Result<Vec<InstalledAddon>, RegistryError> {
+        let pinned = self.pinned_meta()?;
+        let mut addons = self.list()?;
+        addons.retain(|addon| addon.enabled && addon.manifest.handles("meta", kind, id));
+        addons.sort_by_key(|addon| {
+            let is_pinned = Some(&addon.install_id) == pinned.as_ref();
+            (!is_pinned, addon.tier, addon.order)
+        });
+        Ok(addons)
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock()
+    }
+
+    /// Recognises a repeated address without storing it in readable form.
+    fn hash(&self, text: &str) -> Vec<u8> {
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(&self.hash_key).expect("HMAC accepts any key length");
+        mac.update(text.as_bytes());
+        mac.finalize().into_bytes().to_vec()
+    }
+
+    fn read_addon(&self, row: &Row<'_>) -> Result<InstalledAddon, RegistryError> {
+        let plain = self.secrets.open(&row.get::<_, Vec<u8>>(1)?)?;
+        let input = match serde_json::from_slice(&plain).map_err(|_| SecretError)? {
+            StoredInput::Url(url) => {
+                AddonInput::Url(AddonUrl::parse(&url).map_err(|_| SecretError)?)
+            }
+            StoredInput::Snippet(snippet) => AddonInput::Snippet(snippet),
+        };
+        Ok(InstalledAddon {
+            install_id: row.get(0)?,
+            input,
+            manifest: from_json(&row.get::<_, String>(2)?)?,
+            enabled: row.get(3)?,
+            tier: if row.get::<_, String>(4)? == Tier::Backup.as_str() {
+                Tier::Backup
+            } else {
+                Tier::Primary
+            },
+            order: row.get(5)?,
+            timeout: Duration::from_millis(row.get::<_, u32>(6)?.into()),
+            allow_probe: row.get(7)?,
+            share_playback: row.get(8)?,
+            share_library: row.get(9)?,
+        })
+    }
+}
+
+fn load_hash_key(db: &Connection, secrets: &dyn SecretBox) -> Result<Vec<u8>, RegistryError> {
+    let saved = || {
+        db.query_row(
+            "SELECT value FROM settings WHERE name = 'hash_key'",
+            [],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .optional()
+    };
+    if saved()?.is_none() {
+        let mut key = vec![0; 32];
+        getrandom::fill(&mut key).map_err(|_| SecretError)?;
+        // Another copy of the app may save its key first; both must then use that one.
+        db.execute(
+            "INSERT OR IGNORE INTO settings (name, value) VALUES ('hash_key', ?)",
+            [secrets.seal(&key)?],
+        )?;
+    }
+    Ok(secrets.open(&saved()?.ok_or(SecretError)?)?)
+}
+
+fn found(changed: usize) -> Result<(), RegistryError> {
+    if changed == 0 {
+        return Err(RegistryError::NotFound);
+    }
+    Ok(())
+}
+
+fn millis(time: Duration) -> i64 {
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
+}
+
+fn to_json<T: Serialize>(value: &T) -> Result<String, RegistryError> {
+    serde_json::to_string(value)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)).into())
+}
+
+fn from_json<T: for<'a> Deserialize<'a>>(text: &str) -> Result<T, RegistryError> {
+    serde_json::from_str(text).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+            .into()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{input::parse_input, ranking::HdrRule};
+
+    #[test]
+    fn damaged_filters_count_as_none() {
+        let dir = TempDir::new().unwrap();
+        let registry = open(&dir);
+        let filters = Filters {
+            max_resolution: Some(1080),
+            hdr: HdrRule::Only,
+            ..Filters::default()
+        };
+        registry.set_filters(&filters).unwrap();
+        assert_eq!(registry.filters().unwrap(), filters);
+        for damaged in ["{", "[]", "{\"hdr\": \"sometimes\"}"] {
+            registry
+                .db()
+                .execute("UPDATE profiles SET filters_json = ?", [damaged])
+                .unwrap();
+            assert_eq!(registry.filters().unwrap(), Filters::default());
+        }
+    }
+
+    /// Reversible and obviously not plain text.
+    struct FakeBox;
+    impl SecretBox for FakeBox {
+        fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, SecretError> {
+            Ok(plain.iter().map(|b| b ^ 0xA5).collect())
+        }
+        fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SecretError> {
+            self.seal(sealed)
+        }
+    }
+
+    fn open(dir: &TempDir) -> Registry {
+        let db = Database::open(&dir.path().join("app.db")).unwrap();
+        Registry::new(db, Arc::new(FakeBox)).unwrap()
+    }
+
+    fn manifest(prefix: &str) -> Manifest {
+        Manifest::from_value(&json!({
+            "id": "org.test", "name": "Test", "types": ["movie"],
+            "resources": ["meta", "stream"], "idPrefixes": [prefix]
+        }))
+        .unwrap()
+    }
+
+    fn url(path: &str) -> AddonInput {
+        parse_input(&format!("https://a.example/{path}/manifest.json")).unwrap()
+    }
+
+    fn ids(addons: &[InstalledAddon]) -> Vec<&str> {
+        addons.iter().map(|a| a.install_id.as_str()).collect()
+    }
+
+    #[test]
+    fn new_registry_is_empty() {
+        let dir = TempDir::new().unwrap();
+        assert!(open(&dir).list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn simultaneous_edits_keep_both_changes() {
+        let dir = TempDir::new().unwrap();
+        let registry = open(&dir);
+        let id = registry
+            .install(url("a"), manifest("tt"))
+            .unwrap()
+            .install_id;
+        for round in 0..50 {
+            let on = round % 2 == 0;
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let patch = AddonPatch {
+                        enabled: Some(on),
+                        ..AddonPatch::default()
+                    };
+                    registry.update(&id, patch).unwrap();
+                });
+                scope.spawn(|| {
+                    let patch = AddonPatch {
+                        allow_probe: Some(on),
+                        ..AddonPatch::default()
+                    };
+                    registry.update(&id, patch).unwrap();
+                });
+            });
+            let addon = &registry.list().unwrap()[0];
+            assert_eq!(
+                (addon.enabled, addon.allow_probe),
+                (on, on),
+                "round {round}"
+            );
+        }
+    }
+
+    #[test]
+    fn install_survives_reopen() {
+        let dir = TempDir::new().unwrap();
+        let installed = open(&dir).install(url("SECRET"), manifest("tt")).unwrap();
+        let snippet = parse_input(r#"{"manifest":{"id":"s"},"responses":{"/a.json":1}}"#).unwrap();
+        let second = open(&dir).install(snippet, manifest("tt")).unwrap();
+        let listed = open(&dir).list().unwrap();
+        assert_eq!(listed, [installed.clone(), second]);
+        assert!(installed.enabled && installed.allow_probe);
+        assert_eq!(installed.tier, Tier::Primary);
+        assert_eq!(installed.timeout, Duration::from_secs(3));
+        assert!(!installed.share_playback && !installed.share_library);
+    }
+
+    #[test]
+    fn changing_tier_sets_default_timeout() {
+        let dir = TempDir::new().unwrap();
+        let r = open(&dir);
+        let id = r.install(url("a"), manifest("tt")).unwrap().install_id;
+        let timeout = || r.list().unwrap()[0].timeout.as_millis();
+        let tier = |tier, timeout| AddonPatch {
+            tier: Some(tier),
+            timeout,
+            ..AddonPatch::default()
+        };
+        r.update(&id, tier(Tier::Backup, None)).unwrap();
+        assert_eq!(timeout(), 5000);
+        r.update(&id, tier(Tier::Primary, Some(Duration::from_millis(4000))))
+            .unwrap();
+        assert_eq!(timeout(), 4000);
+        r.update(&id, tier(Tier::Primary, None)).unwrap();
+        assert_eq!(timeout(), 4000, "an unchanged tier keeps a custom timeout");
+        for bad in [2900, 5100] {
+            let patch = AddonPatch {
+                timeout: Some(Duration::from_millis(bad)),
+                ..AddonPatch::default()
+            };
+            assert!(matches!(
+                r.update(&id, patch),
+                Err(RegistryError::BadTimeout)
+            ));
+        }
+    }
+
+    #[test]
+    fn update_changes_only_given_fields() {
+        let dir = TempDir::new().unwrap();
+        let r = open(&dir);
+        let before = r.install(url("a"), manifest("tt")).unwrap();
+        let patch = AddonPatch {
+            enabled: Some(false),
+            share_playback: Some(true),
+            ..AddonPatch::default()
+        };
+        r.update(&before.install_id, patch).unwrap();
+        let want = InstalledAddon {
+            enabled: false,
+            share_playback: true,
+            ..before
+        };
+        assert_eq!(r.list().unwrap(), [want]);
+        assert!(matches!(
+            r.update("nope", AddonPatch::default()),
+            Err(RegistryError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn same_address_twice_is_rejected() {
+        let dir = TempDir::new().unwrap();
+        let r = open(&dir);
+        let id = r.install(url("a"), manifest("tt")).unwrap().install_id;
+        match open(&dir).install(url("a"), manifest("tt")) {
+            Err(RegistryError::AlreadyInstalled(existing)) => assert_eq!(existing, id),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn same_addon_different_settings_are_separate() {
+        let dir = TempDir::new().unwrap();
+        let r = open(&dir);
+        let a = r.install(url("a"), manifest("tt")).unwrap();
+        let b = r.install(url("b"), manifest("tt")).unwrap();
+        r.remove(&a.install_id).unwrap();
+        assert_eq!(r.list().unwrap(), [b]);
+        assert!(matches!(
+            r.remove(&a.install_id),
+            Err(RegistryError::NotFound)
+        ));
+        r.install(url("a"), manifest("tt")).unwrap();
+    }
+
+    #[test]
+    fn configuration_required_is_rejected() {
+        let dir = TempDir::new().unwrap();
+        let mut m = manifest("tt");
+        m.behavior_hints.configuration_required = true;
+        assert!(matches!(
+            open(&dir).install(url("a"), m),
+            Err(RegistryError::NeedsConfiguration)
+        ));
+    }
+
+    #[test]
+    fn database_file_has_no_address() {
+        let dir = TempDir::new().unwrap();
+        let r = open(&dir);
+        r.install(url("SECRET"), manifest("tt")).unwrap();
+        for file in fs::read_dir(dir.path()).unwrap() {
+            let bytes = fs::read(file.unwrap().path()).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("SECRET") && !text.contains("a.example"));
+        }
+    }
+
+    #[test]
+    fn reorder_changes_listing() {
+        let dir = TempDir::new().unwrap();
+        let r = open(&dir);
+        let a = r.install(url("a"), manifest("tt")).unwrap().install_id;
+        let b = r.install(url("b"), manifest("tt")).unwrap().install_id;
+        r.reorder(&[b.clone(), a.clone()]).unwrap();
+        assert_eq!(ids(&r.list().unwrap()), [b.as_str(), a.as_str()]);
+        assert!(matches!(
+            r.reorder(&[a.clone(), "nope".into()]),
+            Err(RegistryError::NotFound)
+        ));
+        assert_eq!(
+            ids(&r.list().unwrap()),
+            [b.as_str(), a.as_str()],
+            "all or nothing"
+        );
+    }
+
+    #[test]
+    fn pinned_meta_comes_first_when_it_matches() {
+        let dir = TempDir::new().unwrap();
+        let r = open(&dir);
+        let other = r.install(url("a"), manifest("")).unwrap().install_id;
+        let pinned = r.install(url("b"), manifest("tt")).unwrap().install_id;
+        let off = r.install(url("c"), manifest("tt")).unwrap().install_id;
+        let patch = AddonPatch {
+            enabled: Some(false),
+            ..AddonPatch::default()
+        };
+        r.update(&off, patch).unwrap();
+        r.pin_meta(Some(&pinned)).unwrap();
+        let found = r.meta_candidates("movie", "tt1").unwrap();
+        assert_eq!(ids(&found), [pinned.as_str(), other.as_str()]);
+        let found = r.meta_candidates("movie", "kitsu:1").unwrap();
+        assert_eq!(ids(&found), [other.as_str()]);
+        assert!(matches!(
+            r.pin_meta(Some("nope")),
+            Err(RegistryError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn removing_pinned_addon_clears_pin() {
+        let dir = TempDir::new().unwrap();
+        let r = open(&dir);
+        let id = r.install(url("a"), manifest("tt")).unwrap().install_id;
+        r.pin_meta(Some(&id)).unwrap();
+        assert_eq!(r.pinned_meta().unwrap(), Some(id.clone()));
+        r.remove(&id).unwrap();
+        assert_eq!(r.pinned_meta().unwrap(), None);
+    }
+}
