@@ -29,3 +29,15 @@ pub fn list<T>(value: &Value, key: &str, read: impl FnMut(&Value) -> Option<T>) 
 pub fn strings(value: &Value, key: &str) -> Option<Vec<String>> {
     list(value, key, |item| item.as_str().map(str::to_owned))
 }
+
+/// Text, or a number written as text, which addons often mix up.
+pub fn text(value: &Value, key: &str) -> Option<String> {
+    match value.get(key)? {
+        Value::Number(number) => Some(number.to_string()),
+        _ => string(value, key),
+    }
+}
+
+pub fn number<T: TryFrom<u64>>(value: &Value, key: &str) -> Option<T> {
+    value.get(key)?.as_u64()?.try_into().ok()
+}
