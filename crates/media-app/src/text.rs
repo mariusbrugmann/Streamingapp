@@ -23,6 +23,11 @@ pub fn clean(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Whether text that must go back to the addon unchanged can also be shown.
+pub fn is_clean(text: &str) -> bool {
+    clean(text, 100) == text
+}
+
 /// Web addresses only: others could read local files or run code.
 pub fn image(address: &str) -> Option<String> {
     let url = Url::parse(address.trim()).ok()?;

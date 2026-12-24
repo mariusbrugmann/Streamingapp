@@ -25,11 +25,33 @@ message: string,
  */
 retryable: boolean, };
 
-export type AppEvent = { "type": "addonsChanged", addons: Array<AddonItem>, } | { "type": "playerChanged", player: PlayerSnapshot, };
+export type AppEvent = { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, };
 
-export type AppSnapshot = { addons: Array<AddonItem>, player: PlayerSnapshot, };
+export type AppSnapshot = { addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, player: PlayerSnapshot, };
 
-export type Command = { "type": "getSnapshot" } | { "type": "inspectAddon", text: string, } | { "type": "installAddon", text: string, } | { "type": "updateAddon", installId: string, patch: AddonChange, } | { "type": "reorderAddons", installIds: Array<string>, } | { "type": "pinMetaAddon", installId: string | null, } | { "type": "openConfiguration", target: ConfigTarget, } | { "type": "refreshAddon", installId: string, } | { "type": "removeAddon", installId: string, };
+/**
+ * A catalog that can be browsed.
+ */
+export type CatalogInfo = { installId: string, addonName: string, name: string, kind: string, id: string, genres: Array<string>, 
+/**
+ * Without a chosen genre, the first one is used.
+ */
+needsGenre: boolean, canSkip: boolean, };
+
+/**
+ * One catalog on the home page, or one catalog's search results.
+ */
+export type CatalogRow = { rowId: string, installId: string, addonName: string, catalogName: string, kind: string, catalogId: string, status: LoadStatus, items: Array<MetaPreview>, 
+/**
+ * What went wrong.
+ */
+message: string | null, };
+
+export type Command = { "type": "getSnapshot" } | { "type": "inspectAddon", text: string, } | { "type": "installAddon", text: string, } | { "type": "updateAddon", installId: string, patch: AddonChange, } | { "type": "reorderAddons", installIds: Array<string>, } | { "type": "pinMetaAddon", installId: string | null, } | { "type": "openConfiguration", target: ConfigTarget, } | { "type": "refreshAddon", installId: string, } | { "type": "removeAddon", installId: string, } | { "type": "getHome", requestId: string, } | { "type": "getCatalog", installId: string, kind: string, id: string, genre: string | null, 
+/**
+ * `nextSkip` of the page before, or 0.
+ */
+skip: number, } | { "type": "search", requestId: string, text: string, } | { "type": "retryRow", requestId: string, rowId: string, } | { "type": "getMeta", kind: string, id: string, };
 
 export type ConfigTarget = { "type": "installed", installId: string, } | { "type": "text", text: string, };
 
@@ -42,6 +64,14 @@ export type Inspection = { name: string, version: string, description: string, l
  * Without private parts. Missing for pasted JSON.
  */
 displayUrl: string | null, resources: Array<string>, types: Array<string>, warnings: Array<Warning>, needsConfiguration: boolean, installedAs: string | null, };
+
+export type LoadStatus = "loading" | "ready" | "empty" | "error";
+
+export type Meta = { background: string | null, logo: string | null, runtime: string | null, cast: Array<string>, directors: Array<string>, country: string | null, language: string | null, awards: string | null, links: Array<MetaLink>, trailers: Array<Trailer>, videos: Array<Video>, defaultVideoId: string | null, sourceAddonId: string, id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
+
+export type MetaLink = { name: string, category: string, url: string, };
+
+export type MetaPreview = { id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
 
 export type NextEpisode = { videoId: string, label: string, 
 /**
@@ -81,6 +111,8 @@ notice: string | null,
  */
 error: AppError | null, };
 
+export type PosterShape = "poster" | "square" | "landscape";
+
 /**
  * `"auto"`, `"lower"` or the number of lines.
  */
@@ -92,7 +124,11 @@ export type QualityOption = { value: Quality, available: boolean,
  */
 reason: string | null, };
 
-export type Reply = { "type": "done" } | { "type": "snapshot", snapshot: AppSnapshot, } | { "type": "inspection", inspection: Inspection, } | { "type": "addon", addon: AddonItem, };
+export type Reply = { "type": "done" } | { "type": "snapshot", snapshot: AppSnapshot, } | { "type": "inspection", inspection: Inspection, } | { "type": "addon", addon: AddonItem, } | { "type": "home", rows: Array<CatalogRow>, } | { "type": "catalog", 
+/**
+ * Without titles that earlier pages held.
+ */
+items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, };
 
 export type StreamFailure = { streamId: string, message: string, };
 
@@ -103,5 +139,13 @@ export type Track = { id: number, label: string, language: string | null, select
  * `"file"` for tracks inside the video.
  */
 source: string, };
+
+export type Trailer = { youtubeId: string, };
+
+export type Video = { id: string, title: string, season: number | null, episode: number | null, 
+/**
+ * As the addon wrote it, usually starting with `YYYY-MM-DD`.
+ */
+released: string | null, thumbnail: string | null, overview: string | null, };
 
 export type Warning = "adult" | "p2p" | "insecure";

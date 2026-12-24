@@ -128,6 +128,32 @@ pub enum Command {
     RemoveAddon {
         install_id: String,
     },
+    /// The caller chooses the ID, so that it recognises every event about this request.
+    /// Replaces the home request before it.
+    GetHome {
+        request_id: String,
+    },
+    GetCatalog {
+        install_id: String,
+        kind: String,
+        id: String,
+        genre: Option<String>,
+        /// `nextSkip` of the page before, or 0.
+        skip: u32,
+    },
+    /// Replaces the search before it. Empty text only stops that one.
+    Search {
+        request_id: String,
+        text: String,
+    },
+    RetryRow {
+        request_id: String,
+        row_id: String,
+    },
+    GetMeta {
+        kind: String,
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -163,11 +189,33 @@ pub struct AddonChange {
     rename_all_fields = "camelCase"
 )]
 #[ts(export_to = "api.ts")]
+#[allow(clippy::large_enum_variant)] // Each is sent once, never stored in bulk.
 pub enum Reply {
     Done,
-    Snapshot { snapshot: AppSnapshot },
-    Inspection { inspection: Inspection },
-    Addon { addon: AddonItem },
+    Snapshot {
+        snapshot: AppSnapshot,
+    },
+    Inspection {
+        inspection: Inspection,
+    },
+    Addon {
+        addon: AddonItem,
+    },
+    Home {
+        rows: Vec<CatalogRow>,
+    },
+    Catalog {
+        /// Without titles that earlier pages held.
+        items: Vec<MetaPreview>,
+        has_more: bool,
+        next_skip: u32,
+    },
+    Search {
+        groups: Vec<CatalogRow>,
+    },
+    Meta {
+        meta: Box<Meta>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -177,9 +225,23 @@ pub enum Reply {
     rename_all_fields = "camelCase"
 )]
 #[ts(export_to = "api.ts")]
+#[allow(clippy::large_enum_variant)] // Each is sent once, never stored in bulk.
 pub enum AppEvent {
-    AddonsChanged { addons: Vec<AddonItem> },
-    PlayerChanged { player: PlayerSnapshot },
+    AddonsChanged {
+        addons: Vec<AddonItem>,
+        catalogs: Vec<CatalogInfo>,
+    },
+    PlayerChanged {
+        player: PlayerSnapshot,
+    },
+    CatalogRowChanged {
+        request_id: String,
+        row: CatalogRow,
+    },
+    SearchGroupChanged {
+        request_id: String,
+        group: CatalogRow,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -187,6 +249,7 @@ pub enum AppEvent {
 #[ts(export_to = "api.ts")]
 pub struct AppSnapshot {
     pub addons: Vec<AddonItem>,
+    pub catalogs: Vec<CatalogInfo>,
     pub player: PlayerSnapshot,
 }
 
@@ -459,4 +522,122 @@ impl From<&playback::StreamFailure> for StreamFailure {
             message: failure.message.clone(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum LoadStatus {
+    Loading,
+    Ready,
+    Empty,
+    Error,
+}
+
+/// One catalog on the home page, or one catalog's search results.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct CatalogRow {
+    pub row_id: String,
+    pub install_id: String,
+    pub addon_name: String,
+    pub catalog_name: String,
+    pub kind: String,
+    pub catalog_id: String,
+    pub status: LoadStatus,
+    pub items: Vec<MetaPreview>,
+    /// What went wrong.
+    pub message: Option<String>,
+}
+
+/// A catalog that can be browsed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct CatalogInfo {
+    pub install_id: String,
+    pub addon_name: String,
+    pub name: String,
+    pub kind: String,
+    pub id: String,
+    pub genres: Vec<String>,
+    /// Without a chosen genre, the first one is used.
+    pub needs_genre: bool,
+    pub can_skip: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum PosterShape {
+    Poster,
+    Square,
+    Landscape,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct MetaPreview {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub poster: Option<String>,
+    pub poster_shape: PosterShape,
+    pub release_info: Option<String>,
+    pub imdb_rating: Option<String>,
+    pub genres: Vec<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct Meta {
+    #[serde(flatten)]
+    pub preview: MetaPreview,
+    pub background: Option<String>,
+    pub logo: Option<String>,
+    pub runtime: Option<String>,
+    pub cast: Vec<String>,
+    pub directors: Vec<String>,
+    pub country: Option<String>,
+    pub language: Option<String>,
+    pub awards: Option<String>,
+    pub links: Vec<MetaLink>,
+    pub trailers: Vec<Trailer>,
+    pub videos: Vec<Video>,
+    pub default_video_id: Option<String>,
+    pub source_addon_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct MetaLink {
+    pub name: String,
+    pub category: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct Trailer {
+    pub youtube_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct Video {
+    pub id: String,
+    pub title: String,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+    /// As the addon wrote it, usually starting with `YYYY-MM-DD`.
+    pub released: Option<String>,
+    pub thumbnail: Option<String>,
+    pub overview: Option<String>,
 }

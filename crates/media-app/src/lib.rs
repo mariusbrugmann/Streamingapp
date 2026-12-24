@@ -5,6 +5,7 @@
 
 mod addons;
 pub mod api;
+mod browse;
 mod player;
 pub mod text;
 
@@ -25,6 +26,7 @@ use url::Url;
 use crate::{
     addons::Addons,
     api::{AppError, AppEvent, AppSnapshot, Command, Reply},
+    browse::{Browser, Page},
 };
 
 /// What the app needs from the computer it runs on.
@@ -43,7 +45,8 @@ type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
 
 /// Dropping it stops the player.
 pub struct App {
-    addons: Addons,
+    addons: Arc<Addons>,
+    browser: Browser,
     engine: Engine,
 }
 
@@ -62,8 +65,15 @@ impl App {
             StartHistory::new(services.database),
         );
         player::report(&engine, emit.clone());
+        let addons = Arc::new(Addons::new(
+            registry,
+            http_client()?,
+            services.open_in_browser,
+            emit.clone(),
+        ));
         Ok(App {
-            addons: Addons::new(registry, http_client()?, services.open_in_browser, emit),
+            browser: Browser::new(addons.clone(), emit),
+            addons,
             engine,
         })
     }
@@ -73,6 +83,7 @@ impl App {
             Command::GetSnapshot => Ok(Reply::Snapshot {
                 snapshot: AppSnapshot {
                     addons: self.addons.items()?,
+                    catalogs: self.addons.catalogs()?,
                     player: player::snapshot(&self.engine.updates().borrow()),
                 },
             }),
@@ -84,6 +95,25 @@ impl App {
             Command::OpenConfiguration { target } => self.addons.open_configuration(target),
             Command::RefreshAddon { install_id } => self.addons.refresh(&install_id).await,
             Command::RemoveAddon { install_id } => self.addons.remove(&install_id),
+            Command::GetHome { request_id } => self.browser.home(request_id),
+            Command::GetCatalog {
+                install_id,
+                kind,
+                id,
+                genre,
+                skip,
+            } => {
+                let page = Page {
+                    kind,
+                    id,
+                    genre,
+                    skip,
+                };
+                self.browser.catalog(&install_id, page).await
+            }
+            Command::Search { request_id, text } => self.browser.search(request_id, &text),
+            Command::RetryRow { request_id, row_id } => self.browser.retry(&request_id, &row_id),
+            Command::GetMeta { kind, id } => self.browser.meta(&kind, &id).await,
         }
     }
 }

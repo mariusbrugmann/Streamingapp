@@ -17,11 +17,11 @@ use url::Url;
 use crate::{
     Emit,
     api::{
-        AddonChange, AddonItem, AppError, AppEvent, ConfigTarget, ErrorCode, Health, Inspection,
-        Reply, Warning,
+        AddonChange, AddonItem, AppError, AppEvent, CatalogInfo, ConfigTarget, ErrorCode, Health,
+        Inspection, Reply, Warning,
     },
     lock,
-    text::{clean, image},
+    text::{clean, image, is_clean},
 };
 
 pub struct Addons {
@@ -64,6 +64,46 @@ impl Addons {
                 item(addon, health, pinned.as_ref() == Some(id))
             })
             .collect())
+    }
+
+    /// Enabled addons, in the order the user gave them.
+    pub fn enabled(&self) -> Result<Vec<InstalledAddon>, AppError> {
+        let mut addons = self.registry.list()?;
+        addons.retain(|addon| addon.enabled);
+        Ok(addons)
+    }
+
+    /// Everything that can be browsed.
+    pub fn catalogs(&self) -> Result<Vec<CatalogInfo>, AppError> {
+        let addons = self.enabled()?;
+        let all = addons.iter().flat_map(|addon| {
+            let browsable = addon
+                .manifest
+                .catalogs
+                .iter()
+                .filter(|c| c.can_browse() && is_clean(&c.kind));
+            browsable.map(|catalog| CatalogInfo {
+                install_id: addon.install_id.clone(),
+                addon_name: clean(&addon.manifest.name, 200),
+                name: clean(&catalog.name, 200),
+                kind: catalog.kind.clone(),
+                id: catalog.id.clone(),
+                genres: catalog
+                    .genres()
+                    .iter()
+                    .filter(|g| is_clean(g))
+                    .cloned()
+                    .collect(),
+                needs_genre: catalog.needs_genre(),
+                can_skip: catalog.can_skip(),
+            })
+        });
+        Ok(all.collect())
+    }
+
+    /// The addons able to describe a title, in the order to ask them.
+    pub fn for_details(&self, kind: &str, id: &str) -> Result<Vec<InstalledAddon>, AppError> {
+        Ok(self.registry.meta_candidates(kind, id)?)
     }
 
     pub async fn inspect(&self, text: &str) -> Result<Reply, AppError> {
@@ -178,7 +218,7 @@ impl Addons {
         Ok(Reply::Done)
     }
 
-    fn find(&self, install_id: &str) -> Result<InstalledAddon, AppError> {
+    pub fn find(&self, install_id: &str) -> Result<InstalledAddon, AppError> {
         let addons = self.registry.list()?;
         let found = addons.into_iter().find(|a| a.install_id == install_id);
         Ok(found.ok_or(RegistryError::NotFound)?)
@@ -193,12 +233,14 @@ impl Addons {
 
     fn changed(&self) -> Result<(), AppError> {
         let _sending = lock(&self.sending);
-        let addons = self.items()?;
-        (self.emit)(AppEvent::AddonsChanged { addons });
+        (self.emit)(AppEvent::AddonsChanged {
+            addons: self.items()?,
+            catalogs: self.catalogs()?,
+        });
         Ok(())
     }
 
-    fn transport(&self, input: &AddonInput) -> Arc<dyn Transport> {
+    pub fn transport(&self, input: &AddonInput) -> Arc<dyn Transport> {
         match input {
             AddonInput::Url(url) => Arc::new(HttpTransport::new(self.client.clone(), url.clone())),
             AddonInput::Snippet(snippet) => Arc::new(SnippetTransport::new(snippet.clone())),

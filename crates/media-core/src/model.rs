@@ -125,6 +125,8 @@ pub struct Meta {
     /// YouTube video IDs.
     pub trailers: Vec<String>,
     pub videos: Vec<Video>,
+    /// The video to play when the title is opened, according to the addon.
+    pub default_video_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -320,6 +322,7 @@ fn read_meta(item: &Value) -> Option<Meta> {
         })
         .unwrap_or_default(),
         videos: json::list(item, "videos", read_video).unwrap_or_default(),
+        default_video_id: json::string(&item["behaviorHints"], "defaultVideoId"),
     })
 }
 

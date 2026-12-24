@@ -106,24 +106,45 @@ impl Manifest {
                     .is_none_or(|prefixes| prefixes.iter().any(|p| id.starts_with(p.as_str())))
         })
     }
+}
 
-    /// Catalogs that can be shown without asking the user for anything.
-    pub fn home_catalogs(&self) -> Vec<&Catalog> {
-        self.catalogs
-            .iter()
-            .filter(|c| c.extra.iter().all(|e| !e.is_required))
-            .collect()
+impl Catalog {
+    /// The genres to choose from. Empty when there is no such choice.
+    pub fn genres(&self) -> &[String] {
+        self.extra("genre").map_or(&[], |extra| &extra.options)
     }
 
-    /// Catalogs that need nothing beyond search text.
-    pub fn search_catalogs(&self) -> Vec<&Catalog> {
-        self.catalogs
-            .iter()
-            .filter(|c| {
-                c.extra.iter().any(|e| e.name == "search")
-                    && c.extra.iter().all(|e| !e.is_required || e.name == "search")
-            })
-            .collect()
+    pub fn needs_genre(&self) -> bool {
+        self.extra("genre").is_some_and(|extra| extra.is_required)
+    }
+
+    /// Whether it can be read page by page.
+    pub fn can_skip(&self) -> bool {
+        self.extra("skip").is_some()
+    }
+
+    /// Whether it can be listed with nothing but a choice of genre.
+    pub fn can_browse(&self) -> bool {
+        let known = |extra: &Extra| extra.name == "genre" && !extra.options.is_empty();
+        self.extra.iter().all(|e| !e.is_required || known(e))
+    }
+
+    /// Whether it can be shown without asking the user for anything.
+    pub fn needs_nothing(&self) -> bool {
+        self.extra.iter().all(|extra| !extra.is_required)
+    }
+
+    /// Whether it needs nothing beyond search text.
+    pub fn can_search(&self) -> bool {
+        self.extra("search").is_some()
+            && self
+                .extra
+                .iter()
+                .all(|extra| !extra.is_required || extra.name == "search")
+    }
+
+    fn extra(&self, name: &str) -> Option<&Extra> {
+        self.extra.iter().find(|extra| extra.name == name)
     }
 }
 
@@ -248,9 +269,12 @@ mod tests {
             {"type": "movie", "id": "find", "name": "Find", "extra": [{"name": "search", "isRequired": true}]},
             {"type": "movie", "id": "genre", "extra": [{"name": "genre", "isRequired": true, "options": ["Drama"]}, {"name": "search"}]}
         ]}));
-        let ids = |c: Vec<&Catalog>| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(m.home_catalogs()), ["top"]);
-        assert_eq!(ids(m.search_catalogs()), ["top", "find"]);
+        let ids = |wanted: fn(&Catalog) -> bool| -> Vec<&str> {
+            let list = m.catalogs.iter().filter(|c| wanted(c));
+            list.map(|c| c.id.as_str()).collect()
+        };
+        assert_eq!(ids(Catalog::needs_nothing), ["top"]);
+        assert_eq!(ids(Catalog::can_search), ["top", "find"]);
         assert_eq!(m.catalogs[2].extra[0].options, ["Drama"]);
         assert_eq!(m.catalogs[2].name, "genre", "falls back to the id");
     }
@@ -304,8 +328,11 @@ mod tests {
             {"type": "movie", "id": "find", "extraSupported": ["search", "skip"], "extraRequired": ["search"]},
             {"type": "movie", "id": "top", "extraSupported": ["skip"]}
         ]}));
-        let ids = |list: Vec<&Catalog>| list.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(m.home_catalogs()), ["top"]);
-        assert_eq!(ids(m.search_catalogs()), ["find"]);
+        let ids = |wanted: fn(&Catalog) -> bool| -> Vec<&str> {
+            let list = m.catalogs.iter().filter(|c| wanted(c));
+            list.map(|c| c.id.as_str()).collect()
+        };
+        assert_eq!(ids(Catalog::needs_nothing), ["top"]);
+        assert_eq!(ids(Catalog::can_search), ["find"]);
     }
 }
