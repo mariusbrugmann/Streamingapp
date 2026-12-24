@@ -1,0 +1,147 @@
+//! Starts the best source and keeps it playing.
+//!
+//! One task owns all playback state, so commands, player events, link tests and time
+//! limits can never act on different versions of it.
+
+pub mod choose;
+mod worker;
+
+use std::{sync::Arc, time::Duration};
+
+use serde::Serialize;
+use tokio::sync::{mpsc, watch};
+
+use crate::{
+    history::{StartHistory, StartTiming},
+    player::{Player, PlayerEvent, TorrentSource},
+    prepare::Preparer,
+    ranking::RankContext,
+    router::StreamSession,
+};
+
+/// A title whose sources are being collected.
+pub struct OpenTitle {
+    pub session: Arc<StreamSession>,
+    pub preparer: Preparer,
+    pub runtime: Option<Duration>,
+    pub context: RankContext,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybackPhase {
+    Idle,
+    Choosing,
+    Opening,
+    /// Trying another source after one failed.
+    Fallback,
+    Playing,
+    Paused,
+    Buffering,
+    Failed,
+    Ended,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamFailure {
+    pub stream_id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackSnapshot {
+    pub session_id: Option<String>,
+    pub revision: u64,
+    pub phase: PlaybackPhase,
+    pub stream_id: Option<String>,
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    /// Every source that failed for this title, in order.
+    pub failures: Vec<StreamFailure>,
+    /// What [`Engine::try_next`] would play.
+    pub offered_stream_id: Option<String>,
+    pub timing: Option<StartTiming>,
+}
+
+enum Command {
+    Play {
+        title: Box<OpenTitle>,
+        /// Set when the user picked this source.
+        stream_id: Option<String>,
+        start_seconds: f64,
+    },
+    TryNext,
+    Stop,
+    SetPaused(bool),
+    SeekTo(f64),
+}
+
+/// Dropping it stops the player.
+pub struct Engine {
+    commands: mpsc::UnboundedSender<Command>,
+    updates: watch::Receiver<PlaybackSnapshot>,
+}
+
+impl Engine {
+    /// `events` must deliver everything `player` reports. Without `torrents`, torrent
+    /// sources are never started. Must be called inside a Tokio runtime.
+    pub fn new(
+        player: Arc<dyn Player>,
+        events: mpsc::UnboundedReceiver<PlayerEvent>,
+        torrents: Option<Arc<dyn TorrentSource>>,
+        history: StartHistory,
+    ) -> Engine {
+        let (commands, commands_out) = mpsc::unbounded_channel();
+        let updates = worker::spawn(player, events, torrents, history, commands_out);
+        Engine { commands, updates }
+    }
+
+    pub fn updates(&self) -> watch::Receiver<PlaybackSnapshot> {
+        self.updates.clone()
+    }
+
+    /// Starts the best source, moving to the next one when it fails.
+    pub fn play_best(&self, title: OpenTitle, start_seconds: f64) {
+        self.play(title, None, start_seconds);
+    }
+
+    /// Starts this source only. If it fails, another is offered rather than started.
+    pub fn play_stream(&self, title: OpenTitle, stream_id: &str, start_seconds: f64) {
+        self.play(title, Some(stream_id.to_owned()), start_seconds);
+    }
+
+    /// Accepts the offered source after a failure.
+    pub fn try_next(&self) {
+        self.send(Command::TryNext);
+    }
+
+    /// Also cancels a start.
+    pub fn stop(&self) {
+        self.send(Command::Stop);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.send(Command::SetPaused(paused));
+    }
+
+    pub fn seek_to(&self, seconds: f64) {
+        self.send(Command::SeekTo(seconds));
+    }
+
+    fn play(&self, title: OpenTitle, stream_id: Option<String>, start_seconds: f64) {
+        self.send(Command::Play {
+            title: Box::new(title),
+            stream_id,
+            start_seconds,
+        });
+    }
+
+    fn send(&self, command: Command) {
+        // The worker outlives the engine, so this fails only while shutting down.
+        let _ = self.commands.send(command);
+    }
+}

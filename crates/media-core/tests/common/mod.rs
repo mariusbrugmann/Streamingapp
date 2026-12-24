@@ -144,10 +144,13 @@ pub fn names(snapshot: &SessionSnapshot) -> Vec<&str> {
         .collect()
 }
 
+/// Delay in milliseconds, then the result.
+type Answer = (u64, Result<ProbeOk, FailReason>);
+
 /// Links work after 100 ms unless told otherwise. Named by the address's path.
 #[derive(Default)]
 pub struct FakeProber {
-    pub results: Mutex<HashMap<String, (u64, Result<ProbeOk, FailReason>)>>,
+    pub results: Mutex<HashMap<String, Answer>>,
     pub calls: Mutex<Vec<String>>,
     pub finished: AtomicUsize,
 }

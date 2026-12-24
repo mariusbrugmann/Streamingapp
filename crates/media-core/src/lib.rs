@@ -6,6 +6,7 @@ pub mod input;
 mod json;
 pub mod manifest;
 pub mod model;
+pub mod playback;
 pub mod player;
 pub mod prepare;
 pub mod probe;

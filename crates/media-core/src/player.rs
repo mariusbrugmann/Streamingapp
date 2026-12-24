@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use async_trait::async_trait;
 use serde::{Serialize, Serializer};
 use url::Url;
 
@@ -65,12 +66,23 @@ impl fmt::Debug for LoadRequest {
 pub enum PlayerEvent {
     Opened { load_id: u64 },
     FirstFrame { load_id: u64 },
-    Position { seconds: f64 },
-    Duration { seconds: f64 },
+    Position { load_id: u64, seconds: f64 },
+    Duration { load_id: u64, seconds: f64 },
     Paused { paused: bool },
-    Buffering { buffering: bool },
+    Buffering { load_id: u64, buffering: bool },
     Ended { load_id: u64 },
     Failed { load_id: u64, reason: FailReason },
+}
+
+/// Provides torrents as addresses the player can open.
+#[async_trait]
+pub trait TorrentSource: Send + Sync {
+    async fn open(
+        &self,
+        info_hash: &str,
+        file_idx: Option<u32>,
+        trackers: &[String],
+    ) -> Result<Url, FailReason>;
 }
 
 /// Why a source did not play. Never holds an address, so it is safe to show and log.

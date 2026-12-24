@@ -94,7 +94,7 @@ fn first_frame_reported_once_despite_seek() {
     assert!(
         later
             .iter()
-            .any(|e| matches!(e, PlayerEvent::Position { seconds } if *seconds >= 1.0)),
+            .any(|e| matches!(e, PlayerEvent::Position { seconds, .. } if *seconds >= 1.0)),
         "the seek must have happened: {later:?}"
     );
 }
@@ -169,7 +169,7 @@ fn starts_at_position() {
     let id = player.load(&load).unwrap();
     rx.wait_for(first_frame(id));
     let events = rx.wait_for(|e| matches!(e, Position { .. }));
-    let Some(Position { seconds }) = events.last() else {
+    let Some(Position { seconds, .. }) = events.last() else {
         unreachable!()
     };
     assert!((seconds - 1.5).abs() < 0.5, "{seconds}");

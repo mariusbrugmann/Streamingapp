@@ -416,9 +416,10 @@ fn run_events(mpv: &Mpv, stopping: &AtomicBool, on_event: impl Fn(PlayerEvent)) 
                 }
                 None
             }
-            sys::mpv_event_id_MPV_EVENT_PROPERTY_CHANGE => {
-                property_event(unsafe { &*event.data.cast::<sys::mpv_event_property>() })
-            }
+            sys::mpv_event_id_MPV_EVENT_PROPERTY_CHANGE => property_event(
+                unsafe { &*event.data.cast::<sys::mpv_event_property>() },
+                loads.current,
+            ),
             _ => None,
         };
         if let Some(out) = out {
@@ -427,7 +428,7 @@ fn run_events(mpv: &Mpv, stopping: &AtomicBool, on_event: impl Fn(PlayerEvent)) 
     }
 }
 
-fn property_event(property: &sys::mpv_event_property) -> Option<PlayerEvent> {
+fn property_event(property: &sys::mpv_event_property, current: Option<u64>) -> Option<PlayerEvent> {
     // SAFETY: mpv guarantees that `data` points to a value of the stated format.
     let name = unsafe { CStr::from_ptr(property.name) };
     #[allow(non_upper_case_globals)]
@@ -435,8 +436,8 @@ fn property_event(property: &sys::mpv_event_property) -> Option<PlayerEvent> {
         sys::mpv_format_MPV_FORMAT_DOUBLE => {
             let seconds = unsafe { *property.data.cast::<f64>() };
             match name.to_bytes() {
-                b"time-pos" => Some(PlayerEvent::Position { seconds }),
-                b"duration" => Some(PlayerEvent::Duration { seconds }),
+                b"time-pos" => current.map(|load_id| PlayerEvent::Position { load_id, seconds }),
+                b"duration" => current.map(|load_id| PlayerEvent::Duration { load_id, seconds }),
                 _ => None,
             }
         }
@@ -444,7 +445,10 @@ fn property_event(property: &sys::mpv_event_property) -> Option<PlayerEvent> {
             let on = unsafe { *property.data.cast::<c_int>() } != 0;
             match name.to_bytes() {
                 b"pause" => Some(PlayerEvent::Paused { paused: on }),
-                b"paused-for-cache" => Some(PlayerEvent::Buffering { buffering: on }),
+                b"paused-for-cache" => current.map(|load_id| PlayerEvent::Buffering {
+                    load_id,
+                    buffering: on,
+                }),
                 _ => None,
             }
         }
