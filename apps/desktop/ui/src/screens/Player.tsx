@@ -43,7 +43,7 @@ export function Player() {
   /** The title's own page, showing the episode that played last. */
   const leave = useLeave(player);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (fullscreen) void attempt(client.setFullscreen(false));
@@ -486,7 +486,8 @@ const REPEATS = ["back", "ahead", "louder", "quieter"];
 function useKeys(actions: Actions, closePanel: (() => void) | null) {
   const latest = useRef({ actions, closePanel });
   latest.current = { actions, closePanel };
-  useEffect(() => {
+  // Before the controls are painted, so that not even the first key is missed.
+  useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const { actions, closePanel } = latest.current;
       const at = event.target as Element;

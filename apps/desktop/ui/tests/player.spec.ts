@@ -139,6 +139,20 @@ test("controls hide and return", async ({ page }) => {
   await expect(pause).toBeVisible();
 });
 
+test("keys work from the moment the controls appear", async ({ page }) => {
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('[aria-label="Volume"]')) return;
+      observer.disconnect();
+      const press = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true });
+      document.body.dispatchEvent(press);
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+  await open(page, "player-playing");
+  await expect(page.getByRole("slider", { name: "Volume" })).toHaveValue("95");
+});
+
 test("quick volume presses all count", async ({ page }) => {
   await open(page, "player-playing");
   await expect(control(page, "Pause")).toBeVisible();
