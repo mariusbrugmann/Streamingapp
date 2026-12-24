@@ -325,7 +325,7 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
                 label="Audio"
                 value={trackName(player.audioTracks.find((t) => t.selected))}
                 items={player.audioTracks.map(trackItem)}
-                choose={(id) => void attempt(client.selectAudio(Number(id)))}
+                choose={(id) => void attempt(client.selectAudio(id))}
                 onOpen={setMenuOpen}
               />
             )}
@@ -336,7 +336,7 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
                 { key: "", name: "Off", chosen: !player.subtitleTracks.some((t) => t.selected) },
                 ...player.subtitleTracks.map(trackItem),
               ]}
-              choose={(id) => void attempt(client.selectSubtitle(id ? Number(id) : null))}
+              choose={(id) => void attempt(client.selectSubtitle(id || null))}
               onOpen={setMenuOpen}
             />
             <Menu
@@ -391,12 +391,12 @@ function Button({ name, icon, press }: {
 }
 
 const trackItem = (track: Track) => ({
-  key: String(track.id), name: trackName(track), chosen: track.selected,
+  key: track.id, name: trackName(track), chosen: track.selected,
 });
 
 function trackName(track: Track | undefined): string {
   if (!track) return "Off";
-  return track.label || (track.language ? languageName(track.language) : `Track ${track.id}`);
+  return track.label || (track.language ? languageName(track.language) : "Unnamed track");
 }
 
 /** What is going on, for as long as it goes on. */

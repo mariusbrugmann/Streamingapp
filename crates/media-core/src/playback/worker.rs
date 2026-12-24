@@ -335,7 +335,10 @@ impl Worker {
                     self.subtitle_scale = scale;
                 }
             }
-            Command::Prefer(preferred) => self.preferred = preferred,
+            Command::Prefer(preferred) => {
+                self.preferred = preferred;
+                return Publish::No;
+            }
             Command::TryNext => return self.try_next(),
             Command::Stop => self.stop(),
             Command::SetPaused(paused) => self.set_paused(paused),

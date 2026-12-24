@@ -10,9 +10,13 @@ mod library;
 mod player;
 mod recorder;
 mod sessions;
+mod subtitles;
 pub mod text;
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use media_core::{
     database::Database,
@@ -33,8 +37,10 @@ use crate::{
     api::{AppError, AppEvent, AppSnapshot, Command, Reply},
     browse::{Browser, Page},
     library::Shelf,
+    player::Reporter,
     recorder::Recorder,
     sessions::{Sessions, Titles},
+    subtitles::Subtitles,
 };
 
 /// What the app needs from the computer it runs on.
@@ -47,6 +53,8 @@ pub struct Services {
     pub prober: Arc<dyn Prober>,
     pub open_in_browser: Arc<dyn Fn(&Url) + Send + Sync>,
     pub display_height: u16,
+    /// For files that are only needed while the app runs.
+    pub cache_dir: PathBuf,
 }
 
 type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
@@ -68,20 +76,21 @@ impl App {
         let emit: Emit = Arc::new(emit);
         let registry = Registry::new(services.database.clone(), services.secrets.clone())?;
         let library = Library::new(services.database.clone(), services.secrets);
+        let client = http_client()?;
         let addons = Arc::new(Addons::new(
             registry,
-            http_client()?,
+            client.clone(),
             services.open_in_browser,
             emit.clone(),
         ));
         let browser = Arc::new(Browser::new(addons.clone(), emit.clone()));
         let history = StartHistory::new(services.database.clone());
-        let engine = Engine::new(
+        let engine = Arc::new(Engine::new(
             services.player,
             services.player_events,
             None,
             history.clone(),
-        );
+        ));
         let titles = Arc::new(Titles::new(
             addons.clone(),
             StreamRouter::with_history(history),
@@ -97,9 +106,31 @@ impl App {
             emit.clone(),
         ));
         let recorder = Arc::new(Recorder::new(library.clone(), shelf.clone()));
-        player::report(&engine, titles.clone(), recorder.clone(), emit);
+        let subtitles = Arc::new(Subtitles::new(
+            addons.clone(),
+            titles.clone(),
+            client,
+            services.database.clone(),
+            &services.cache_dir,
+            &engine,
+        )?);
+        let reporter = Reporter::start(
+            &engine,
+            titles.clone(),
+            recorder.clone(),
+            subtitles.clone(),
+            emit,
+        );
         Ok(App {
-            sessions: Sessions::new(titles, browser.clone(), engine, recorder, services.database)?,
+            sessions: Sessions::new(
+                titles,
+                browser.clone(),
+                engine,
+                recorder,
+                subtitles,
+                reporter,
+                services.database,
+            )?,
             addons,
             browser,
             shelf,

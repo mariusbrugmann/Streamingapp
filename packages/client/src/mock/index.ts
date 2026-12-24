@@ -38,7 +38,7 @@ const wait = (ms: number) =>
   });
 
 const track = (id: number, label: string, language: string | null, selected = false): Track => ({
-  id, label, language, selected, source: "file",
+  id: `file-${id}`, label, language, selected, source: "file", state: "ready",
 });
 
 const QUALITIES: Quality[] = ["auto", 2160, 1440, 1080, 720, "lower"];
@@ -555,6 +555,14 @@ export function mockTransport(name: ScenarioName): Transport {
       case "selectSubtitle":
         setPlayer({ subtitleTracks: select(player.subtitleTracks, command.trackId) });
         return done;
+      case "setSubtitleDelay":
+        setPlayer({ subtitleDelayMs: command.delayMs });
+        return done;
+      case "setSubtitleSize":
+        setPlayer({ subtitleSize: command.percent });
+        return done;
+      case "addSubtitleFile":
+        return done;
       case "inspectAddon": {
         const { slow, ...inspection } = read(command.text);
         await wait(slow ? 3000 : 400);
@@ -637,7 +645,7 @@ function meets(resolution: number | null, quality: Quality): boolean {
   return quality === "lower" ? (resolution ?? 720) < 720 : resolution === quality;
 }
 
-function select(tracks: Track[], id: number | null): Track[] {
+function select(tracks: Track[], id: string | null): Track[] {
   return tracks.map((t) => ({ ...t, selected: t.id === id }));
 }
 

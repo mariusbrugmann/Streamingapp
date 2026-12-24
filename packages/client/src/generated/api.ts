@@ -91,11 +91,23 @@ percent: number, } | { "type": "setMuted", muted: boolean, } | { "type": "setSpe
 /**
  * From 0.25 to 4.
  */
-speed: number, } | { "type": "selectAudio", trackId: number, } | { "type": "selectSubtitle", 
+speed: number, } | { "type": "selectAudio", trackId: string, } | { "type": "selectSubtitle", 
 /**
  * `null` turns subtitles off.
  */
-trackId: number | null, };
+trackId: string | null, } | { "type": "addSubtitleFile", name: string, 
+/**
+ * The file itself, in base64.
+ */
+content: string, } | { "type": "setSubtitleDelay", 
+/**
+ * Up to a minute either way. Subtitles come later when it is above zero.
+ */
+delayMs: number, } | { "type": "setSubtitleSize", 
+/**
+ * From 50 to 300.
+ */
+percent: number, };
 
 export type ConfigTarget = { "type": "installed", installId: string, } | { "type": "text", text: string, };
 
@@ -154,7 +166,15 @@ paused: boolean, streamId: string | null, attempt: number, maxAttempts: number, 
 /**
  * The position up to which the video has been downloaded.
  */
-bufferedMs: number, bufferingPercent: number | null, volume: number, muted: boolean, speed: number, quality: Quality, qualities: Array<QualityOption>, audioTracks: Array<Track>, subtitleTracks: Array<Track>, title: PlayingTitle | null, next: NextEpisode | null, previous: NextEpisode | null, timing: StartTiming | null, 
+bufferedMs: number, bufferingPercent: number | null, volume: number, muted: boolean, speed: number, 
+/**
+ * Later when above zero.
+ */
+subtitleDelayMs: number, 
+/**
+ * In percent.
+ */
+subtitleSize: number, quality: Quality, qualities: Array<QualityOption>, audioTracks: Array<Track>, subtitleTracks: Array<Track>, title: PlayingTitle | null, next: NextEpisode | null, previous: NextEpisode | null, timing: StartTiming | null, 
 /**
  * Every source that failed for this title, in order.
  */
@@ -274,11 +294,18 @@ export type TitleState = { metaKind: string, metaId: string, inLibrary: boolean,
  */
 videos: { [key in string]: WatchState }, };
 
-export type Track = { id: number, label: string, language: string | null, selected: boolean, 
+export type Track = { id: string, 
 /**
- * `"file"` for tracks inside the video.
+ * Can be empty. Then the language says enough.
  */
-source: string, };
+label: string, language: string | null, selected: boolean, 
+/**
+ * `"file"` for tracks inside the video, `"yours"` for the user's own files, or else the
+ * name of an addon.
+ */
+source: string, state: TrackState, };
+
+export type TrackState = "ready" | "loading" | "failed";
 
 export type Trailer = { youtubeId: string, };
 

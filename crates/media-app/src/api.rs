@@ -249,11 +249,25 @@ pub enum Command {
         speed: f64,
     },
     SelectAudio {
-        track_id: i64,
+        track_id: String,
     },
     SelectSubtitle {
         /// `null` turns subtitles off.
-        track_id: Option<i64>,
+        track_id: Option<String>,
+    },
+    /// Shows the user's own file.
+    AddSubtitleFile {
+        name: String,
+        /// The file itself, in base64.
+        content: String,
+    },
+    SetSubtitleDelay {
+        /// Up to a minute either way. Subtitles come later when it is above zero.
+        delay_ms: i32,
+    },
+    SetSubtitleSize {
+        /// From 50 to 300.
+        percent: u16,
     },
 }
 
@@ -633,6 +647,10 @@ pub struct PlayerSnapshot {
     pub volume: u8,
     pub muted: bool,
     pub speed: f64,
+    /// Later when above zero.
+    pub subtitle_delay_ms: i32,
+    /// In percent.
+    pub subtitle_size: u16,
     pub quality: Quality,
     pub qualities: Vec<QualityOption>,
     pub audio_tracks: Vec<Track>,
@@ -657,12 +675,25 @@ pub struct PlayerSnapshot {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "api.ts")]
 pub struct Track {
-    pub id: i64,
+    pub id: String,
+    /// Can be empty. Then the language says enough.
     pub label: String,
     pub language: Option<String>,
     pub selected: bool,
-    /// `"file"` for tracks inside the video.
+    /// `"file"` for tracks inside the video, `"yours"` for the user's own files, or else the
+    /// name of an addon.
     pub source: String,
+    pub state: TrackState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum TrackState {
+    Ready,
+    Loading,
+    /// It could not be fetched. Picking it again is a new try.
+    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]

@@ -131,6 +131,11 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
         .app_data_dir()
         .map_err(|_| StartupError::Folder)?;
     fs::create_dir_all(&folder).map_err(|_| StartupError::Folder)?;
+    let cache_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| StartupError::Folder)?
+        .join("cache");
     let database = Database::open(&folder.join("app.db")).map_err(StartupError::Data)?;
 
     let main = window.hwnd().map_err(|_| StartupError::Player)?.0 as isize;
@@ -170,6 +175,7 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
                 let _ = browser.opener().open_url(url.as_str(), None::<&str>);
             }
         }),
+        cache_dir,
         display_height: u16::try_from(height).unwrap_or(u16::MAX),
     };
     // Setting up starts tasks, so it has to happen inside the runtime.

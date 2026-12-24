@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 media-core = { path = "../media-core" }
+base64 = "0.23"
 regex = "1"
 reqwest = "0.13"
 serde = { version = "1.0", features = ["derive"] }

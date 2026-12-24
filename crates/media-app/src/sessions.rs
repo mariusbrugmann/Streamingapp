@@ -14,7 +14,6 @@ use media_core::{
         Engine, OpenTitle, TitleOpener,
         choose::{first_video, previous_video, video_label},
     },
-    player::TrackKind,
     prepare::Preparer,
     probe::Prober,
     ranking::{self, Filters, Plays, Probe, RankContext, Ranked},
@@ -32,8 +31,10 @@ use crate::{
     },
     browse::Browser,
     library::title_info,
-    lock, player,
+    lock,
+    player::Reporter,
     recorder::{Recorder, Watching},
+    subtitles::{SourceInfo, Subtitles},
     text::{clean, clean_without_links, image, runtime},
 };
 
@@ -42,8 +43,10 @@ const NOT_YET: &str = "Not available in this version yet.";
 pub struct Sessions {
     titles: Arc<Titles>,
     browser: Arc<Browser>,
-    engine: Engine,
+    engine: Arc<Engine>,
     recorder: Arc<Recorder>,
+    subtitles: Arc<Subtitles>,
+    reporter: Arc<Reporter>,
     database: Database,
 }
 
@@ -207,6 +210,32 @@ impl Titles {
         })
     }
 
+    /// What a source says that helps to find subtitles for it.
+    pub fn source(&self, session_id: &str, stream_id: &str) -> Option<SourceInfo> {
+        let open = lock(&self.open);
+        let entry = open.entries.get(session_id)?;
+        let updates = entry.session.updates();
+        let session = updates.borrow();
+        let mut streams = session.streams.iter().map(|ranked| &ranked.candidate);
+        let candidate = streams.find(|candidate| candidate.stream_id == stream_id)?;
+        let stream = &candidate.stream;
+        let known = [
+            ("videoHash", stream.video_hash.clone()),
+            ("videoSize", stream.video_size.map(|size| size.to_string())),
+            ("filename", stream.filename.clone()),
+        ];
+        let known = known.into_iter();
+        Some(SourceInfo {
+            kind: entry.show.kind.clone(),
+            video_id: entry.video_id.clone(),
+            addon_name: clean(candidate.addon_names.first().map_or("", |n| n), 200),
+            extra: known
+                .filter_map(|(name, value)| Some((name.to_owned(), value?)))
+                .collect(),
+            subtitles: stream.subtitles.clone(),
+        })
+    }
+
     /// Where this video was left, in seconds.
     fn resume_at(&self, show: &Show, video_id: &str) -> f64 {
         // Starting at the beginning is better than not starting.
@@ -332,8 +361,10 @@ impl Sessions {
     pub fn new(
         titles: Arc<Titles>,
         browser: Arc<Browser>,
-        engine: Engine,
+        engine: Arc<Engine>,
         recorder: Arc<Recorder>,
+        subtitles: Arc<Subtitles>,
+        reporter: Arc<Reporter>,
         database: Database,
     ) -> Result<Sessions, AppError> {
         if let Some(percent) = database.setting("volume")?.and_then(|v| v.parse().ok()) {
@@ -342,17 +373,23 @@ impl Sessions {
         if database.setting("muted")?.as_deref() == Some("true") {
             engine.set_muted(true);
         }
+        let size = database.setting("subtitle_size")?;
+        if let Some(percent) = size.and_then(|v| v.parse::<u16>().ok()) {
+            engine.set_subtitle_scale(f64::from(percent) / 100.0);
+        }
         Ok(Sessions {
             titles,
             browser,
             engine,
             recorder,
+            subtitles,
+            reporter,
             database,
         })
     }
 
     pub fn player(&self) -> PlayerSnapshot {
-        player::snapshot(&self.engine.updates().borrow(), &self.titles)
+        self.reporter.now()
     }
 
     pub async fn dispatch(&self, command: Command) -> Result<Reply, AppError> {
@@ -430,10 +467,20 @@ impl Sessions {
             }
             Command::SetSpeed { speed } => self.engine.set_speed(speed),
             Command::SelectAudio { track_id } => {
-                self.engine.select_track(TrackKind::Audio, Some(track_id));
+                self.subtitles.select_audio(&track_id)?;
             }
-            Command::SelectSubtitle { track_id } => {
-                self.engine.select_track(TrackKind::Subtitle, track_id);
+            Command::SelectSubtitle { track_id } => self.subtitles.select(track_id.as_deref())?,
+            Command::AddSubtitleFile { name, content } => {
+                self.subtitles.add_file(&name, &content)?;
+            }
+            Command::SetSubtitleDelay { delay_ms } => {
+                self.engine.set_subtitle_delay(f64::from(delay_ms) / 1000.0);
+            }
+            Command::SetSubtitleSize { percent } => {
+                let percent = percent.clamp(50, 300);
+                self.engine.set_subtitle_scale(f64::from(percent) / 100.0);
+                self.database
+                    .set_setting("subtitle_size", &percent.to_string())?;
             }
             _ => unreachable!("App::dispatch handles every other command"),
         }

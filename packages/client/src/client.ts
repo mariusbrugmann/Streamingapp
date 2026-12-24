@@ -51,8 +51,8 @@ export interface Client {
   setMuted(muted: boolean): Promise<void>;
   setSpeed(speed: number): Promise<void>;
   setFullscreen(on: boolean): Promise<void>;
-  selectAudio(trackId: number): Promise<void>;
-  selectSubtitle(trackId: number | null): Promise<void>;
+  selectAudio(trackId: string): Promise<void>;
+  selectSubtitle(trackId: string | null): Promise<void>;
 
   /** Shows what an addon offers without saving anything. */
   inspectAddon(text: string): Promise<Inspection>;

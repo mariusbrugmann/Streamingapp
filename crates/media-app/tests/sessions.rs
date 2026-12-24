@@ -286,7 +286,7 @@ async fn controls_reach_the_player() {
         json!({"type": "setPaused", "paused": true}),
         json!({"type": "seek", "positionMs": 61500}),
         json!({"type": "setSpeed", "speed": 1.5}),
-        json!({"type": "selectAudio", "trackId": 2}),
+        json!({"type": "selectAudio", "trackId": "file-2"}),
         json!({"type": "selectSubtitle", "trackId": null}),
         json!({"type": "setVolume", "percent": 200}),
     ] {

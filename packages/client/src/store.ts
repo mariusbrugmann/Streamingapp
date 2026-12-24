@@ -22,7 +22,8 @@ export type State = {
 export const idlePlayer: PlayerSnapshot = {
   sessionId: null, revision: -1, phase: "idle", paused: false, streamId: null, attempt: 0,
   maxAttempts: 4, positionMs: 0, durationMs: null, bufferedMs: 0, bufferingPercent: null,
-  volume: 100, muted: false, speed: 1, quality: "auto", qualities: [], audioTracks: [],
+  volume: 100, muted: false, speed: 1, subtitleDelayMs: 0,
+  subtitleSize: 100, quality: "auto", qualities: [], audioTracks: [],
   subtitleTracks: [], title: null, next: null, previous: null, timing: null, failures: [],
   offeredStreamId: null, chosenByUser: false, notice: null, error: null,
 };

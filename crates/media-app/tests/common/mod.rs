@@ -139,6 +139,7 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
             move |url: &Url| opened.lock().unwrap().push(url.to_string())
         }),
         display_height: 1080,
+        cache_dir: dir.path().join("cache"),
     };
     let app = App::new(services, {
         let events = events.clone();
