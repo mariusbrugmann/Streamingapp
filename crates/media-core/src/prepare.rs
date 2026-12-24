@@ -41,12 +41,19 @@ pub struct Prepared {
 /// Dropping it stops all testing.
 pub struct Preparer {
     shared: Arc<Shared>,
-    leader: JoinHandle<()>,
+    leader: Option<JoinHandle<()>>,
 }
 
 impl Preparer {
     /// Starts testing the title's best link by itself. Must be called inside a Tokio runtime.
     pub fn start(session: Arc<StreamSession>, prober: Arc<dyn Prober>, enabled: bool) -> Preparer {
+        let mut preparer = Preparer::new(session, prober, enabled);
+        preparer.begin();
+        preparer
+    }
+
+    /// Tests nothing by itself until [`Preparer::begin`].
+    pub fn new(session: Arc<StreamSession>, prober: Arc<dyn Prober>, enabled: bool) -> Preparer {
         let shared = Arc::new(Shared {
             session,
             prober,
@@ -54,8 +61,17 @@ impl Preparer {
             tests: Mutex::default(),
             tasks: Mutex::default(),
         });
-        let leader = tokio::spawn(test_leaders(shared.clone()));
-        Preparer { shared, leader }
+        Preparer {
+            shared,
+            leader: None,
+        }
+    }
+
+    /// Does nothing if testing has already begun. Must be called inside a Tokio runtime.
+    pub fn begin(&mut self) {
+        if self.leader.is_none() {
+            self.leader = Some(tokio::spawn(test_leaders(self.shared.clone())));
+        }
     }
 
     /// Tests one source, joining a test already running and reusing a recent success.
@@ -98,7 +114,9 @@ impl Preparer {
 
 impl Drop for Preparer {
     fn drop(&mut self) {
-        self.leader.abort();
+        if let Some(leader) = &self.leader {
+            leader.abort();
+        }
         self.shared.tasks().abort_all();
     }
 }

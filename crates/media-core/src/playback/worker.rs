@@ -10,14 +10,14 @@ use tokio::{
 use url::Url;
 
 use super::{
-    Command, OpenTitle, PlaybackPhase, PlaybackSnapshot, StreamFailure,
-    choose::{acceptable, next_candidate, quality_options, startable},
+    Command, NextEpisode, OpenTitle, PlaybackPhase, PlaybackSnapshot, Series, StreamFailure,
+    choose::{acceptable, next_candidate, next_video, quality_options, startable, video_label},
 };
 use crate::{
     history::{StartHistory, StartRecord, StartTiming},
-    model::StreamSource,
+    model::{StreamSource, Video},
     player::{FailReason, LoadRequest, Player, PlayerEvent, TorrentSource},
-    ranking::{Candidate, Quality, Ranked},
+    ranking::{Candidate, Follow, Quality, RankContext, Ranked},
     router::{AddonStatus, SessionSnapshot},
 };
 
@@ -33,6 +33,10 @@ const END_TOLERANCE: f64 = 30.0;
 /// Playing this long earns another chance to reconnect to the same source.
 const RECOVERED_AFTER: Duration = Duration::from_secs(60);
 const MAX_SWITCH_TESTS: usize = 4;
+const LOAD_NEXT_BEFORE_END: f64 = 300.0;
+const TEST_NEXT_BEFORE_END: f64 = 60.0;
+const COUNTDOWN: Duration = Duration::from_secs(10);
+const COUNTDOWN_STEP: Duration = Duration::from_secs(1);
 const POSITION_EVERY: Duration = Duration::from_millis(250);
 
 pub(super) fn spawn(
@@ -97,6 +101,21 @@ struct Current {
     /// What to return to if the new source shows no picture.
     previous: Option<Previous>,
     notice: Option<String>,
+    series: Option<Series>,
+    next: Option<Next>,
+}
+
+struct Next {
+    video: Video,
+    /// Its sources, once this episode is nearly over.
+    title: Option<OpenTitle>,
+    countdown: Option<Countdown>,
+}
+
+struct Countdown {
+    play_at: Instant,
+    /// When to tell the interface about the time left.
+    step_at: Instant,
 }
 
 struct Switch {
@@ -223,9 +242,20 @@ impl Worker {
             Command::TryNext => return self.try_next(),
             Command::Stop => self.stop(),
             Command::SetPaused(paused) => self.set_paused(paused),
-            Command::SeekTo(seconds) => self.seek_to(seconds.max(0.0)),
+            Command::SeekTo(seconds) => return self.seek_to(seconds.max(0.0)),
             Command::SetQuality(quality) => return self.set_quality(quality),
             Command::SwitchStream(stream_id) => return self.switch_stream(&stream_id),
+            Command::SetSeries(series) => {
+                if let Some(current) = &mut self.current {
+                    current.set_series(series);
+                }
+            }
+            Command::PlayNext => return self.play_next(),
+            Command::CancelNext => {
+                if let Some(next) = self.current.as_mut().and_then(|c| c.next.as_mut()) {
+                    next.countdown = None;
+                }
+            }
         }
         Publish::Now
     }
@@ -271,12 +301,39 @@ impl Worker {
             switch: None,
             previous: None,
             notice: None,
+            series: None,
+            next: None,
         });
         match (stream_id, picked) {
             (None, _) => self.choose(),
             (Some(_), Some(candidate)) => self.start(candidate, None),
             (Some(_), None) => self.give_up(),
         }
+    }
+
+    fn play_next(&mut self) -> Publish {
+        let Some(current) = &mut self.current else {
+            return Publish::No;
+        };
+        current.open_next();
+        let context = current.next_context();
+        let (Some(series), Some(mut title)) = (
+            current.series.take(),
+            current.next.take().and_then(|next| next.title),
+        ) else {
+            return Publish::No;
+        };
+        // The quality or source may have changed since the sources were collected.
+        if title.context.quality != context.quality || title.context.follow != context.follow {
+            title.context.quality = context.quality;
+            title.context.follow = context.follow;
+            title.session.set_context(title.context.clone());
+        }
+        self.play(title, None, 0.0);
+        if let Some(current) = &mut self.current {
+            current.set_series(series);
+        }
+        Publish::Now
     }
 
     fn try_next(&mut self) -> Publish {
@@ -314,17 +371,27 @@ impl Worker {
         }
     }
 
-    fn seek_to(&mut self, seconds: f64) {
+    fn seek_to(&mut self, seconds: f64) -> Publish {
         let Some(current) = &mut self.current else {
-            return;
+            return Publish::No;
         };
         current.position = seconds;
+        if matches!(current.stage, Stage::Ended)
+            && let Some(source) = current.source.take()
+        {
+            // The player has closed the file, so watching again means opening it again.
+            current.attempt = 0;
+            current.pressed = Instant::now();
+            current.starting_as = PlaybackPhase::Opening;
+            return self.start(source.candidate, None);
+        }
         if matches!(current.stage, Stage::Starting { .. }) {
             current.seek_when_shown = Some(seconds);
         } else {
             // If this fails, the next position event corrects the interface.
             let _ = self.player.seek_to(seconds);
         }
+        Publish::Now
     }
 
     /// Starts a source if it is time to.
@@ -380,6 +447,9 @@ impl Worker {
         let Some(current) = &mut self.current else {
             return Publish::No;
         };
+        if let Some(next) = &mut current.next {
+            next.countdown = None;
+        }
         let now = Instant::now();
         let is_torrent = matches!(candidate.stream.source, StreamSource::Torrent { .. });
         current.tried.insert(candidate.stream_id.clone());
@@ -492,6 +562,7 @@ impl Worker {
             PlayerEvent::Position { .. } if !matches!(current.stage, Stage::Playing) => Publish::No,
             PlayerEvent::Position { seconds, .. } => {
                 current.position = seconds;
+                current.get_next_ready();
                 Publish::Soon
             }
             PlayerEvent::Duration { seconds, .. } => {
@@ -519,6 +590,7 @@ impl Worker {
             PlayerEvent::Ended { .. } => {
                 current.switch = None;
                 current.stage = Stage::Ended;
+                current.start_countdown();
                 Publish::Now
             }
             PlayerEvent::Failed { reason, .. } if matches!(current.stage, Stage::Playing) => {
@@ -889,6 +961,13 @@ impl Worker {
         let Some(current) = &mut self.current else {
             return Publish::No;
         };
+        if let Some(countdown) = current.next.as_mut().and_then(|n| n.countdown.as_mut()) {
+            if countdown.play_at <= now {
+                return self.play_next();
+            }
+            countdown.step_at += COUNTDOWN_STEP;
+            return Publish::Now;
+        }
         match &mut current.stage {
             Stage::Choosing { settle_for_less_at } => {
                 *settle_for_less_at = None;
@@ -943,6 +1022,16 @@ impl Worker {
                 quality_options(ranked, &c.title.context, self.torrents.is_some())
             }),
             notice: current.and_then(|c| c.notice.clone()),
+            next: current
+                .and_then(|c| c.next.as_ref())
+                .map(|next| NextEpisode {
+                    video_id: next.video.id.clone(),
+                    label: video_label(&next.video),
+                    starts_in_ms: next.countdown.as_ref().map(|countdown| {
+                        let left = countdown.play_at.duration_since(Instant::now());
+                        millis(left.as_secs_f64())
+                    }),
+                }),
         }
     }
 }
@@ -955,12 +1044,81 @@ impl Current {
                 give_up_at,
                 prepare_next_at,
             } => Some(prepare_next_at.map_or(give_up_at, |at| at.min(give_up_at))),
-            Stage::Playing | Stage::Failed | Stage::Ended => None,
+            Stage::Ended => {
+                let countdown = self.next.as_ref()?.countdown.as_ref()?;
+                Some(countdown.step_at.min(countdown.play_at))
+            }
+            Stage::Playing | Stage::Failed => None,
         }
     }
 
     fn load_id(&self) -> Option<u64> {
         self.source.as_ref()?.load_id
+    }
+
+    fn set_series(&mut self, series: Series) {
+        let current_id = self.sources.borrow().video_id.clone();
+        self.next = next_video(&series.videos, &current_id, &series.today).map(|video| Next {
+            video: video.clone(),
+            title: None,
+            countdown: None,
+        });
+        self.series = Some(series);
+    }
+
+    /// Collects the next episode's sources near the end of this one, then tests the best.
+    fn get_next_ready(&mut self) {
+        let Some(left) = self.duration.map(|duration| duration - self.position) else {
+            return;
+        };
+        if left <= LOAD_NEXT_BEFORE_END {
+            self.open_next();
+        }
+        if left <= TEST_NEXT_BEFORE_END {
+            self.test_next();
+        }
+    }
+
+    fn open_next(&mut self) {
+        let context = self.next_context();
+        if let (Some(series), Some(next)) = (&self.series, &mut self.next)
+            && next.title.is_none()
+        {
+            next.title = Some(series.opener.open(&next.video.id, context));
+        }
+    }
+
+    fn test_next(&mut self) {
+        if let Some(title) = self.next.as_mut().and_then(|next| next.title.as_mut()) {
+            title.preparer.begin();
+        }
+    }
+
+    /// The same quality, and preferably the same kind of source.
+    fn next_context(&self) -> RankContext {
+        let follow = self.source.as_ref().map(|source| Follow {
+            binge_group: source.candidate.stream.binge_group.clone(),
+            install_ids: source.candidate.install_ids.clone(),
+        });
+        RankContext {
+            follow,
+            ..self.title.context.clone()
+        }
+    }
+
+    fn start_countdown(&mut self) {
+        if !self.series.as_ref().is_some_and(|series| series.autoplay) {
+            return;
+        }
+        self.open_next();
+        self.test_next();
+        if let Some(next) = &mut self.next {
+            let now = Instant::now();
+            next.countdown = Some(Countdown {
+                play_at: now + COUNTDOWN,
+                step_at: now + COUNTDOWN_STEP,
+            });
+        }
     }
 
     fn ended_early(&self) -> bool {

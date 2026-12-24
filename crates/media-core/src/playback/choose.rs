@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde::Serialize;
 
 use crate::{
-    model::StreamSource,
+    model::{StreamSource, Video},
     ranking::{Quality, RankContext, Ranked},
 };
 
@@ -40,6 +40,42 @@ pub fn next_candidate<'a>(
     ranked
         .iter()
         .find(|r| startable(r, torrents) && !tried.contains(&r.candidate.stream_id))
+}
+
+/// The episode after this one. `today` is written `YYYY-MM-DD`; episodes released later
+/// are skipped, those without a date are not.
+pub fn next_video<'a>(videos: &'a [Video], current_id: &str, today: &str) -> Option<&'a Video> {
+    let index = videos.iter().position(|v| v.id == current_id)?;
+    let released = |v: &&Video| {
+        v.released
+            .as_ref()
+            .is_none_or(|date| date.chars().take(10).le(today.chars()))
+    };
+    let Some(current) = number(&videos[index]) else {
+        return videos[index + 1..].iter().find(released);
+    };
+    videos
+        .iter()
+        .filter(released)
+        .filter_map(|v| Some((number(v)?, v)))
+        // Season 0 holds specials, which stand outside the story.
+        .filter(|(next, _)| *next > current && (next.0 == 0) == (current.0 == 0))
+        .min_by_key(|(next, _)| *next)
+        .map(|(_, v)| v)
+}
+
+/// For example `S2 E4 · Title`.
+pub fn video_label(video: &Video) -> String {
+    let number = number(video).map(|(season, episode)| format!("S{season} E{episode}"));
+    match number {
+        Some(number) if video.title.is_empty() => number,
+        Some(number) => format!("{number} · {}", video.title),
+        None => video.title.clone(),
+    }
+}
+
+fn number(video: &Video) -> Option<(u32, u32)> {
+    Some((video.season?, video.episode?))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

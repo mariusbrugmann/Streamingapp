@@ -12,7 +12,11 @@ use common::*;
 use media_core::{
     database::Database,
     history::StartHistory,
-    playback::{Engine, OpenTitle, PlaybackPhase as Phase, PlaybackSnapshot},
+    model::Video,
+    playback::{
+        Engine, OpenTitle, PlaybackPhase as Phase, PlaybackSnapshot, TitleOpener,
+        choose::next_video,
+    },
     player::{FailReason, LoadRequest, Player, PlayerError, PlayerEvent as Event, TorrentSource},
     prepare::Preparer,
     probe::ProbeOk,
@@ -1039,4 +1043,290 @@ async fn quality_lasts_for_this_title_only() {
     r.play(&["1080p", "720p"]).await;
     assert_eq!(r.now().quality, Quality::Auto);
     assert_eq!(r.loaded().last().unwrap(), "1080p");
+}
+
+fn video(id: &str, season: Option<u32>, episode: Option<u32>, released: Option<&str>) -> Video {
+    Video {
+        id: id.into(),
+        title: format!("Title {id}"),
+        season,
+        episode,
+        released: released.map(Into::into),
+        thumbnail: None,
+        overview: None,
+        streams: None,
+    }
+}
+
+#[test]
+fn next_video_rules() {
+    let v = |id: &str, s, e| video(id, Some(s), Some(e), Some("2020-01-01T00:00:00.000Z"));
+    let mut list = vec![
+        v("s2e1", 2, 1),
+        v("s1e2", 1, 2),
+        v("s0e1", 0, 1),
+        v("s1e1", 1, 1),
+        v("s0e2", 0, 2),
+    ];
+    list.push(video(
+        "s2e2",
+        Some(2),
+        Some(2),
+        Some("2030-01-01T00:00:00.000Z"),
+    ));
+    list.push(video("s2e3", Some(2), Some(3), None));
+    let next = |id| next_video(&list, id, "2026-12-24").map(|v| v.id.as_str());
+    assert_eq!(next("s1e1"), Some("s1e2"));
+    assert_eq!(next("s1e2"), Some("s2e1"), "into the next season");
+    assert_eq!(
+        next("s2e1"),
+        Some("s2e3"),
+        "unreleased is skipped, unknown is not"
+    );
+    assert_eq!(next("s2e3"), None);
+    assert_eq!(next("s0e1"), Some("s0e2"));
+    assert_eq!(next("s0e2"), None, "specials do not lead into the series");
+    assert_eq!(next("other"), None);
+    assert_eq!(next_video(&list, "s2e1", "2030-01-01").unwrap().id, "s2e2");
+
+    let plain = [video("a", None, None, None), video("b", None, None, None)];
+    assert_eq!(next_video(&plain, "a", "2026-12-24").unwrap().id, "b");
+    assert!(next_video(&plain, "b", "2026-12-24").is_none());
+}
+
+/// Opens every episode with the same sources.
+struct FakeOpener {
+    prober: Arc<FakeProber>,
+    opened: Mutex<Vec<(String, RankContext)>>,
+}
+
+impl TitleOpener for FakeOpener {
+    fn open(&self, video_id: &str, context: RankContext) -> OpenTitle {
+        self.opened
+            .lock()
+            .unwrap()
+            .push((video_id.into(), context.clone()));
+        let reply = json!({"streams": [
+            {"name": "1080p x", "url": "https://c.example/next-x"},
+            {"name": "1080p g", "url": "https://c.example/next-g", "behaviorHints": {"bingeGroup": "g"}}
+        ]});
+        let addons = vec![addon("p", Tier::Primary, &fake(10, Ok(reply)))];
+        let router = media_core::router::StreamRouter::new();
+        let session = Arc::new(router.open("movie", video_id, addons, context.clone()));
+        OpenTitle {
+            preparer: Preparer::new(session.clone(), self.prober.clone(), true),
+            session,
+            runtime: Some(Duration::from_secs(3000)),
+            context,
+        }
+    }
+}
+
+impl Rig {
+    /// Plays the first of two episodes from a source in group "g".
+    async fn episode(&self, seconds_long: f64, autoplay: bool) -> Arc<FakeOpener> {
+        let reply = json!({"streams": [
+            {"name": "1080p", "url": "https://c.example/first", "behaviorHints": {"bingeGroup": "g"}}
+        ]});
+        let title = self.title(vec![addon("p", Tier::Primary, &fake(0, Ok(reply)))]);
+        settle().await;
+        self.engine().play_best(title, 0.0);
+        let opener = Arc::new(FakeOpener {
+            prober: Arc::default(),
+            opened: Mutex::default(),
+        });
+        let videos = vec![
+            video("tt1", Some(1), Some(1), None),
+            video("tt1:2", Some(1), Some(2), None),
+        ];
+        self.engine()
+            .set_series(videos, opener.clone(), autoplay, "2026-12-24");
+        settle().await;
+        self.first_frame().await;
+        self.duration(seconds_long).await;
+        opener
+    }
+
+    async fn end(&self) {
+        let load_id = self.loaded().len() as u64;
+        self.send(Event::Ended { load_id });
+        settle().await;
+    }
+
+    fn countdown(&self) -> Option<u64> {
+        self.now().next.and_then(|next| next.starts_in_ms)
+    }
+}
+
+impl FakeOpener {
+    fn count(&self) -> usize {
+        self.opened.lock().unwrap().len()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn prepares_with_five_minutes_left() {
+    let r = rig();
+    let opener = r.episode(3000.0, true).await;
+    r.engine().set_quality(Quality::Fixed(1080));
+    r.at(2699.0).await;
+    assert_eq!(opener.count(), 0);
+    let next = r.now().next.unwrap();
+    assert_eq!(
+        (next.video_id.as_str(), next.label.as_str()),
+        ("tt1:2", "S1 E2 · Title tt1:2")
+    );
+    r.at(2700.0).await;
+    assert_eq!(opener.count(), 1);
+    r.at(100.0).await;
+    r.at(2800.0).await;
+    assert_eq!(opener.count(), 1);
+    let (id, context) = opener.opened.lock().unwrap()[0].clone();
+    assert_eq!(
+        (id.as_str(), context.quality),
+        ("tt1:2", Quality::Fixed(1080))
+    );
+    let follow = context.follow.unwrap();
+    assert_eq!(follow.binge_group.as_deref(), Some("g"));
+    assert_eq!(follow.install_ids, ["p"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn probes_with_one_minute_left() {
+    let r = rig();
+    let opener = r.episode(3000.0, true).await;
+    r.at(2900.0).await;
+    wait_ms(2000).await;
+    assert!(opener.prober.calls().is_empty());
+    r.at(2940.0).await;
+    wait_ms(1000).await;
+    assert_eq!(opener.prober.calls(), ["next-g"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn counts_down_after_the_end() {
+    let r = rig();
+    r.episode(3000.0, true).await;
+    r.at(2999.0).await;
+    assert_eq!(r.countdown(), None);
+    r.end().await;
+    assert_eq!(r.now().phase, Phase::Ended);
+    assert!((9900..=10_000).contains(&r.countdown().unwrap()));
+    wait_ms(5000).await;
+    assert!(
+        (4900..=5100).contains(&r.countdown().unwrap()),
+        "{:?}",
+        r.countdown()
+    );
+    assert_eq!(r.loaded().len(), 1);
+    wait_ms(5100).await;
+    assert_eq!(r.loaded(), ["first", "next-g"]);
+    assert_eq!(r.last_start(), 0.0);
+    let now = r.now();
+    assert_eq!((now.phase, now.position_ms), (Phase::Opening, 0));
+    assert!(now.next.is_none(), "that was the last episode");
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_stays_ended() {
+    let r = rig();
+    r.episode(3000.0, true).await;
+    r.at(2999.0).await;
+    r.end().await;
+    r.engine().cancel_next();
+    wait_ms(20_000).await;
+    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Ended, 1));
+    assert!(r.now().next.is_some() && r.countdown().is_none());
+    r.engine().play_next();
+    wait_ms(100).await;
+    assert_eq!(r.loaded().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn play_next_works_before_anything_was_prepared() {
+    let r = rig();
+    let opener = r.episode(3000.0, true).await;
+    r.at(100.0).await;
+    r.engine().play_next();
+    wait_ms(100).await;
+    assert_eq!(opener.count(), 1);
+    assert_eq!(r.loaded(), ["first", "next-g"]);
+    r.engine().play_next();
+    wait_ms(100).await;
+    assert_eq!(r.loaded().len(), 2, "there is no third episode");
+}
+
+#[tokio::test(start_paused = true)]
+async fn autoplay_off_offers_without_countdown() {
+    let r = rig();
+    r.episode(3000.0, false).await;
+    r.at(2999.0).await;
+    r.end().await;
+    wait_ms(20_000).await;
+    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Ended, 1));
+    assert!(r.now().next.is_some() && r.countdown().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn early_connection_loss_does_not_advance() {
+    let r = rig();
+    r.episode(3000.0, true).await;
+    r.at(1000.0).await;
+    r.end().await;
+    assert_eq!((r.now().phase, r.countdown()), (Phase::Reconnecting, None));
+    assert_eq!(r.loaded(), ["first", "first"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn short_episode_prepares_at_start() {
+    let r = rig();
+    let opener = r.episode(240.0, true).await;
+    r.at(0.5).await;
+    assert_eq!(opener.count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_title_forgets_the_series() {
+    let r = rig();
+    let opener = r.episode(3000.0, true).await;
+    r.at(2900.0).await;
+    r.play(&["1080p"]).await;
+    r.first_frame().await;
+    r.duration(3000.0).await;
+    r.at(2999.0).await;
+    r.end().await;
+    wait_ms(11_000).await;
+    assert!(r.now().next.is_none());
+    assert_eq!((r.now().phase, opener.count()), (Phase::Ended, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn seeking_back_after_the_end_plays_again() {
+    let r = rig();
+    r.episode(3000.0, true).await;
+    r.at(2999.0).await;
+    r.end().await;
+    r.engine().seek_to(1200.0);
+    settle().await;
+    assert_eq!(r.loaded(), ["first", "first"]);
+    assert_eq!(r.last_start(), 1200.0);
+    assert_eq!((r.now().phase, r.countdown()), (Phase::Opening, None));
+    r.first_frame().await;
+    wait_ms(11_000).await;
+    assert_eq!(r.now().phase, Phase::Playing);
+}
+
+#[tokio::test(start_paused = true)]
+async fn choosing_a_source_after_the_end_stops_the_countdown() {
+    let r = rig();
+    r.episode(3000.0, true).await;
+    r.at(2999.0).await;
+    r.end().await;
+    let id = r.now().stream_id.unwrap();
+    r.engine().switch_stream(&id);
+    settle().await;
+    assert_eq!(r.countdown(), None);
+    r.first_frame().await;
+    wait_ms(11_000).await;
+    assert_eq!(r.loaded(), ["first", "first"]);
 }

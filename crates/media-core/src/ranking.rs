@@ -90,9 +90,29 @@ pub struct RankContext {
     pub display_height: u16,
     pub runtime: Option<Duration>,
     pub throughput_mbps: Option<f64>,
-    /// Sources in this group match the previous episode's release.
-    pub preferred_binge_group: Option<String>,
+    /// What the previous episode played from.
+    pub follow: Option<Follow>,
     pub filters: Filters,
+}
+
+/// Sources like the previous episode's come first among equals.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Follow {
+    pub binge_group: Option<String>,
+    pub install_ids: Vec<String>,
+}
+
+impl Follow {
+    /// Lower is closer: the same release, then the same addon.
+    fn distance(&self, c: &Candidate) -> u8 {
+        if self.binge_group.is_some() && self.binge_group == c.stream.binge_group {
+            0
+        } else if c.install_ids.iter().any(|id| self.install_ids.contains(id)) {
+            1
+        } else {
+            2
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -393,8 +413,7 @@ fn sort_key(r: &Ranked, ctx: &RankContext) -> impl Ord + use<> {
         ),
         (
             distance,
-            ctx.preferred_binge_group.is_some()
-                && c.stream.binge_group != ctx.preferred_binge_group,
+            ctx.follow.as_ref().map_or(0, |follow| follow.distance(c)),
             missing_filtered_value(r, &ctx.filters),
             language,
             c.tier,
@@ -471,7 +490,7 @@ mod tests {
             display_height: 2160,
             runtime: Some(Duration::from_secs(7200)),
             throughput_mbps: None,
-            preferred_binge_group: None,
+            follow: None,
             filters: Filters::default(),
         }
     }

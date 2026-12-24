@@ -217,7 +217,7 @@ async fn streams(
         display_height: 2160,
         runtime: None,
         throughput_mbps: None,
-        preferred_binge_group: None,
+        follow: None,
         filters: Filters {
             allow_torrents: true,
             ..Filters::default()

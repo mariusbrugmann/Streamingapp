@@ -14,6 +14,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::{
     history::{StartHistory, StartTiming},
+    model::Video,
     player::{Player, PlayerEvent, TorrentSource},
     prepare::Preparer,
     ranking::{Quality, RankContext},
@@ -26,6 +27,22 @@ pub struct OpenTitle {
     pub preparer: Preparer,
     pub runtime: Option<Duration>,
     pub context: RankContext,
+}
+
+/// Lets the engine collect sources for the next episode, which only the app can do.
+pub trait TitleOpener: Send + Sync {
+    /// The preparer must be a [`Preparer::new`]; the engine begins its tests when the
+    /// current episode is nearly over.
+    fn open(&self, video_id: &str, context: RankContext) -> OpenTitle;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextEpisode {
+    pub video_id: String,
+    pub label: String,
+    /// Set while the countdown runs.
+    pub starts_in_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -74,6 +91,14 @@ pub struct PlaybackSnapshot {
     pub qualities: Vec<QualityOption>,
     /// Why the last switch did not happen.
     pub notice: Option<String>,
+    pub next: Option<NextEpisode>,
+}
+
+struct Series {
+    videos: Vec<Video>,
+    opener: Arc<dyn TitleOpener>,
+    autoplay: bool,
+    today: String,
 }
 
 enum Command {
@@ -89,6 +114,9 @@ enum Command {
     SeekTo(f64),
     SetQuality(Quality),
     SwitchStream(String),
+    SetSeries(Series),
+    PlayNext,
+    CancelNext,
 }
 
 /// Dropping it stops the player.
@@ -152,6 +180,33 @@ impl Engine {
     /// Moves to this source, at the same position.
     pub fn switch_stream(&self, stream_id: &str) {
         self.send(Command::SwitchStream(stream_id.to_owned()));
+    }
+
+    /// Tells the engine which episodes surround the current title. It keeps them while it
+    /// moves from episode to episode. `today` is written `YYYY-MM-DD`.
+    pub fn set_series(
+        &self,
+        videos: Vec<Video>,
+        opener: Arc<dyn TitleOpener>,
+        autoplay: bool,
+        today: &str,
+    ) {
+        self.send(Command::SetSeries(Series {
+            videos,
+            opener,
+            autoplay,
+            today: today.to_owned(),
+        }));
+    }
+
+    /// Starts the next episode now.
+    pub fn play_next(&self) {
+        self.send(Command::PlayNext);
+    }
+
+    /// Stops the countdown. The next episode stays on offer.
+    pub fn cancel_next(&self) {
+        self.send(Command::CancelNext);
     }
 
     fn play(&self, title: OpenTitle, stream_id: Option<String>, start_seconds: f64) {

@@ -14,7 +14,7 @@ use media_core::{
     player::FailReason,
     prepare::Preparer,
     probe::ProbeOk,
-    ranking::{Probe, RankContext},
+    ranking::{Follow, Probe, RankContext},
     registry::Tier,
     router::{RouterAddon, SessionSnapshot, StreamRouter, StreamSession},
 };
@@ -287,10 +287,51 @@ async fn binge_group_breaks_ties() {
     ]});
     let addons = vec![addon("p", Tier::Primary, &fake(0, Ok(reply)))];
     let context = RankContext {
-        preferred_binge_group: Some("g".into()),
+        follow: Some(Follow {
+            binge_group: Some("g".into()),
+            install_ids: vec![],
+        }),
         ..context()
     };
     let session = StreamRouter::new().open("movie", "tt1", addons, context);
     let done = finished(&session).await;
     assert_eq!(names(&done), ["1080p b", "1080p a", "720p c"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn same_addon_is_preferred_after_the_group() {
+    let addons = vec![
+        addon(
+            "p",
+            Tier::Primary,
+            &fake(0, streams(&["1080p a", "720p a"])),
+        ),
+        addon("q", Tier::Primary, &fake(0, streams(&["1080p b"]))),
+    ];
+    let context = RankContext {
+        follow: Some(Follow {
+            binge_group: None,
+            install_ids: vec!["q".into()],
+        }),
+        ..context()
+    };
+    let session = StreamRouter::new().open("movie", "tt1", addons, context);
+    assert_eq!(
+        names(&finished(&session).await),
+        ["1080p b", "1080p a", "720p a"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_preparer_tests_only_after_it_begins() {
+    let addons = vec![addon("p", Tier::Primary, &fake(10, streams(&["1080p"])))];
+    let session = Arc::new(open(addons));
+    let prober = Arc::new(FakeProber::default());
+    let mut preparer = Preparer::new(session, prober.clone(), true);
+    wait_ms(5000).await;
+    assert!(prober.calls().is_empty());
+    preparer.begin();
+    preparer.begin();
+    wait_ms(1000).await;
+    assert_eq!(prober.calls().len(), 1);
 }

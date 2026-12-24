@@ -41,7 +41,8 @@ impl Transport for Fake {
     }
 
     async fn get(&self, request: &Request) -> Result<Reply, TransportError> {
-        assert_eq!(request, &Request::new("stream", "movie", "tt1"));
+        assert!(request.id.starts_with("tt1"));
+        assert_eq!(request, &Request::new("stream", "movie", &request.id));
         self.calls.fetch_add(1, Ordering::SeqCst);
         sleep(self.delay).await;
         self.finished.fetch_add(1, Ordering::SeqCst);
@@ -106,7 +107,7 @@ pub fn context() -> RankContext {
         display_height: 1080,
         runtime: None,
         throughput_mbps: None,
-        preferred_binge_group: None,
+        follow: None,
         filters: Filters::default(),
     }
 }
