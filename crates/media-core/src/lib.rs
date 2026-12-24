@@ -4,6 +4,7 @@ pub mod input;
 mod json;
 pub mod manifest;
 pub mod model;
+pub mod player;
 pub mod ranking;
 pub mod registry;
 pub mod router;

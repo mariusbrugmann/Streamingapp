@@ -1,0 +1,133 @@
+//! What the playback engine needs from a video player, and what the player reports.
+
+use std::fmt;
+
+use serde::{Serialize, Serializer};
+use url::Url;
+
+#[derive(Debug, thiserror::Error)]
+pub enum PlayerError {
+    #[error("Only http and https addresses can be played.")]
+    UnsupportedAddress,
+    #[error("The player reported a problem: {0}")]
+    Internal(String),
+}
+
+pub trait Player: Send + Sync {
+    /// Replaces whatever is playing. The returned ID appears in later events.
+    fn load(&self, request: &LoadRequest) -> Result<u64, PlayerError>;
+    fn set_paused(&self, paused: bool) -> Result<(), PlayerError>;
+    fn seek_to(&self, seconds: f64) -> Result<(), PlayerError>;
+    fn stop(&self) -> Result<(), PlayerError>;
+}
+
+#[derive(Clone, PartialEq)]
+pub struct LoadRequest {
+    pub url: Url,
+    /// Sent with this file's requests only.
+    pub headers: Vec<(String, String)>,
+    pub start_seconds: f64,
+}
+
+impl LoadRequest {
+    pub fn parse(address: &str) -> Result<LoadRequest, PlayerError> {
+        let url = Url::parse(address.trim()).map_err(|_| PlayerError::UnsupportedAddress)?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(PlayerError::UnsupportedAddress);
+        }
+        Ok(LoadRequest {
+            url,
+            headers: Vec::new(),
+            start_seconds: 0.0,
+        })
+    }
+}
+
+/// Addresses and headers can carry private keys, so only the host is printed.
+impl fmt::Debug for LoadRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "LoadRequest({}, {} headers, from {} s)",
+            self.url.host_str().unwrap_or(""),
+            self.headers.len(),
+            self.start_seconds
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PlayerEvent {
+    Opened { load_id: u64 },
+    FirstFrame { load_id: u64 },
+    Position { seconds: f64 },
+    Duration { seconds: f64 },
+    Paused { paused: bool },
+    Buffering { buffering: bool },
+    Ended { load_id: u64 },
+    Failed { load_id: u64, reason: FailReason },
+}
+
+/// Why a source did not play. Never holds an address, so it is safe to show and log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum FailReason {
+    #[error("The server replied with error {0}.")]
+    HttpStatus(u16),
+    #[error("The server refused the connection.")]
+    Refused,
+    #[error("The server's name was not found.")]
+    HostNotFound,
+    #[error("The server did not respond in time.")]
+    TimedOut,
+    #[error("The link did not contain a video.")]
+    NotVideo,
+    #[error("This source is a short placeholder, not the title.")]
+    Placeholder,
+    #[error("The connection was lost.")]
+    ConnectionLost,
+    #[error("The torrent could not be opened.")]
+    TorrentUnavailable,
+    #[error("This source could not be played.")]
+    Unknown,
+}
+
+/// The interface receives the finished sentence.
+impl Serialize for FailReason {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn printing_a_request_hides_private_parts() {
+        let mut request = LoadRequest::parse("https://a.example/SECRET?k=SECRET").unwrap();
+        request.headers = vec![("Authorization".into(), "SECRET".into())];
+        assert_eq!(
+            format!("{request:?}"),
+            "LoadRequest(a.example, 1 headers, from 0 s)"
+        );
+    }
+
+    #[test]
+    fn events_carry_readable_reasons() {
+        let event = PlayerEvent::Failed {
+            load_id: 7,
+            reason: FailReason::HttpStatus(403),
+        };
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({
+                "type": "failed", "loadId": 7, "reason": "The server replied with error 403."
+            })
+        );
+    }
+}

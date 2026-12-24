@@ -19,7 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use player_mpv::{Player, PlayerConfig, PlayerEvent};
+use media_core::player::{LoadRequest, Player, PlayerError, PlayerEvent};
+use player_mpv::{MpvPlayer, PlayerConfig};
 use report::{StartTiming, SystemInfo, format_report, host_only};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
@@ -61,21 +62,21 @@ impl Starts {
         match event {
             PlayerEvent::Opened { .. } => timing.opened_ms = elapsed,
             PlayerEvent::FirstFrame { .. } => timing.first_frame_ms = elapsed,
-            PlayerEvent::Failed { message, .. } => timing.error = Some(message.clone()),
+            PlayerEvent::Failed { reason, .. } => timing.error = Some(reason.to_string()),
             _ => {}
         }
     }
 }
 
 struct Proof {
-    player: Mutex<Option<Player>>,
+    player: Mutex<Option<MpvPlayer>>,
     starts: Arc<Mutex<Starts>>,
 }
 
 impl Proof {
     fn with_player<T>(
         &self,
-        action: impl FnOnce(&Player) -> Result<T, player_mpv::PlayerError>,
+        action: impl FnOnce(&MpvPlayer) -> Result<T, PlayerError>,
     ) -> Result<T, String> {
         let player = self.player.lock().unwrap();
         let player = player.as_ref().ok_or("the player is closing")?;
@@ -92,7 +93,7 @@ fn open(address: String, proof: State<'_, Proof>) -> Result<(), String> {
         // Held across `load` so its first events cannot be handled before it is listed.
         let mut starts = proof.starts.lock().unwrap();
         let started = Instant::now();
-        let load_id = player.load(&address)?;
+        let load_id = player.load(&LoadRequest::parse(&address)?)?;
         starts.timings.push(StartTiming {
             host: host_only(address.trim()),
             ..StartTiming::default()
@@ -161,7 +162,7 @@ fn start_player(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         window_handle: Some(i64::from(main as u32)),
         ..PlayerConfig::default()
     };
-    let player = Player::new(config, {
+    let player = MpvPlayer::new(config, {
         let (app, starts) = (app.clone(), starts.clone());
         move |event| {
             if !matches!(

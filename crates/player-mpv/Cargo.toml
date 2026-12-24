@@ -10,9 +10,7 @@ publish.workspace = true
 [dependencies]
 libmpv2 = { version = "7.0.1", default-features = false }
 libmpv2-sys = "4.0.1"
-serde = { version = "1.0", features = ["derive"] }
-thiserror = "2.0"
-url = "2.5"
+media-core = { path = "../media-core" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

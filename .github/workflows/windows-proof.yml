@@ -5,6 +5,7 @@ on:
     paths:
       - apps/proof/**
       - crates/player-mpv/**
+      - crates/media-core/src/player.rs
       - scripts/**
       - docs/proof/checklist.md
       - .github/workflows/windows-proof.yml

@@ -3,11 +3,12 @@
 //! Events are read through the raw bindings because the safe wrapper hides which
 //! file an end or error belongs to, and that decides whether a failure is current.
 
+mod reason;
+
 use std::{
     collections::HashMap,
     ffi::{CStr, CString, c_char, c_int},
     mem::ManuallyDrop,
-    ptr,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -17,7 +18,7 @@ use std::{
 
 use libmpv2::{Format, Mpv};
 use libmpv2_sys as sys;
-use serde::Serialize;
+use media_core::player::{FailReason, LoadRequest, Player, PlayerError, PlayerEvent};
 
 /// Applied to every player. See the design document, section 9.
 const BASE_OPTIONS: &[(&str, &str)] = &[
@@ -46,53 +47,27 @@ pub struct PlayerConfig {
     pub extra_options: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum PlayerEvent {
-    Opened { load_id: u64 },
-    FirstFrame { load_id: u64 },
-    Position { seconds: f64 },
-    Duration { seconds: f64 },
-    Paused { paused: bool },
-    Buffering { buffering: bool },
-    Ended { load_id: u64 },
-    Failed { load_id: u64, message: String },
+fn mpv_error(error: libmpv2::Error) -> PlayerError {
+    PlayerError::Internal(match error {
+        libmpv2::Error::Raw(code) => error_text(code),
+        other => other.to_string(),
+    })
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum PlayerError {
-    #[error("only http and https addresses can be played")]
-    UnsupportedAddress,
-    #[error("mpv: {0}")]
-    Mpv(String),
-}
-
-impl From<libmpv2::Error> for PlayerError {
-    fn from(error: libmpv2::Error) -> Self {
-        let message = match error {
-            libmpv2::Error::Raw(code) => error_text(code),
-            other => other.to_string(),
-        };
-        PlayerError::Mpv(message)
-    }
-}
-
-pub struct Player {
+/// Create one per process. With more, only the first can say why a file failed, because
+/// FFmpeg has a single log.
+pub struct MpvPlayer {
     mpv: ManuallyDrop<Arc<Mpv>>,
     stopping: Arc<AtomicBool>,
     events: Option<JoinHandle<()>>,
 }
 
-impl Player {
+impl MpvPlayer {
     /// `on_event` runs on the player's own thread and must not drop the player.
     pub fn new(
         config: PlayerConfig,
         on_event: impl Fn(PlayerEvent) + Send + 'static,
-    ) -> Result<Player, PlayerError> {
+    ) -> Result<MpvPlayer, PlayerError> {
         // mpv refuses to start unless numbers use a dot as the decimal separator.
         #[cfg(unix)]
         unsafe {
@@ -110,11 +85,18 @@ impl Player {
                 init.set_option(name, value.as_str())?;
             }
             Ok(())
-        })?;
-        mpv.observe_property("time-pos", Format::Double, 0)?;
-        mpv.observe_property("duration", Format::Double, 0)?;
-        mpv.observe_property("pause", Format::Flag, 0)?;
-        mpv.observe_property("paused-for-cache", Format::Flag, 0)?;
+        })
+        .map_err(mpv_error)?;
+        for (name, format) in [
+            ("time-pos", Format::Double),
+            ("duration", Format::Double),
+            ("pause", Format::Flag),
+            ("paused-for-cache", Format::Flag),
+        ] {
+            mpv.observe_property(name, format, 0).map_err(mpv_error)?;
+        }
+        // SAFETY: the handle is valid and the text is null-terminated.
+        unsafe { sys::mpv_request_log_messages(mpv.ctx.as_ptr(), c"warn".as_ptr()) };
 
         let mpv = Arc::new(mpv);
         let stopping = Arc::new(AtomicBool::new(false));
@@ -124,36 +106,13 @@ impl Player {
                 let (mpv, stopping) = (mpv.clone(), stopping.clone());
                 move || run_events(&mpv, &stopping, on_event)
             })
-            .map_err(|e| PlayerError::Mpv(e.to_string()))?;
+            .map_err(|e| PlayerError::Internal(e.to_string()))?;
 
-        Ok(Player {
+        Ok(MpvPlayer {
             mpv: ManuallyDrop::new(mpv),
             stopping,
             events: Some(events),
         })
-    }
-
-    /// Replaces whatever is playing. The returned ID appears in later events.
-    pub fn load(&self, address: &str) -> Result<u64, PlayerError> {
-        let url = url::Url::parse(address.trim()).map_err(|_| PlayerError::UnsupportedAddress)?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(PlayerError::UnsupportedAddress);
-        }
-        load_file(&self.mpv, url.as_str())
-    }
-
-    pub fn set_paused(&self, paused: bool) -> Result<(), PlayerError> {
-        Ok(self.mpv.set_property("pause", paused)?)
-    }
-
-    pub fn seek_to(&self, seconds: f64) -> Result<(), PlayerError> {
-        Ok(self
-            .mpv
-            .command("seek", &[&seconds.to_string(), "absolute"])?)
-    }
-
-    pub fn stop(&self) -> Result<(), PlayerError> {
-        Ok(self.mpv.command("stop", &[])?)
     }
 
     /// The hardware decoder in use, or `None` when decoding in software.
@@ -169,7 +128,30 @@ impl Player {
     }
 }
 
-impl Drop for Player {
+impl Player for MpvPlayer {
+    fn load(&self, request: &LoadRequest) -> Result<u64, PlayerError> {
+        if !matches!(request.url.scheme(), "http" | "https") {
+            return Err(PlayerError::UnsupportedAddress);
+        }
+        load_file(&self.mpv, request)
+    }
+
+    fn set_paused(&self, paused: bool) -> Result<(), PlayerError> {
+        self.mpv.set_property("pause", paused).map_err(mpv_error)
+    }
+
+    fn seek_to(&self, seconds: f64) -> Result<(), PlayerError> {
+        self.mpv
+            .command("seek", &[&seconds.to_string(), "absolute"])
+            .map_err(mpv_error)
+    }
+
+    fn stop(&self) -> Result<(), PlayerError> {
+        self.mpv.command("stop", &[]).map_err(mpv_error)
+    }
+}
+
+impl Drop for MpvPlayer {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Release);
         let ctx = self.mpv.ctx.as_ptr();
@@ -185,27 +167,110 @@ impl Drop for Player {
     }
 }
 
+/// Written the way mpv reads a comma-separated list. A header that could smuggle in
+/// another one is left out.
+fn header_list(headers: &[(String, String)]) -> String {
+    let fields: Vec<String> = headers
+        .iter()
+        .filter(|(name, value)| !name.contains(['\r', '\n']) && !value.contains(['\r', '\n']))
+        .map(|(name, value)| {
+            let mut field = format!("{name}: {value}").replace(',', "\\,");
+            if field.ends_with('\\') {
+                // Otherwise it would escape the next comma. Servers ignore the space.
+                field.push(' ');
+            }
+            field
+        })
+        .collect();
+    fields.join(",")
+}
+
+/// Owns the C strings and lists behind a map of text values.
+struct TextMap {
+    keys: Vec<*const c_char>,
+    values: Vec<sys::mpv_node>,
+    _text: Vec<CString>,
+}
+
+impl TextMap {
+    fn new(entries: &[(&str, &str)]) -> Result<TextMap, PlayerError> {
+        let mut map = TextMap {
+            keys: Vec::new(),
+            values: Vec::new(),
+            _text: Vec::new(),
+        };
+        for (key, value) in entries {
+            let text = |t: &str| {
+                CString::new(t).map_err(|_| PlayerError::Internal("text contains a zero".into()))
+            };
+            let (key, value) = (text(key)?, text(value)?);
+            map.keys.push(key.as_ptr());
+            map.values.push(sys::mpv_node {
+                u: sys::mpv_node__bindgen_ty_1 {
+                    string: value.as_ptr().cast_mut(),
+                },
+                format: sys::mpv_format_MPV_FORMAT_STRING,
+            });
+            // Moving a CString does not move the text it points to.
+            map._text.extend([key, value]);
+        }
+        Ok(map)
+    }
+
+    /// Valid only while this map exists and is not changed.
+    fn list(&mut self) -> sys::mpv_node_list {
+        sys::mpv_node_list {
+            num: c_int::try_from(self.values.len()).unwrap_or(c_int::MAX),
+            values: self.values.as_mut_ptr(),
+            keys: self.keys.as_mut_ptr().cast(),
+        }
+    }
+}
+
+fn map_node(list: &mut sys::mpv_node_list) -> sys::mpv_node {
+    sys::mpv_node {
+        u: sys::mpv_node__bindgen_ty_1 { list },
+        format: sys::mpv_format_MPV_FORMAT_NODE_MAP,
+    }
+}
+
 /// mpv's playlist entry ID identifies a load in every later event about it.
-fn load_file(mpv: &Mpv, address: &str) -> Result<u64, PlayerError> {
-    let address = CString::new(address).map_err(|_| PlayerError::UnsupportedAddress)?;
-    let mut args = [
-        c"loadfile".as_ptr(),
-        address.as_ptr(),
-        c"replace".as_ptr(),
-        ptr::null(),
-    ];
-    // SAFETY: `args` is null-terminated and outlives the call. mpv fills `result` on
-    // success, and it is released exactly once afterwards.
+fn load_file(mpv: &Mpv, request: &LoadRequest) -> Result<u64, PlayerError> {
+    let headers = header_list(&request.headers);
+    let start = request.start_seconds.to_string();
+    let mut options = Vec::new();
+    if !headers.is_empty() {
+        options.push(("http-header-fields", headers.as_str()));
+    }
+    if request.start_seconds > 0.0 {
+        options.push(("start", start.as_str()));
+    }
+    let mut option_map = TextMap::new(&options)?;
+    let mut option_list = option_map.list();
+
+    // Named arguments, because their order differs between mpv versions.
+    let mut arg_map = TextMap::new(&[
+        ("name", "loadfile"),
+        ("url", request.url.as_str()),
+        ("flags", "replace"),
+    ])?;
+    arg_map.keys.push(c"options".as_ptr());
+    arg_map.values.push(map_node(&mut option_list));
+    let mut arg_list = arg_map.list();
+    let mut command = map_node(&mut arg_list);
+
+    // SAFETY: every list and text above outlives the call. mpv fills `result` on success,
+    // and it is released exactly once afterwards.
     unsafe {
         let mut result: sys::mpv_node = std::mem::zeroed();
-        let code = sys::mpv_command_ret(mpv.ctx.as_ptr(), args.as_mut_ptr(), &mut result);
+        let code = sys::mpv_command_node(mpv.ctx.as_ptr(), &mut command, &mut result);
         if code < 0 {
-            return Err(PlayerError::Mpv(error_text(code)));
+            return Err(PlayerError::Internal(error_text(code)));
         }
         let id = map_int(&result, c"playlist_entry_id");
         sys::mpv_free_node_contents(&mut result);
         id.and_then(|id| u64::try_from(id).ok())
-            .ok_or_else(|| PlayerError::Mpv("loadfile returned no entry ID".into()))
+            .ok_or_else(|| PlayerError::Internal("loadfile returned no entry ID".into()))
     }
 }
 
@@ -240,6 +305,11 @@ struct Loads {
     awaiting_frame: bool,
     /// Entries mpv created from a playlist, mapped to the load that produced them.
     redirected: HashMap<i64, u64>,
+    showed_frame: bool,
+    /// The latest cause seen in the log for the current file.
+    cause: Option<FailReason>,
+    /// A failure held back until the log lines about it have been read.
+    failed: Option<(u64, FailReason)>,
 }
 
 impl Loads {
@@ -253,6 +323,16 @@ impl Loads {
     fn started(&mut self, entry: i64) {
         self.current = Some(self.id_for(entry));
         self.awaiting_frame = false;
+        self.showed_frame = false;
+        self.cause = None;
+    }
+
+    fn take_failure(&mut self) -> Option<PlayerEvent> {
+        let (load_id, reason) = self.failed.take()?;
+        Some(PlayerEvent::Failed {
+            load_id,
+            reason: self.cause.take().unwrap_or(reason),
+        })
     }
 
     fn ended(&mut self, end: &sys::mpv_event_end_file) -> Option<PlayerEvent> {
@@ -264,10 +344,16 @@ impl Loads {
             sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF => {
                 Some(PlayerEvent::Ended { load_id })
             }
-            sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR => Some(PlayerEvent::Failed {
-                load_id,
-                message: error_text(end.error),
-            }),
+            sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR => {
+                let reason = match end.error {
+                    _ if self.showed_frame => FailReason::ConnectionLost,
+                    sys::mpv_error_MPV_ERROR_UNKNOWN_FORMAT
+                    | sys::mpv_error_MPV_ERROR_NOTHING_TO_PLAY => FailReason::NotVideo,
+                    _ => FailReason::Unknown,
+                };
+                self.failed = Some((load_id, reason));
+                None
+            }
             sys::mpv_end_file_reason_MPV_END_FILE_REASON_REDIRECT => {
                 self.redirected = (0..i64::from(end.playlist_insert_num_entries))
                     .map(|n| (end.playlist_insert_id + n, load_id))
@@ -282,9 +368,22 @@ impl Loads {
 fn run_events(mpv: &Mpv, stopping: &AtomicBool, on_event: impl Fn(PlayerEvent)) {
     let mut loads = Loads::default();
     while !stopping.load(Ordering::Acquire) {
+        let wait = if loads.failed.is_some() {
+            0.0
+        } else {
+            WAIT_SECONDS
+        };
         // SAFETY: this is the only thread waiting on the handle, and the event is
         // read completely before the next wait invalidates it.
-        let event = unsafe { &*sys::mpv_wait_event(mpv.ctx.as_ptr(), WAIT_SECONDS) };
+        let event = unsafe { &*sys::mpv_wait_event(mpv.ctx.as_ptr(), wait) };
+        // mpv delivers log lines only once no other event is waiting.
+        if matches!(
+            event.event_id,
+            sys::mpv_event_id_MPV_EVENT_NONE | sys::mpv_event_id_MPV_EVENT_START_FILE
+        ) && let Some(failure) = loads.take_failure()
+        {
+            on_event(failure);
+        }
         #[allow(non_upper_case_globals)]
         let out = match event.event_id {
             sys::mpv_event_id_MPV_EVENT_SHUTDOWN => break,
@@ -300,12 +399,22 @@ fn run_events(mpv: &Mpv, stopping: &AtomicBool, on_event: impl Fn(PlayerEvent)) 
             // Also sent after every seek, so only the first one per file counts.
             sys::mpv_event_id_MPV_EVENT_PLAYBACK_RESTART if loads.awaiting_frame => {
                 loads.awaiting_frame = false;
+                loads.showed_frame = true;
+                loads.cause = None;
                 loads
                     .current
                     .map(|load_id| PlayerEvent::FirstFrame { load_id })
             }
             sys::mpv_event_id_MPV_EVENT_END_FILE => {
                 loads.ended(unsafe { &*event.data.cast::<sys::mpv_event_end_file>() })
+            }
+            sys::mpv_event_id_MPV_EVENT_LOG_MESSAGE => {
+                let log = unsafe { &*event.data.cast::<sys::mpv_event_log_message>() };
+                let line = unsafe { CStr::from_ptr(log.text) }.to_string_lossy();
+                if let Some(cause) = reason::from_log(&line) {
+                    loads.cause = Some(cause);
+                }
+                None
             }
             sys::mpv_event_id_MPV_EVENT_PROPERTY_CHANGE => {
                 property_event(unsafe { &*event.data.cast::<sys::mpv_event_property>() })

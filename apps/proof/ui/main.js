@@ -61,7 +61,7 @@ listen("player", ({ payload: event }) => {
       break;
     case "failed":
       document.body.classList.add("empty");
-      setStatus(`Failed: ${event.message}`);
+      setStatus(`Failed: ${event.reason}`);
       break;
   }
 });

@@ -12,6 +12,7 @@ publish.workspace = true
 tauri-build = "2.8"
 
 [dependencies]
+media-core = { path = "../../../crates/media-core" }
 player-mpv = { path = "../../../crates/player-mpv" }
 # Without custom-protocol, Tauri treats a plain `cargo build` as a development build.
 tauri = { version = "2.13", features = ["custom-protocol"] }

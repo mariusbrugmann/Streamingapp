@@ -2611,10 +2611,8 @@ dependencies = [
  "libc",
  "libmpv2",
  "libmpv2-sys",
- "serde",
+ "media-core",
  "tempfile",
- "thiserror 2.0.24",
- "url",
 ]
 
 [[package]]
@@ -4201,6 +4199,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "video-proof"
 version = "0.1.0"
 dependencies = [
+ "media-core",
  "player-mpv",
  "tauri",
  "tauri-build",

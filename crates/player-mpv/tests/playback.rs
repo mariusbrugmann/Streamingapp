@@ -1,167 +1,18 @@
-//! Plays a small generated clip over local HTTP. Needs `ffmpeg` on the PATH.
+mod common;
 
-use std::{
-    fs,
-    io::{BufRead, BufReader, Write},
-    net::{TcpListener, TcpStream},
-    process::Command,
-    sync::{
-        OnceLock,
-        mpsc::{Receiver, channel},
-    },
-    thread,
-    time::{Duration, Instant},
+use std::time::{Duration, Instant};
+
+use common::*;
+use media_core::player::{
+    LoadRequest, Player, PlayerError,
+    PlayerEvent::{self, Failed, FirstFrame, Opened, Position},
 };
-
-use player_mpv::{
-    Player, PlayerConfig, PlayerError,
-    PlayerEvent::{self, Failed, FirstFrame, Opened},
-};
-
-const WAIT: Duration = Duration::from_secs(5);
-
-fn clip() -> &'static [u8] {
-    static CLIP: OnceLock<Vec<u8>> = OnceLock::new();
-    CLIP.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("clip.mkv");
-        let status = Command::new("ffmpeg")
-            .args(["-loglevel", "error", "-f", "lavfi", "-i"])
-            .arg("testsrc=duration=3:size=320x180:rate=25")
-            .arg(&path)
-            .status()
-            .expect("ffmpeg must be installed");
-        assert!(status.success());
-        fs::read(path).unwrap()
-    })
-}
-
-struct Server {
-    port: u16,
-}
-
-impl Server {
-    fn start() -> Server {
-        clip();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                thread::spawn(move || {
-                    // The player may hang up at any time.
-                    let _ = answer(stream);
-                });
-            }
-        });
-        Server { port }
-    }
-
-    fn url(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{path}", self.port)
-    }
-}
-
-fn answer(mut stream: TcpStream) -> std::io::Result<()> {
-    let mut lines = BufReader::new(stream.try_clone()?).lines();
-    let request = lines.next().unwrap_or(Ok(String::new()))?;
-    let path = request.split(' ').nth(1).unwrap_or("").to_owned();
-    let mut start = None;
-    for line in lines {
-        let line = line?.to_ascii_lowercase();
-        if line.is_empty() {
-            break;
-        }
-        if let Some(range) = line.strip_prefix("range: bytes=") {
-            start = range
-                .split('-')
-                .next()
-                .and_then(|n| n.parse::<usize>().ok());
-        }
-    }
-    match path.as_str() {
-        "/clip.mkv" => {}
-        "/slow.mkv" => thread::sleep(Duration::from_secs(2)),
-        _ => {
-            return stream.write_all(
-                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-        }
-    }
-    let body = clip();
-    let from = start.unwrap_or(0).min(body.len());
-    let status = match start {
-        Some(_) => format!(
-            "206 Partial Content\r\nContent-Range: bytes {from}-{}/{}",
-            body.len() - 1,
-            body.len()
-        ),
-        None => "200 OK".to_owned(),
-    };
-    write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: video/x-matroska\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len() - from
-    )?;
-    stream.write_all(&body[from..])
-}
-
-struct Events(Receiver<PlayerEvent>);
-
-impl Events {
-    /// Collects events until one matches; panics after five seconds.
-    fn wait_for(&self, wanted: impl Fn(&PlayerEvent) -> bool) -> Vec<PlayerEvent> {
-        let deadline = Instant::now() + WAIT;
-        let mut seen = Vec::new();
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.0.recv_timeout(left) {
-                Ok(event) => {
-                    let done = wanted(&event);
-                    seen.push(event);
-                    if done {
-                        return seen;
-                    }
-                }
-                Err(_) => panic!("event did not arrive; saw {seen:?}"),
-            }
-        }
-    }
-
-    fn collect_for(&self, time: Duration) -> Vec<PlayerEvent> {
-        let deadline = Instant::now() + time;
-        let mut seen = Vec::new();
-        while let Ok(event) = self
-            .0
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
-            seen.push(event);
-        }
-        seen
-    }
-}
-
-fn player() -> (Player, Events) {
-    let (tx, rx) = channel();
-    let config = PlayerConfig {
-        window_handle: None,
-        extra_options: vec![("vo".into(), "null".into()), ("ao".into(), "null".into())],
-    };
-    let player = Player::new(config, move |event| {
-        let _ = tx.send(event);
-    })
-    .unwrap();
-    (player, Events(rx))
-}
-
-fn first_frame(id: u64) -> impl Fn(&PlayerEvent) -> bool {
-    move |e| matches!(e, FirstFrame { load_id } if *load_id == id)
-}
 
 #[test]
 fn opens_then_shows_first_frame() {
     let server = Server::start();
     let (player, rx) = player();
-    let id = player.load(&server.url("/clip.mkv")).unwrap();
+    let id = player.load(&request(&server.url("/clip.mkv"))).unwrap();
     let events = rx.wait_for(first_frame(id));
     let opened = events
         .iter()
@@ -175,7 +26,7 @@ fn trims_address() {
     let server = Server::start();
     let (player, rx) = player();
     let id = player
-        .load(&format!("  {}\n", server.url("/clip.mkv")))
+        .load(&request(&format!("  {}\n", server.url("/clip.mkv"))))
         .unwrap();
     rx.wait_for(first_frame(id));
 }
@@ -183,6 +34,9 @@ fn trims_address() {
 #[test]
 fn refuses_other_schemes() {
     let (player, _rx) = player();
+    let mut file = request("https://a.example");
+    file.url = "file:///etc/passwd".parse().unwrap();
+    assert!(player.load(&file).is_err());
     for address in [
         "file:///etc/passwd",
         "edl://x",
@@ -192,7 +46,10 @@ fn refuses_other_schemes() {
         "--vo=x",
     ] {
         assert!(
-            matches!(player.load(address), Err(PlayerError::UnsupportedAddress)),
+            matches!(
+                LoadRequest::parse(address),
+                Err(PlayerError::UnsupportedAddress)
+            ),
             "{address}"
         );
     }
@@ -202,9 +59,9 @@ fn refuses_other_schemes() {
 fn failure_does_not_break_next_load() {
     let server = Server::start();
     let (player, rx) = player();
-    let bad = player.load(&server.url("/missing")).unwrap();
+    let bad = player.load(&request(&server.url("/missing"))).unwrap();
     rx.wait_for(|e| matches!(e, Failed { load_id, .. } if *load_id == bad));
-    let good = player.load(&server.url("/clip.mkv")).unwrap();
+    let good = player.load(&request(&server.url("/clip.mkv"))).unwrap();
     rx.wait_for(first_frame(good));
 }
 
@@ -212,8 +69,8 @@ fn failure_does_not_break_next_load() {
 fn replaced_load_reports_no_first_frame() {
     let server = Server::start();
     let (player, rx) = player();
-    let a = player.load(&server.url("/slow.mkv")).unwrap();
-    let b = player.load(&server.url("/clip.mkv")).unwrap();
+    let a = player.load(&request(&server.url("/slow.mkv"))).unwrap();
+    let b = player.load(&request(&server.url("/clip.mkv"))).unwrap();
     assert_ne!(a, b);
     let events = rx.wait_for(first_frame(b));
     assert!(
@@ -229,7 +86,7 @@ fn replaced_load_reports_no_first_frame() {
 fn first_frame_reported_once_despite_seek() {
     let server = Server::start();
     let (player, rx) = player();
-    let id = player.load(&server.url("/clip.mkv")).unwrap();
+    let id = player.load(&request(&server.url("/clip.mkv"))).unwrap();
     rx.wait_for(first_frame(id));
     player.seek_to(1.0).unwrap();
     let later = rx.collect_for(Duration::from_secs(1));
@@ -246,9 +103,74 @@ fn first_frame_reported_once_despite_seek() {
 fn drop_while_playing_returns_quickly() {
     let server = Server::start();
     let (player, rx) = player();
-    let id = player.load(&server.url("/clip.mkv")).unwrap();
+    let id = player.load(&request(&server.url("/clip.mkv"))).unwrap();
     rx.wait_for(first_frame(id));
     let started = Instant::now();
     drop(player);
     assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn sends_headers_for_that_file_only() {
+    let server = Server::start();
+    let (player, rx) = player();
+    let mut with_headers = request(&server.url("/clip.mkv"));
+    with_headers.headers = vec![
+        ("X-A".into(), "one, two".into()),
+        ("X-B".into(), "b\\".into()),
+        ("X-C".into(), "c\\,d".into()),
+    ];
+    let id = player.load(&with_headers).unwrap();
+    rx.wait_for(first_frame(id));
+    let sent = server.first_request();
+    for (name, value) in &with_headers.headers {
+        let line = sent
+            .iter()
+            .find_map(|l| l.strip_prefix(&format!("{name}: ")));
+        assert_eq!(line.map(str::trim_end), Some(value.as_str()), "{sent:?}");
+    }
+
+    let id = player.load(&request(&server.url("/slow.mkv"))).unwrap();
+    rx.wait_for(first_frame(id));
+    assert!(
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .all(|l| !l.starts_with("X-"))
+    );
+}
+
+#[test]
+fn drops_headers_with_line_breaks() {
+    let server = Server::start();
+    let (player, rx) = player();
+    let mut load = request(&server.url("/clip.mkv"));
+    load.headers = vec![
+        ("X-A".into(), "a\r\nX-Evil: 1".into()),
+        ("X\n".into(), "a".into()),
+        ("X-Good".into(), "yes".into()),
+    ];
+    let id = player.load(&load).unwrap();
+    rx.wait_for(first_frame(id));
+    let sent = server.first_request();
+    let custom: Vec<_> = sent.iter().filter(|l| l.starts_with('X')).collect();
+    assert_eq!(custom, ["X-Good: yes"]);
+}
+
+#[test]
+fn starts_at_position() {
+    let server = Server::start();
+    let (player, rx) = player();
+    let mut load = request(&server.url("/clip.mkv"));
+    load.start_seconds = 1.5;
+    let id = player.load(&load).unwrap();
+    rx.wait_for(first_frame(id));
+    let events = rx.wait_for(|e| matches!(e, Position { .. }));
+    let Some(Position { seconds }) = events.last() else {
+        unreachable!()
+    };
+    assert!((seconds - 1.5).abs() < 0.5, "{seconds}");
 }
