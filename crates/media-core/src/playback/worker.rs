@@ -11,13 +11,13 @@ use url::Url;
 
 use super::{
     Command, OpenTitle, PlaybackPhase, PlaybackSnapshot, StreamFailure,
-    choose::{acceptable, next_candidate},
+    choose::{acceptable, next_candidate, quality_options, startable},
 };
 use crate::{
     history::{StartHistory, StartRecord, StartTiming},
     model::StreamSource,
     player::{FailReason, LoadRequest, Player, PlayerEvent, TorrentSource},
-    ranking::{Candidate, Ranked},
+    ranking::{Candidate, Quality, Ranked},
     router::{AddonStatus, SessionSnapshot},
 };
 
@@ -28,6 +28,11 @@ const TORRENT_LIMIT: Duration = Duration::from_secs(20);
 const MAX_ATTEMPTS: u32 = 4;
 const PLACEHOLDER_UNDER: f64 = 180.0;
 const PLACEHOLDER_IF_RUNTIME_OVER: Duration = Duration::from_secs(15 * 60);
+/// An end with more than this left is a dropped connection, not the end of the film.
+const END_TOLERANCE: f64 = 30.0;
+/// Playing this long earns another chance to reconnect to the same source.
+const RECOVERED_AFTER: Duration = Duration::from_secs(60);
+const MAX_SWITCH_TESTS: usize = 4;
 const POSITION_EVERY: Duration = Duration::from_millis(250);
 
 pub(super) fn spawn(
@@ -82,6 +87,34 @@ struct Current {
     seek_when_shown: Option<f64>,
     duration: Option<f64>,
     buffering: bool,
+    /// What the interface shows until the next picture.
+    starting_as: PlaybackPhase,
+    playing_since: Option<Instant>,
+    /// The current source was already reopened after a loss.
+    reopened: bool,
+    /// A switch that has not reached the player yet.
+    switch: Option<Switch>,
+    /// What to return to if the new source shows no picture.
+    previous: Option<Previous>,
+    notice: Option<String>,
+}
+
+struct Switch {
+    target: Target,
+    old_quality: Quality,
+    tried: HashSet<String>,
+    testing: Option<Candidate>,
+}
+
+enum Target {
+    Quality,
+    Stream,
+}
+
+struct Previous {
+    candidate: Candidate,
+    quality: Quality,
+    chosen: bool,
 }
 
 enum Stage {
@@ -111,6 +144,8 @@ struct Source {
 enum Done {
     TorrentReady(Result<Url, FailReason>),
     Tested,
+    /// The stream ID, and the address when it is a torrent.
+    SwitchReady(String, Result<Option<Url>, FailReason>),
 }
 
 enum Input {
@@ -159,7 +194,11 @@ impl Worker {
                 Input::Command(command) => self.obey(command),
                 Input::Event(event) => self.react(event),
                 Input::Task(done) => self.finish_task(done),
-                Input::SourcesChanged => self.choose(),
+                Input::SourcesChanged => {
+                    self.choose();
+                    self.advance_switch();
+                    Publish::Now
+                }
                 Input::TimeUp => self.time_up(),
             };
             let due = publish == Publish::Now
@@ -185,6 +224,8 @@ impl Worker {
             Command::Stop => self.stop(),
             Command::SetPaused(paused) => self.set_paused(paused),
             Command::SeekTo(seconds) => self.seek_to(seconds.max(0.0)),
+            Command::SetQuality(quality) => return self.set_quality(quality),
+            Command::SwitchStream(stream_id) => return self.switch_stream(&stream_id),
         }
         Publish::Now
     }
@@ -224,10 +265,16 @@ impl Worker {
             seek_when_shown: None,
             duration: None,
             buffering: false,
+            starting_as: PlaybackPhase::Opening,
+            playing_since: None,
+            reopened: false,
+            switch: None,
+            previous: None,
+            notice: None,
         });
         match (stream_id, picked) {
             (None, _) => self.choose(),
-            (Some(_), Some(candidate)) => self.start(candidate),
+            (Some(_), Some(candidate)) => self.start(candidate, None),
             (Some(_), None) => self.give_up(),
         }
     }
@@ -246,7 +293,8 @@ impl Worker {
         current.chosen = false;
         current.attempt = 0;
         current.pressed = Instant::now();
-        self.start(next)
+        current.starting_as = PlaybackPhase::Opening;
+        self.start(next, None)
     }
 
     fn stop(&mut self) {
@@ -290,6 +338,10 @@ impl Worker {
         };
         let best = {
             let snapshot = current.sources.borrow();
+            if snapshot.quality != current.title.context.quality {
+                // Still in the order for the previous choice.
+                return Publish::Now;
+            }
             let best = next_candidate(&snapshot.streams, &current.tried, torrents);
             let any = |status| snapshot.addons.iter().any(|a| a.status == status);
             match best {
@@ -312,16 +364,24 @@ impl Worker {
                 }
             }
         };
-        self.start(best)
+        self.start(best, None)
     }
 
-    fn start(&mut self, candidate: Candidate) -> Publish {
+    /// Moves to a new source. A torrent may already have its address.
+    fn start(&mut self, candidate: Candidate, torrent: Option<Url>) -> Publish {
+        if let Some(current) = &mut self.current {
+            current.attempt += 1;
+            current.reopened = false;
+        }
+        self.open(candidate, torrent)
+    }
+
+    fn open(&mut self, candidate: Candidate, torrent: Option<Url>) -> Publish {
         let Some(current) = &mut self.current else {
             return Publish::No;
         };
         let now = Instant::now();
         let is_torrent = matches!(candidate.stream.source, StreamSource::Torrent { .. });
-        current.attempt += 1;
         current.tried.insert(candidate.stream_id.clone());
         current.duration = None;
         current.buffering = false;
@@ -344,7 +404,10 @@ impl Worker {
             load_id: None,
             from_probe: false,
         });
-        self.load()
+        match torrent {
+            Some(url) => self.send_to_player(url, Vec::new()),
+            None => self.load(),
+        }
     }
 
     /// Hands the current source to the player, or first asks for its torrent.
@@ -401,6 +464,7 @@ impl Worker {
     fn finish_task(&mut self, done: Done) -> Publish {
         match done {
             Done::Tested => Publish::No,
+            Done::SwitchReady(stream_id, result) => self.switch_ready(&stream_id, result),
             Done::TorrentReady(Ok(url)) => self.send_to_player(url, Vec::new()),
             Done::TorrentReady(Err(reason)) => self.source_failed(reason),
         }
@@ -424,6 +488,8 @@ impl Worker {
                 Publish::Now
             }
             PlayerEvent::FirstFrame { .. } => self.first_frame(),
+            // Before the first picture a file may report zero, which is not where it is.
+            PlayerEvent::Position { .. } if !matches!(current.stage, Stage::Playing) => Publish::No,
             PlayerEvent::Position { seconds, .. } => {
                 current.position = seconds;
                 Publish::Soon
@@ -447,9 +513,16 @@ impl Worker {
             PlayerEvent::Ended { .. } if matches!(current.stage, Stage::Starting { .. }) => {
                 self.source_failed(FailReason::NotVideo)
             }
+            PlayerEvent::Ended { .. } if current.ended_early() => {
+                self.lost(FailReason::ConnectionLost)
+            }
             PlayerEvent::Ended { .. } => {
+                current.switch = None;
                 current.stage = Stage::Ended;
                 Publish::Now
+            }
+            PlayerEvent::Failed { reason, .. } if matches!(current.stage, Stage::Playing) => {
+                self.lost(reason)
             }
             PlayerEvent::Failed { reason, .. } => self.load_failed(reason),
             PlayerEvent::Paused { .. } => Publish::No,
@@ -462,6 +535,8 @@ impl Worker {
         };
         current.timing.first_frame_ms = Some(current.since_pressed());
         current.stage = Stage::Playing;
+        current.playing_since = Some(Instant::now());
+        current.previous = None;
         if let Some(seconds) = current.seek_when_shown.take() {
             current.position = seconds;
             let _ = self.player.seek_to(seconds);
@@ -487,11 +562,42 @@ impl Worker {
         Publish::Now
     }
 
-    /// The player could not open or continue the address it was given.
+    /// The source stopped after it had been playing.
+    fn lost(&mut self, reason: FailReason) -> Publish {
+        let Some(current) = &mut self.current else {
+            return Publish::No;
+        };
+        current.attempt = 0;
+        current.pressed = Instant::now();
+        if let Some(switch) = current.switch.take() {
+            // The user is leaving this source anyway, so go straight to the new one.
+            current.starting_as = PlaybackPhase::Switching;
+            if let (Target::Stream, Some(candidate)) = (switch.target, switch.testing) {
+                current.chosen = true;
+                return self.start(candidate, None);
+            }
+            current.chosen = false;
+            return self.source_failed(reason);
+        }
+        let recovered = current
+            .playing_since
+            .is_some_and(|since| since.elapsed() >= RECOVERED_AFTER);
+        if current.reopened && !recovered {
+            return self.source_failed(reason);
+        }
+        let Some(source) = current.source.take() else {
+            return Publish::No;
+        };
+        current.title.preparer.forget(&source.candidate.stream_id);
+        current.reopened = true;
+        current.starting_as = PlaybackPhase::Reconnecting;
+        self.open(source.candidate, None)
+    }
+
+    /// The player could not open the address it was given.
     fn load_failed(&mut self, reason: FailReason) -> Publish {
         if let Some(current) = &mut self.current
             && let Some(source) = &mut current.source
-            && matches!(current.stage, Stage::Starting { .. })
             && source.from_probe
         {
             // The tested address may have expired: the addon's own link gets a chance,
@@ -515,8 +621,20 @@ impl Worker {
                 let _ = self.player.stop();
             }
         }
-        current.tasks.abort_all();
         current.tasks = JoinSet::new();
+        if let Some(previous) = current.previous.take() {
+            current.notice = Some(format!(
+                "{reason} Playback returned to the previous source."
+            ));
+            current.use_quality(previous.quality);
+            current.chosen = previous.chosen;
+            current.reopened = true;
+            current.starting_as = PlaybackPhase::Reconnecting;
+            return self.open(previous.candidate, None);
+        }
+        if current.starting_as != PlaybackPhase::Switching {
+            current.starting_as = PlaybackPhase::Fallback;
+        }
         if current.chosen || current.attempt >= MAX_ATTEMPTS {
             return self.give_up();
         }
@@ -524,6 +642,238 @@ impl Worker {
             settle_for_less_at: None,
         };
         self.choose()
+    }
+
+    fn set_quality(&mut self, quality: Quality) -> Publish {
+        let Some(current) = &mut self.current else {
+            return Publish::No;
+        };
+        current.notice = None;
+        // While a switch is under way, what plays is still the quality before it.
+        let old_quality = current
+            .switch
+            .take()
+            .map_or(current.title.context.quality, |switch| switch.old_quality);
+        current.use_quality(quality);
+        match current.stage {
+            Stage::Playing => {
+                let resolution = current
+                    .source
+                    .as_ref()
+                    .and_then(|source| source.candidate.facts.resolution);
+                if !quality.is_met_by(resolution, current.title.context.display_height) {
+                    current.switch = Some(Switch {
+                        target: Target::Quality,
+                        old_quality,
+                        tried: HashSet::new(),
+                        testing: None,
+                    });
+                }
+                self.advance_switch()
+            }
+            Stage::Ended => Publish::Now,
+            Stage::Choosing { .. } | Stage::Starting { .. } | Stage::Failed => {
+                let now = Instant::now();
+                current.chosen = false;
+                current.previous = None;
+                current.attempt = 0;
+                current.pressed = now;
+                current.starting_as = PlaybackPhase::Opening;
+                current.stage = Stage::Choosing {
+                    settle_for_less_at: Some(now + WAIT_FOR_BETTER),
+                };
+                self.drop_source();
+                self.choose()
+            }
+        }
+    }
+
+    /// Stops a source that did nothing wrong, so it may be used again.
+    fn drop_source(&mut self) {
+        if let Some(current) = &mut self.current
+            && let Some(source) = current.source.take()
+        {
+            current.tasks = JoinSet::new();
+            current.tried.remove(&source.candidate.stream_id);
+            if source.load_id.is_some() {
+                let _ = self.player.stop();
+            }
+        }
+    }
+
+    fn switch_stream(&mut self, stream_id: &str) -> Publish {
+        let Some(current) = &mut self.current else {
+            return Publish::No;
+        };
+        current.notice = None;
+        let playing = matches!(current.stage, Stage::Playing);
+        let candidate = find(&current.sources.borrow().streams, stream_id).cloned();
+        let Some(candidate) = candidate else {
+            current.notice = Some("That source is no longer listed.".to_owned());
+            return Publish::Now;
+        };
+        if !playing {
+            if matches!(current.stage, Stage::Ended) {
+                current.position = 0.0;
+            }
+            current.chosen = true;
+            current.previous = None;
+            current.attempt = 0;
+            current.pressed = Instant::now();
+            current.starting_as = PlaybackPhase::Opening;
+            self.drop_source();
+            return self.start(candidate, None);
+        }
+        let old_quality = current
+            .switch
+            .take()
+            .map_or(current.title.context.quality, |switch| switch.old_quality);
+        current.use_quality(old_quality);
+        let same = current
+            .source
+            .as_ref()
+            .is_some_and(|source| source.candidate.stream_id == stream_id);
+        if !same {
+            current.switch = Some(Switch {
+                target: Target::Stream,
+                old_quality,
+                tried: HashSet::new(),
+                testing: None,
+            });
+            self.test_for_switch(candidate);
+        }
+        Publish::Now
+    }
+
+    /// Looks for the next source to test for a quality change.
+    fn advance_switch(&mut self) -> Publish {
+        let torrents = self.torrents.is_some();
+        let Some(current) = &mut self.current else {
+            return Publish::No;
+        };
+        let Some(switch) = &current.switch else {
+            return Publish::Now;
+        };
+        let wanted = &current.title.context;
+        let snapshot = current.sources.borrow();
+        if switch.testing.is_some() || snapshot.quality != wanted.quality {
+            return Publish::Now;
+        }
+        let playing = current.source.as_ref().map(|s| &s.candidate.stream_id);
+        let failed = |id: &String| current.failures.iter().any(|f| f.stream_id == *id);
+        let next = snapshot.streams.iter().find(|r| {
+            let id = &r.candidate.stream_id;
+            startable(r, torrents)
+                && !switch.tried.contains(id)
+                && !failed(id)
+                && (wanted.quality == Quality::Auto
+                    || wanted
+                        .quality
+                        .is_met_by(r.candidate.facts.resolution, wanted.display_height))
+        });
+        let any = |status| snapshot.addons.iter().any(|a| a.status == status);
+        match next {
+            Some(next) if Some(&next.candidate.stream_id) == playing => {
+                drop(snapshot);
+                current.switch = None;
+            }
+            Some(next) if switch.tried.len() < MAX_SWITCH_TESTS => {
+                let candidate = next.candidate.clone();
+                drop(snapshot);
+                self.test_for_switch(candidate);
+            }
+            None if any(AddonStatus::Waiting) => {}
+            None if any(AddonStatus::Skipped) => current.title.session.load_remaining(),
+            _ => {
+                let notice = if switch.tried.is_empty() {
+                    "No source at this quality."
+                } else {
+                    "No source at this quality worked. Playback stayed on the previous source."
+                };
+                let old_quality = switch.old_quality;
+                drop(snapshot);
+                current.notice = Some(notice.to_owned());
+                current.switch = None;
+                current.use_quality(old_quality);
+            }
+        }
+        Publish::Now
+    }
+
+    /// Gets a new source ready while the old one keeps playing.
+    fn test_for_switch(&mut self, candidate: Candidate) {
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        let Some(switch) = &mut current.switch else {
+            return;
+        };
+        let stream_id = candidate.stream_id.clone();
+        if let (
+            StreamSource::Torrent {
+                info_hash,
+                file_idx,
+                trackers,
+            },
+            Some(torrents),
+        ) = (&candidate.stream.source, self.torrents.clone())
+        {
+            let (hash, file, trackers) = (info_hash.clone(), *file_idx, trackers.clone());
+            current.tasks.spawn(async move {
+                let url = torrents.open(&hash, file, &trackers).await;
+                Done::SwitchReady(stream_id, url.map(Some))
+            });
+        } else {
+            let test = current.title.preparer.test(&stream_id);
+            current
+                .tasks
+                .spawn(async move { Done::SwitchReady(stream_id, test.await.map(|()| None)) });
+        }
+        switch.testing = Some(candidate);
+    }
+
+    fn switch_ready(
+        &mut self,
+        stream_id: &str,
+        result: Result<Option<Url>, FailReason>,
+    ) -> Publish {
+        let Some(current) = &mut self.current else {
+            return Publish::No;
+        };
+        // A result for an earlier choice no longer matters.
+        let Some(mut switch) = current
+            .switch
+            .take_if(|s| s.testing.as_ref().is_some_and(|c| c.stream_id == stream_id))
+        else {
+            return Publish::No;
+        };
+        let Some(candidate) = switch.testing.take() else {
+            return Publish::No;
+        };
+        match result {
+            Ok(torrent) => {
+                let chosen = matches!(switch.target, Target::Stream);
+                current.previous = current.source.take().map(|source| Previous {
+                    candidate: source.candidate,
+                    quality: switch.old_quality,
+                    chosen: current.chosen,
+                });
+                current.chosen = chosen;
+                current.attempt = 0;
+                current.pressed = Instant::now();
+                current.starting_as = PlaybackPhase::Switching;
+                self.start(candidate, torrent)
+            }
+            Err(reason) if matches!(switch.target, Target::Stream) => {
+                current.notice = Some(format!("{reason} Playback stayed on the previous source."));
+                Publish::Now
+            }
+            Err(_) => {
+                switch.tried.insert(candidate.stream_id);
+                current.switch = Some(switch);
+                self.advance_switch()
+            }
+        }
     }
 
     fn give_up(&mut self) -> Publish {
@@ -587,6 +937,12 @@ impl Worker {
                 .and_then(|c| c.next_candidate(self.torrents.is_some()))
                 .map(|candidate| candidate.stream_id),
             timing: current.map(|c| c.timing.clone()),
+            quality: current.map_or(Quality::Auto, |c| c.title.context.quality),
+            qualities: current.map_or(Vec::new(), |c| {
+                let ranked = &c.sources.borrow().streams;
+                quality_options(ranked, &c.title.context, self.torrents.is_some())
+            }),
+            notice: current.and_then(|c| c.notice.clone()),
         }
     }
 }
@@ -607,6 +963,18 @@ impl Current {
         self.source.as_ref()?.load_id
     }
 
+    fn ended_early(&self) -> bool {
+        self.duration
+            .is_some_and(|duration| duration - self.position > END_TOLERANCE)
+    }
+
+    fn use_quality(&mut self, quality: Quality) {
+        if self.title.context.quality != quality {
+            self.title.context.quality = quality;
+            self.title.session.set_context(self.title.context.clone());
+        }
+    }
+
     fn since_pressed(&self) -> u32 {
         u32::try_from(self.pressed.elapsed().as_millis()).unwrap_or(u32::MAX)
     }
@@ -618,9 +986,11 @@ impl Current {
 
     fn phase(&self, paused: bool) -> PlaybackPhase {
         match self.stage {
-            Stage::Choosing { .. } if self.attempt == 0 => PlaybackPhase::Choosing,
-            Stage::Starting { .. } if self.attempt == 1 => PlaybackPhase::Opening,
-            Stage::Choosing { .. } | Stage::Starting { .. } => PlaybackPhase::Fallback,
+            Stage::Choosing { .. } if self.starting_as == PlaybackPhase::Opening => {
+                PlaybackPhase::Choosing
+            }
+            Stage::Choosing { .. } | Stage::Starting { .. } => self.starting_as,
+            Stage::Playing if self.switch.is_some() => PlaybackPhase::Switching,
             Stage::Playing if paused => PlaybackPhase::Paused,
             Stage::Playing if self.buffering => PlaybackPhase::Buffering,
             Stage::Playing => PlaybackPhase::Playing,

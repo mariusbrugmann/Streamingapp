@@ -20,7 +20,7 @@ use tokio::{
 use crate::{
     history::StartHistory,
     model::{RawStream, StreamSource, parse_streams},
-    ranking::{Candidate, Probe, RankContext, Ranked, rank},
+    ranking::{Candidate, Probe, Quality, RankContext, Ranked, rank},
     registry::{InstalledAddon, Tier},
     stream_text::read_facts,
     transport::{Request, Transport, TransportError},
@@ -75,6 +75,8 @@ pub struct SessionSnapshot {
     pub revision: u64,
     pub video_id: String,
     pub phase: Phase,
+    /// The quality this order was made for.
+    pub quality: Quality,
     pub addons: Vec<AddonProgress>,
     /// Best first, with hidden sources at the end.
     pub streams: Vec<Ranked>,
@@ -421,6 +423,7 @@ impl Worker {
             session_id: self.session_id.clone(),
             revision: self.revision,
             video_id: self.request.id.clone(),
+            quality: self.ctx.quality,
             phase: match (
                 has(AddonStatus::Waiting) || has(AddonStatus::Skipped),
                 self.enough,

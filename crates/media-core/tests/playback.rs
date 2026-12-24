@@ -16,7 +16,7 @@ use media_core::{
     player::{FailReason, LoadRequest, Player, PlayerError, PlayerEvent as Event, TorrentSource},
     prepare::Preparer,
     probe::ProbeOk,
-    ranking::{Filters, RankContext},
+    ranking::{Filters, Quality, RankContext},
     registry::Tier,
     router::RouterAddon,
     transport::TransportError,
@@ -684,4 +684,359 @@ async fn seeking_while_starting_is_applied_later() {
     r.first_frame().await;
     assert_eq!(*r.player.calls.lock().unwrap(), ["seek 300"]);
     assert_eq!(r.now().position_ms, 300_000);
+}
+
+impl Rig {
+    /// Plays the best of these and reaches the given position.
+    async fn playing(&self, names: &[&str], seconds: f64) {
+        self.play(names).await;
+        self.first_frame().await;
+        self.duration(6000.0).await;
+        self.at(seconds).await;
+    }
+
+    fn last_start(&self) -> f64 {
+        self.player
+            .loads
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .1
+            .start_seconds
+    }
+
+    /// The available qualities.
+    fn offered(&self) -> Vec<Quality> {
+        let qualities = self.now().qualities;
+        qualities
+            .iter()
+            .filter(|q| q.available)
+            .map(|q| q.value)
+            .collect()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_connection_reloads_same_link() {
+    let r = rig();
+    r.playing(&["1080p a", "1080p b"], 600.0).await;
+    let stream = r.now().stream_id;
+    r.fail().await;
+    assert_eq!(r.loaded()[1], r.loaded()[0]);
+    assert_eq!(r.last_start(), 600.0);
+    assert_eq!(
+        (r.now().phase, r.now().stream_id),
+        (Phase::Reconnecting, stream)
+    );
+    r.first_frame().await;
+    assert_eq!(r.now().phase, Phase::Playing);
+    assert!(r.now().failures.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn second_loss_moves_to_next_source() {
+    for back_first in [true, false] {
+        let r = rig();
+        r.playing(&["1080p a", "1080p b"], 600.0).await;
+        r.fail().await;
+        if back_first {
+            r.first_frame().await;
+            r.at(630.0).await;
+            wait_ms(30_000).await;
+        }
+        r.fail().await;
+        assert_ne!(r.loaded()[2], r.loaded()[0]);
+        assert_eq!(r.last_start(), if back_first { 630.0 } else { 600.0 });
+        assert_eq!((r.now().phase, r.now().attempt), (Phase::Fallback, 1));
+        assert_eq!(r.now().failures.len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn allowance_returns_after_60_s_playing() {
+    let r = rig();
+    r.playing(&["1080p a", "1080p b"], 600.0).await;
+    r.fail().await;
+    r.first_frame().await;
+    wait_ms(61_000).await;
+    r.fail().await;
+    assert_eq!(r.now().phase, Phase::Reconnecting);
+    assert_eq!(r.loaded()[2], r.loaded()[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn early_end_is_a_lost_connection() {
+    for (at, duration, lost) in [
+        (600.0, Some(6000.0), true),
+        (5980.0, Some(6000.0), false),
+        (600.0, None, false),
+    ] {
+        let r = rig();
+        r.play(&["1080p"]).await;
+        r.first_frame().await;
+        if let Some(duration) = duration {
+            r.duration(duration).await;
+        }
+        r.at(at).await;
+        r.send(Event::Ended { load_id: 1 });
+        settle().await;
+        let want = if lost {
+            Phase::Reconnecting
+        } else {
+            Phase::Ended
+        };
+        assert_eq!(r.now().phase, want, "{at} {duration:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn loss_after_a_seek_uses_the_new_position() {
+    let r = rig();
+    r.playing(&["1080p"], 600.0).await;
+    r.engine().seek_to(3000.0);
+    settle().await;
+    r.fail().await;
+    assert_eq!(r.last_start(), 3000.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn chosen_source_lost_twice_is_offered() {
+    let r = rig();
+    let title = r.simple(&["1080p a", "720p b"]);
+    settle().await;
+    let id = id_of(&title, "720p b");
+    r.engine().play_stream(title, &id, 0.0);
+    settle().await;
+    r.first_frame().await;
+    r.at(100.0).await;
+    r.fail().await;
+    assert_eq!(r.loaded(), ["720p-b", "720p-b"]);
+    r.fail().await;
+    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Failed, 2));
+    r.engine().try_next();
+    settle().await;
+    assert_eq!(r.loaded()[2], "1080p-a");
+    assert_eq!(r.last_start(), 100.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn paused_playback_stays_paused_after_reload() {
+    let r = rig();
+    r.playing(&["1080p"], 600.0).await;
+    r.send(Event::Paused { paused: true });
+    r.fail().await;
+    r.first_frame().await;
+    assert_eq!(r.now().phase, Phase::Paused);
+    let calls = r.player.calls.lock().unwrap().clone();
+    assert!(!calls.iter().any(|c| c.starts_with("paused")), "{calls:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn quality_switch_keeps_old_until_tested() {
+    let r = rig();
+    r.prober.answer("720p-b", 700, Err(FailReason::Refused));
+    r.playing(&["1080p", "720p b", "720p c"], 600.0).await;
+    let old = r.now().stream_id;
+    r.engine().set_quality(Quality::Fixed(720));
+    settle().await;
+    assert_eq!((r.now().phase, r.now().stream_id), (Phase::Switching, old));
+    assert_eq!(r.now().quality, Quality::Fixed(720));
+    r.at(600.5).await;
+    wait_ms(900).await;
+    // Position at the moment of loading, not of choosing.
+    assert_eq!(r.loaded(), ["1080p", "720p-c"]);
+    assert_eq!(r.last_start(), 600.5);
+    assert_eq!(r.now().phase, Phase::Switching);
+    assert!(!r.player.calls.lock().unwrap().contains(&"stop".to_owned()));
+    r.first_frame().await;
+    assert_eq!(r.now().phase, Phase::Playing);
+    assert_eq!(r.now().notice, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_quality_switch_keeps_playing() {
+    let r = rig();
+    for n in 1..=5 {
+        r.prober.fail(&format!("720p-{n}"));
+    }
+    r.playing(
+        &["1080p", "720p 1", "720p 2", "720p 3", "720p 4", "720p 5"],
+        600.0,
+    )
+    .await;
+    wait_ms(1000).await; // The usual test of the leader comes first.
+    let tests = r.prober.calls().len();
+    r.engine().set_quality(Quality::Fixed(720));
+    wait_ms(1000).await;
+    assert_eq!(r.prober.calls().len() - tests, 4);
+    assert_eq!(r.loaded(), ["1080p"]);
+    let now = r.now();
+    assert_eq!((now.phase, now.quality), (Phase::Playing, Quality::Auto));
+    assert!(now.notice.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn new_source_never_starts_returns_to_old() {
+    let r = rig();
+    r.playing(&["1080p", "720p"], 600.0).await;
+    r.engine().set_quality(Quality::Fixed(720));
+    wait_ms(200).await;
+    assert_eq!(r.loaded(), ["1080p", "720p"]);
+    r.at(0.0).await; // A new file can report zero before it reaches its start.
+    wait_ms(6000).await;
+    assert_eq!(r.loaded(), ["1080p", "720p", "1080p"]);
+    assert_eq!(r.last_start(), 600.0);
+    r.first_frame().await;
+    let now = r.now();
+    assert_eq!((now.phase, now.quality), (Phase::Playing, Quality::Auto));
+    assert!(now.notice.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn quality_choice_waits_for_skipped_addons() {
+    let r = rig();
+    let good = ["⚡ 1080p a", "1080p b", "1080p c"];
+    let title = r.title(vec![
+        addon("p", Tier::Primary, &fake(0, streams(&good))),
+        addon("b", Tier::Backup, &fake(1000, streams(&["2160p"]))),
+    ]);
+    settle().await;
+    r.engine().play_best(title, 0.0);
+    settle().await;
+    r.first_frame().await;
+    assert_eq!(r.offered(), [Quality::Auto, Quality::Fixed(1080)]);
+    r.engine().set_quality(Quality::Fixed(2160));
+    wait_ms(900).await;
+    assert_eq!(r.now().phase, Phase::Switching);
+    wait_ms(300).await;
+    assert_eq!(r.loaded().last().unwrap(), "2160p");
+}
+
+#[tokio::test(start_paused = true)]
+async fn choosing_twice_uses_the_last_choice() {
+    let r = rig();
+    r.playing(&["1080p", "720p", "480p"], 600.0).await;
+    r.engine().set_quality(Quality::Fixed(720));
+    wait_ms(50).await;
+    r.engine().set_quality(Quality::Lower);
+    wait_ms(500).await;
+    assert_eq!(r.loaded(), ["1080p", "480p"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn choosing_what_already_plays_changes_nothing() {
+    let r = rig();
+    r.playing(&["1080p a", "1080p b", "720p"], 600.0).await;
+    r.engine().set_quality(Quality::Fixed(1080));
+    wait_ms(500).await;
+    r.engine().set_quality(Quality::Auto);
+    wait_ms(500).await;
+    assert_eq!(r.loaded().len(), 1);
+    assert_eq!((r.now().phase, r.now().notice), (Phase::Playing, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn missing_quality_is_explained() {
+    let r = rig();
+    r.playing(&["1080p"], 600.0).await;
+    r.engine().set_quality(Quality::Fixed(2160));
+    wait_ms(500).await;
+    assert_eq!(r.now().phase, Phase::Playing);
+    assert_eq!(
+        r.now().notice.as_deref(),
+        Some("No source at this quality.")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn quality_chosen_while_starting_restarts_the_choice() {
+    let r = rig();
+    r.play(&["1080p", "720p"]).await;
+    r.engine().set_quality(Quality::Fixed(720));
+    settle().await;
+    assert_eq!(r.loaded(), ["1080p", "720p"]);
+    assert_eq!((r.now().phase, r.now().attempt), (Phase::Opening, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_old_source_during_a_switch_goes_to_the_new_one() {
+    let r = rig();
+    r.prober.answer("720p", 5000, Err(FailReason::TimedOut));
+    r.playing(&["1080p", "720p"], 600.0).await;
+    r.engine().set_quality(Quality::Fixed(720));
+    settle().await;
+    r.fail().await;
+    assert_eq!(r.loaded(), ["1080p", "720p"]);
+    assert_eq!(r.last_start(), 600.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn switching_to_a_chosen_source() {
+    let r = rig();
+    let title = r.simple(&["1080p a", "720p b", "720p c"]);
+    settle().await;
+    let (b, c) = (id_of(&title, "720p b"), id_of(&title, "720p c"));
+    r.prober.fail("720p-c");
+    r.engine().play_best(title, 0.0);
+    settle().await;
+    r.first_frame().await;
+    r.at(50.0).await;
+    r.engine().switch_stream(&c);
+    wait_ms(500).await;
+    assert_eq!(r.loaded(), ["1080p-a"]);
+    assert!(r.now().notice.unwrap().contains("error 403"));
+    r.engine().switch_stream(&b);
+    wait_ms(500).await;
+    assert_eq!(r.loaded(), ["1080p-a", "720p-b"]);
+    assert_eq!(r.last_start(), 50.0);
+    assert_eq!(r.now().notice, None);
+    r.first_frame().await;
+    // It is now the user's choice, so it is not replaced.
+    r.fail().await;
+    r.fail().await;
+    assert_eq!(r.now().phase, Phase::Failed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn quality_options_say_why_unavailable() {
+    let r = rig();
+    let mut context = context();
+    context.filters.max_resolution = Some(1080);
+    let names = ["2160p", "1080p", "480p"];
+    let addons = vec![addon("p", Tier::Primary, &fake(0, streams(&names)))];
+    let title = r.title_in(addons, context);
+    settle().await;
+    r.engine().play_best(title, 0.0);
+    settle().await;
+    let qualities = r.now().qualities;
+    let reason = |value| {
+        let found = qualities.iter().find(|q| q.value == value).unwrap();
+        found.reason.clone()
+    };
+    assert_eq!(qualities.len(), 6);
+    assert_eq!(
+        r.offered(),
+        [Quality::Auto, Quality::Fixed(1080), Quality::Lower]
+    );
+    assert_eq!(
+        reason(Quality::Fixed(2160)).unwrap(),
+        "Hidden by your filters"
+    );
+    assert_eq!(
+        reason(Quality::Fixed(720)).unwrap(),
+        "No source at this quality"
+    );
+    assert_eq!(reason(Quality::Auto), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn quality_lasts_for_this_title_only() {
+    let r = rig();
+    r.playing(&["1080p", "720p"], 600.0).await;
+    r.engine().set_quality(Quality::Fixed(720));
+    wait_ms(500).await;
+    r.play(&["1080p", "720p"]).await;
+    assert_eq!(r.now().quality, Quality::Auto);
+    assert_eq!(r.loaded().last().unwrap(), "1080p");
 }

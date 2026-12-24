@@ -8,6 +8,7 @@ mod worker;
 
 use std::{sync::Arc, time::Duration};
 
+use choose::QualityOption;
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 
@@ -15,7 +16,7 @@ use crate::{
     history::{StartHistory, StartTiming},
     player::{Player, PlayerEvent, TorrentSource},
     prepare::Preparer,
-    ranking::RankContext,
+    ranking::{Quality, RankContext},
     router::StreamSession,
 };
 
@@ -35,6 +36,10 @@ pub enum PlaybackPhase {
     Opening,
     /// Trying another source after one failed.
     Fallback,
+    /// The source was lost and is being opened again.
+    Reconnecting,
+    /// Another source was asked for. The old one plays until the new one is ready.
+    Switching,
     Playing,
     Paused,
     Buffering,
@@ -65,6 +70,10 @@ pub struct PlaybackSnapshot {
     /// What [`Engine::try_next`] would play.
     pub offered_stream_id: Option<String>,
     pub timing: Option<StartTiming>,
+    pub quality: Quality,
+    pub qualities: Vec<QualityOption>,
+    /// Why the last switch did not happen.
+    pub notice: Option<String>,
 }
 
 enum Command {
@@ -78,6 +87,8 @@ enum Command {
     Stop,
     SetPaused(bool),
     SeekTo(f64),
+    SetQuality(Quality),
+    SwitchStream(String),
 }
 
 /// Dropping it stops the player.
@@ -130,6 +141,17 @@ impl Engine {
 
     pub fn seek_to(&self, seconds: f64) {
         self.send(Command::SeekTo(seconds));
+    }
+
+    /// Moves to the best source at this quality, at the same position. Applies to the
+    /// current title only.
+    pub fn set_quality(&self, quality: Quality) {
+        self.send(Command::SetQuality(quality));
+    }
+
+    /// Moves to this source, at the same position.
+    pub fn switch_stream(&self, stream_id: &str) {
+        self.send(Command::SwitchStream(stream_id.to_owned()));
     }
 
     fn play(&self, title: OpenTitle, stream_id: Option<String>, start_seconds: f64) {

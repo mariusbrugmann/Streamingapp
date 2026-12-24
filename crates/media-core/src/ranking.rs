@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::{
     model::{RawStream, StreamSource},
@@ -46,6 +46,17 @@ pub enum Quality {
     Fixed(u16),
     /// Anything below 720p.
     Lower,
+}
+
+/// `"auto"`, `"lower"` or the number of lines.
+impl Serialize for Quality {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Quality::Auto => serializer.serialize_str("auto"),
+            Quality::Fixed(height) => serializer.serialize_u16(*height),
+            Quality::Lower => serializer.serialize_str("lower"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
