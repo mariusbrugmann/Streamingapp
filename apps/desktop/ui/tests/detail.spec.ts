@@ -69,6 +69,20 @@ test("a source does not move under the pointer or focus", async ({ page }) => {
   }
 });
 
+test("what matters most about a source is never cut off", async ({ page }) => {
+  for (const { width, height } of [{ width: 960, height: 600 }, { width: 1280, height: 720 }]) {
+    await page.setViewportSize({ width, height });
+    await open(page, "detail");
+    const first = sources(page).first();
+    await expect(first).toContainText("Slow Links");
+    const card = (await first.boundingBox())!;
+    for (const text of ["HEVC", "4.5 GB", "Ready at its host"]) {
+      const part = (await first.getByText(text).boundingBox())!;
+      expect(part.x + part.width, text).toBeLessThanOrEqual(card.x + card.width);
+    }
+  }
+});
+
 test("sources can be sorted, filtered and shown when hidden", async ({ page }) => {
   await open(page, "detail");
   await expect(sources(page)).toHaveCount(6);

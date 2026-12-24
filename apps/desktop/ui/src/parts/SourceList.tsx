@@ -205,13 +205,13 @@ function Source({ item, failure, picked, playing, play }: {
     <>
       <span className="facts">
         {facts(item).map((fact, n) => <span key={n}>{fact}</span>)}
-        {item.labelledCached && <span className="good">Ready at its host</span>}
       </span>
       {item.name && <span className="name">{item.name}</span>}
       {item.description && <span className="text">{item.description}</span>}
       {!item.description && item.filename && <span className="text">{item.filename}</span>}
       <span className="why dim">
         {failure && <span className="bad">Did not play: {failure}</span>}
+        {item.labelledCached && <span className="good">Ready at its host</span>}
         {[playing ? "Playing now" : picked && "Best pick", ...item.reasons.slice(1),
           item.probe === "running" && "Testing the link", `From ${item.addonNames.join(", ")}`]
           .filter(Boolean).map((text, n) => <span key={n}>{text}</span>)}
