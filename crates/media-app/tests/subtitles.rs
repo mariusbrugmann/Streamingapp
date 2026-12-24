@@ -526,8 +526,8 @@ async fn no_address_leaks() {
     let r = rig();
     let _addon = library(&r).await;
     let base = "http://127.0.0.1:1/SECRET.srt";
-    let other = subtitle_addon(&r, "Lines", &[("en", "a.srt")]).await;
-    let mut list = offered(&other, &[("en", "a.srt")]);
+    let other = subtitle_addon(&r, "Lines", &[("en", "private.srt")]).await;
+    let mut list = offered(&other, &[("en", "private.srt")]);
     // Without a label, nothing else may be used that could hold a key.
     list["subtitles"][0]["label"] = json!(null);
     list["subtitles"][0]["id"] = json!(base);
@@ -539,7 +539,7 @@ async fn no_address_leaks() {
     told_soon(&r, &["add eng"]).await;
     let names = format!("{:?}", files(&r));
     assert!(
-        !names.contains("SECRET") && !names.contains("a.srt"),
+        !names.contains("SECRET") && !names.contains("private"),
         "{names}"
     );
     let data = std::fs::read(r.dir.path().join("app.db")).unwrap();
