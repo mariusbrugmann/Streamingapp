@@ -285,10 +285,6 @@ export async function startAddon(port = 7123, seed) {
     }
     const video = videos[inside.replace(/^\/video\//, "")];
     if (video) {
-      // The test of any other link takes longer than Play waits for a better one. Otherwise the app
-      // may find a longer version working first, and never try the short one.
-      const tests = request.headers.range === "bytes=0-1024";
-      if (addon.offersShort && tests && !inside.endsWith("short.mkv")) await sleep(1700);
       return sendVideo(request, response, video);
     }
     if (inside === "/poster.png") {
@@ -306,12 +302,13 @@ export async function startAddon(port = 7123, seed) {
       addon.heard.push(`${resource} ${action} ${id}`);
       if (addon.hangs) return undefined;
     }
-    const answer = resource ? { success: true }
+    let answer = resource ? { success: true }
       : inside.startsWith("/subtitles/") ? { subtitles } : known[inside] ?? search(inside, all);
     if (addon.offersShort && answer?.streams) {
-      answer.streams[0] = {
-        name: "Short 720p WEB-DL cached", url: `${origin}/${KEY}/video/short.mkv`,
-      };
+      const short = { name: "Short 720p WEB-DL cached", url: `${origin}/${KEY}/video/short.mkv` };
+      // Without the other 720p, which the app prefers once it knows how fast that starts.
+      const others = answer.streams.slice(1).filter((stream) => !stream.url?.endsWith("/720.mkv"));
+      answer = { streams: [short, ...others] };
     }
     response.writeHead(answer ? 200 : 404, { "Content-Type": "application/json" });
     response.end(JSON.stringify(answer ?? { error: "not found" }));

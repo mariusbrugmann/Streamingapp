@@ -15,5 +15,3 @@ for part in app updates; do
         -q "[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id // empty")
     echo "$part=$run" | tee -a "$GITHUB_OUTPUT"
 done
-# For now: the app of d0f9953 again, while only its tests change.
-{ echo key=851962ba3d9f0d7d; echo app=51829312511; echo updates=51829312511; } | tee -a "$GITHUB_OUTPUT"

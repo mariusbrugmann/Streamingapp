@@ -124,6 +124,18 @@ async fn failed_probe_drops_the_leader() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_only_link_can_be_played_although_its_test_failed() {
+    let prober = FakeProber::default();
+    prober.answer("1080p", 2000, Err(FailReason::TimedOut));
+    let addons = vec![addon("p", Tier::Primary, &fake(10, streams(&["1080p"])))];
+    let t = title_with(addons, prober, true);
+    wait_ms(10_000).await;
+    assert_eq!(now(&t.session).streams[0].candidate.probe, Probe::Failed);
+    assert_eq!(picked_name(&t.session), "1080p");
+    assert_eq!(t.prober.calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn only_direct_links_are_probed() {
     let reply = json!({"streams": [{"name": "1080p", "ytId": "abcdefghijk"}]});
     let addons = vec![addon("p", Tier::Primary, &fake(10, Ok(reply)))];

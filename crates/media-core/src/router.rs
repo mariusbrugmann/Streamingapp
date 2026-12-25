@@ -466,6 +466,8 @@ impl Worker {
             picked: streams
                 .iter()
                 .find(|r| r.is_candidate())
+                // A link that took too long to answer may still work, and the player waits longer.
+                .or_else(|| streams.iter().find(|r| r.playable && r.hidden_by.is_none()))
                 .map(|r| r.candidate.stream_id.clone()),
             streams,
         }

@@ -14,5 +14,5 @@ while ($line = [Console]::In.ReadLine()) {
     [Native.Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 30
     [Native.Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
-    [Console]::Out.WriteLine('clicked')
+    [Console]::Out.WriteLine([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
 }

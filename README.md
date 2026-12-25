@@ -103,12 +103,14 @@ To measure how quickly a tested link starts:
 cargo run --release -p player-mpv --example start_times
 ```
 
-| Measured 24 December 2026, 30 starts | Median | 95% within |
-|---|---|---|
+| Measured 25 December 2026, 30 starts of the app on Windows | Median | 95% within |
+| --- | --- | --- |
+| The addon's answer to its sources on the page | 4 ms | 5 ms |
 | Play to handing the link to the player | 0 ms | 0 ms |
-| Play to first frame | 374 ms | 377 ms |
+| Play to first picture | 443 ms | 469 ms |
+| The same beside Stremio | not compared yet | |
 
-These come from a test server on the same Linux machine, set to 100 ms latency and 50 Mbps, playing 1080p at 8 Mbps without a window. Real links and Windows have not been measured yet.
+These come from the app itself on one of GitHub's Windows computers, which has no graphics card, and a test server on the same computer, set to 100 ms latency and 50 Mbps. The films were 1080p, and the page was open for 1.5 seconds before Play. From the mouse to the screen, seen from outside, it took 630 ms there. The player alone, without a window, takes 374 ms on Linux under the same conditions. Real links have not been measured yet.
 
 [Contributing](CONTRIBUTING.md) says how changes get in, and [Making a release](docs/releasing.md) how versions come out.
 
