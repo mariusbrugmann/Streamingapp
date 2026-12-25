@@ -13,6 +13,7 @@ import {
   powershell, ready, settingsPage, slider, wake,
 } from "./drive-app.mjs";
 import { comparisonAgrees, meetsTargets } from "./measure.mjs";
+import { startProxy } from "./socks.mjs";
 import { FORMATS, KEY, SECONDS, TORRENT_NAME, startAddon } from "./test-addon.mjs";
 
 const [path, out, seed, compare] = process.argv.slice(2).map((argument) => resolve(argument));
@@ -64,6 +65,26 @@ const openFilm = async (page, name = /^Test film/) => {
   await page.getByRole("link", { name }).first().click({ timeout: 10_000 });
   await ready(button(page, /^(Play|Resume from)/)).toBeEnabled();
 };
+
+const searchFor = (page, text) =>
+  page.getByRole("searchbox", { name: "Search" }).fill(text);
+
+/** Of the film's page and of the player. */
+const sourceNamed = (page, name) => page.getByRole("list", { name: "Sources" })
+  .getByRole("listitem").filter({ hasText: name });
+/** Waits until this one plays, looking into the player's list. */
+async function playsFrom(page, name, timeout) {
+  const playing = sourceNamed(page, name).filter({ hasText: "Playing now" });
+  await expect(async () => {
+    await wake(page);
+    if (!(await playing.count())) await button(page, "Sources").click({ timeout: 1000 });
+    await expect(playing).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout });
+  await button(page, "Close").click();
+}
+
+const torrentPicture = (page) =>
+  page.waitForSelector("html.video", { state: "attached", timeout: 20_000 });
 
 const files = (folder) => readdirSync(folder, { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
@@ -139,9 +160,18 @@ try {
   });
 
   await step("finds the film by search and opens it", async () => {
-    await page.getByRole("searchbox", { name: "Search" }).fill("test film");
-    await page.getByRole("link", { name: /^Test film/ }).click({ timeout: 10_000 });
+    await searchFor(page, "test film");
+    await page.getByRole("link", { name: /^Test film/ }).first().click({ timeout: 10_000 });
     await ready(page.getByRole("heading", { level: 1, name: "Test film" })).toBeVisible();
+  });
+
+  await step("finds a film on page three of a list", async () => {
+    await searchFor(page, "numbered film 250");
+    const found = page.getByRole("link", { name: /^Numbered film 250/ });
+    await expect(found).toBeVisible({ timeout: 40_000 });
+    look("search");
+    await searchFor(page, "test film");
+    await page.getByRole("link", { name: /^Test film/ }).first().click({ timeout: 10_000 });
   });
 
   await step("shows a picture within 5 s, although the best-ranked source is dead", async () => {
@@ -292,6 +322,17 @@ try {
     const subtitles = page.getByRole("list", { name: "Subtitles, best first" });
     await ready(subtitles.getByRole("listitem")).toHaveText([/^Danish/, /^German/]);
     await close();
+  });
+
+  await step("finds titles of lists after a restart while the addon is away", async () => {
+    addon.away = true;
+    page = await launch();
+    await searchFor(page, "numbered film 250");
+    await page.getByRole("link", { name: /^Numbered film 250/ }).click({ timeout: 10_000 });
+    await ready(page.getByRole("heading", { level: 1, name: "Numbered film 250" })).toBeVisible();
+    look("detail-from-list");
+    await close();
+    addon.away = false;
   });
 
   await step("keeps the library and the filters after a restart", async () => {
@@ -465,7 +506,7 @@ try {
   await step("plays every usual format", async () => {
     page = await launch();
     for (const name of Object.keys(FORMATS)) {
-      await page.getByRole("searchbox", { name: "Search" }).fill(name);
+      await searchFor(page, name);
       await page.getByRole("link", { name: `Film in ${name}` }).first().click({ timeout: 10_000 });
       await ready(button(page, "Play")).toBeEnabled();
       await button(page, "Play").click();
@@ -477,17 +518,14 @@ try {
     await close();
   }, { goOn: true });
 
-  await step("meets the start targets", async () => {
-    page = await launch();
-    await meetsTargets(page, addon);
-    await close();
-  }, { goOn: true, minutes: 6 });
-
   const dialog = () => page.getByRole("dialog", { name: "Torrents work differently" });
-  await step("asks before the first torrent", async () => {
+  await step("asks before the first torrent, and contacts nobody until then", async () => {
     addon.offersShort = false;
     page = await launch();
     await openFilm(page, /^Shared film/);
+    await ready(sourceNamed(page, "Shared 720p")).toContainText("Not tested");
+    await sleep(3000);
+    expect(addon.torrent.asked).toBe(0);
     await button(page, "Play").click();
     await ready(dialog()).toBeVisible();
     await ready(button(dialog(), "Keep torrents off")).toBeFocused();
@@ -500,7 +538,7 @@ try {
   await step("plays and seeks a torrent", async () => {
     const pressed = Date.now();
     await button(dialog(), "Use torrents").click();
-    await page.waitForSelector("html.video", { state: "attached", timeout: 20_000 });
+    await torrentPicture(page);
     console.log(`picture after ${Date.now() - pressed} ms`);
     await moves(page, 5000);
     await button(page, "Sources").click();
@@ -513,6 +551,7 @@ try {
     console.log(`goes on ${Date.now() - jumped} ms after the jump`);
     expect(await position(page)).toBeGreaterThan(148);
     look("torrent-later");
+    expect(parts()).not.toEqual([]);
   });
 
   await step("opens no port to other computers", async () => {
@@ -529,17 +568,31 @@ try {
     const during = await uploaded();
     await page.keyboard.press("Escape");
     await ready(button(page, /^(Play|Resume from)/)).toBeVisible();
+    // The page can test it once more, which takes a small part of it.
     const stopped = await uploaded();
+    let after = stopped;
+    await expect.poll(async () => {
+      const last = after;
+      after = await uploaded();
+      return after - last;
+    }, { timeout: 12_000 }).toBe(0);
     await sleep(3000);
-    const after = await uploaded();
-    console.log(`uploaded: ${[before, during, stopped, after].join(", ")}`);
+    const later = await uploaded();
+    console.log(`uploaded: ${[before, during, stopped, after, later].join(", ")}`);
     expect(during).toBeGreaterThan(before);
-    expect(after).toBe(stopped);
+    expect(later).toBe(after);
+    expect(after - stopped).toBeLessThan(10_000_000);
+  });
+
+  await step("leaves no torrent data after stopping", async () => {
+    await home(page);
+    await expect.poll(parts, { timeout: 15_000 }).toEqual([]);
+    await openFilm(page, /^Shared film/);
   });
 
   await step("closes within 2 s during a torrent", async () => {
     await button(page, /^(Play|Resume from)/).click();
-    await page.waitForSelector("html.video", { state: "attached", timeout: 20_000 });
+    await torrentPicture(page);
     await expect(dialog()).toHaveCount(0);
     await close();
     expect(parts()).toEqual([]);
@@ -550,11 +603,128 @@ try {
     await ready.poll(parts).toEqual([]);
     await openFilm(page, /^Shared film/);
     await button(page, /^(Play|Resume from)/).click();
-    await page.waitForSelector("html.video", { state: "attached", timeout: 20_000 });
+    await torrentPicture(page);
     await expect(dialog()).toHaveCount(0);
     await page.keyboard.press("Escape");
     await close();
   });
+
+  await step("tests a torrent before Play, and starts from the test", async () => {
+    page = await launch();
+    await openFilm(page, /^Shared film/);
+    await expect(sourceNamed(page, "Shared 720p")).toContainText("Slow, 1 person has it", { timeout: 20_000 });
+    look("torrent-tested");
+    const pressed = Date.now();
+    await button(page, /^(Play|Resume from)/).click();
+    await torrentPicture(page);
+    console.log(`picture ${Date.now() - pressed} ms after Play`);
+    await page.keyboard.press("Escape");
+  });
+
+  await step("goes from a link that is gone to a torrent, at the same place", async () => {
+    await openFilm(page, /^Film with both/);
+    await ready(sourceNamed(page, "Linked 1080p")).toContainText("Fast");
+    await button(page, "Play").click();
+    await picture(page);
+    await playsFrom(page, "Linked 1080p", 10_000);
+    addon.takeLinkAway();
+    await seek(page, 150);
+    const lost = Date.now();
+    await playsFrom(page, "Shared 720p", 40_000);
+    await moves(page, 20_000);
+    console.log(`the torrent plays ${Date.now() - lost} ms later, at ${await position(page)} s`);
+    expect(Math.abs((await position(page)) - 150)).toBeLessThan(20);
+    look("link-to-torrent");
+    await page.keyboard.press("Escape");
+    addon.linkIsGone = false;
+  }, { goOn: true });
+
+  await step("plays torrents through the proxy only", async () => {
+    if (app.child.exitCode !== null) page = await launch();
+    addon.linkIsGone = false;
+    const proxy = await startProxy();
+    await settingsPage(page);
+    const torrents = page.getByRole("region", { name: "Torrents" });
+    await button(torrents, "Set up a proxy").click();
+    const form = page.getByRole("dialog", { name: "Proxy for torrents" });
+    await form.getByLabel("Address").fill("127.0.0.1");
+    await form.getByLabel("Port").fill(String(proxy.port));
+    await button(form, "Save and test").click();
+    await ready(torrents.getByText("It works.", { exact: false })).toBeVisible();
+    look("proxy");
+    await openFilm(page, /^Shared film/);
+    await button(page, /^(Play|Resume from)/).click();
+    await torrentPicture(page);
+    await moves(page, 10_000);
+    const tracker = new URL(addon.torrent.tracker).host;
+    console.log(`the proxy was asked ${proxy.asked.length} times`);
+    expect(proxy.asked).toContain(tracker);
+    // The other one is who has the film.
+    expect(new Set(proxy.asked).size).toBeGreaterThan(1);
+    await page.keyboard.press("Escape");
+    await home(page);
+
+    proxy.stop();
+    await sleep(6000);
+    const { asked } = addon.torrent;
+    const sent = await uploaded();
+    await openFilm(page, /^Shared film/);
+    await button(page, /^(Play|Resume from)/).click();
+    await sleep(8000);
+    await expect(page.locator("html.video")).toHaveCount(0);
+    look("proxy-gone");
+    expect(await uploaded()).toBe(sent);
+    expect(addon.torrent.asked).toBe(asked);
+    await page.keyboard.press("Escape");
+    await settingsPage(page);
+    await button(torrents, "Remove the proxy").click();
+    await ready(torrents.getByText("Torrents use your own connection.")).toBeVisible();
+    await close();
+  }, { goOn: true });
+
+  await step("meets the start targets, while torrents are tested and lists are read", async () => {
+    page = await launch();
+    addon.timedTorrents = true;
+    await installAddon(page, addon.address.replace("/manifest.json", "/many/manifest.json"), "Many lists");
+    const read = addon.pagesRead;
+    await meetsTargets(page, addon);
+    console.log(`${addon.pagesRead - read} pages of lists were read meanwhile`);
+    expect(addon.pagesRead - read).toBeGreaterThan(50);
+    await close();
+  }, { goOn: true, minutes: 6 });
+
+  await step("goes from a torrent that nobody has any more to a link", async () => {
+    page = await launch();
+    await settingsPage(page);
+    // Then the torrent comes first, although it is the slower one.
+    await page.getByLabel("Usual quality").selectOption("720p");
+    await openFilm(page, /^Film with both/);
+    await button(page, /^(Play|Resume from)/).click();
+    await torrentPicture(page);
+    await playsFrom(page, "Shared 720p", 10_000);
+    addon.torrent.stop();
+    await seek(page, 180);
+    const lost = Date.now();
+    await playsFrom(page, "Linked 1080p", 40_000);
+    await moves(page, 10_000);
+    console.log(`the link plays ${Date.now() - lost} ms later, at ${await position(page)} s`);
+    expect(Math.abs((await position(page)) - 180)).toBeLessThan(15);
+    look("torrent-to-link");
+    await close();
+  }, { goOn: true });
+
+  await step("says which parts it has, and that this copy cannot update", async () => {
+    page = await launch();
+    await settingsPage(page);
+    const updates = page.getByRole("region", { name: "Updates" });
+    await ready(updates.getByRole("status")).toHaveText("This copy of the app cannot update itself.");
+    await ready(updates.getByText("9.1.0", { exact: true })).toBeVisible();
+    await ready(updates.getByText(/^mpv/)).toBeVisible();
+    await expect(updates.getByRole("button")).toHaveCount(0);
+    await updates.scrollIntoViewIfNeeded();
+    look("updates");
+    await close();
+  }, { goOn: true });
 
   await step("exports a profile and the log without private parts", async () => {
     page = await launch();

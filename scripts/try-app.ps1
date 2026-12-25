@@ -1,9 +1,10 @@
-# Runs one of the two tests of the real app on a GitHub computer: "installer" or "app". The folder
-# holds setup/, unzipped/ and seed.exe. "installer" also needs updates/ beside it.
-param([Parameter(Mandatory)] [string] $Build, [Parameter(Mandatory)] [ValidateSet('installer', 'app')] [string] $Part)
+# Runs one of the tests of the real app on a GitHub computer: "installer", "app" or "real-torrent".
+# The folder holds setup/, unzipped/ and seed.exe. "installer" also needs updates/ beside it, and
+# "real-torrent" a magnet link in the variable MAGNET.
+param([Parameter(Mandatory)] [string] $Build, [Parameter(Mandatory)] [ValidateSet('installer', 'app', 'real-torrent')] [string] $Part)
 $ErrorActionPreference = 'Stop'
 
-if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+if ($Part -ne 'real-torrent' -and -not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
     choco install ffmpeg -y --no-progress | Out-Null
 }
 # Run as an administrator, as here, the web view ignores the variable the tests set.
@@ -16,6 +17,11 @@ $setup = (Get-Item $Build/setup/*-setup.exe).FullName
 
 if ($Part -eq 'installer') {
     node scripts/smoke-installer.mjs $setup $Build/unzipped/streamingapp.exe screenshots updates
+    exit $LASTEXITCODE
+}
+
+if ($Part -eq 'real-torrent') {
+    node scripts/real-torrent.mjs $Build/unzipped/streamingapp.exe screenshots
     exit $LASTEXITCODE
 }
 

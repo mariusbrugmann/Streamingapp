@@ -104,7 +104,7 @@ try {
   await step("the unzipped app leaves an addon and a place in a film", async () => {
     await installAddon(page, addon.address);
     await page.getByRole("searchbox", { name: "Search" }).fill("test film");
-    await page.getByRole("link", { name: /^Test film/ }).click({ timeout: 10_000 });
+    await page.getByRole("link", { name: /^Test film/ }).first().click({ timeout: 10_000 });
     await ready(button(page, "Play")).toBeEnabled();
     await button(page, "Play").click();
     await picture(page);

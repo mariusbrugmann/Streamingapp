@@ -1,0 +1,49 @@
+# Tries a torrent from the internet in the app. Only for something openly licensed: the computer
+# that runs this shares it with others while it plays.
+name: Real torrent
+on:
+  workflow_dispatch:
+    inputs:
+      magnet:
+        description: Magnet link of an openly licensed film, which you choose
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  play:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - id: have
+        shell: bash
+        run: |
+          bash scripts/find-app.sh
+          if ! grep -q '^app=.' "$GITHUB_OUTPUT"; then
+            echo "::error::Run the workflow \"Windows app\" for this branch first."
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-${{ steps.have.outputs.key }}
+          run-id: ${{ steps.have.outputs.app }}
+          github-token: ${{ github.token }}
+          path: build
+      - run: ./scripts/try-app.ps1 build real-torrent
+        env:
+          MAGNET: ${{ inputs.magnet }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-real-torrent
+          path: screenshots
+          if-no-files-found: ignore
