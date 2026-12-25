@@ -18,7 +18,7 @@ function wire(answer: Answer) {
         return { type: "snapshot", snapshot: {
           addons: [], catalogs: [], player: idlePlayer, library: [], continueWatching: [],
           filters: noFilters, settings: newSettings, profiles: [],
-          about: { version: "1", playerVersion: "2" }, receivedLink: null,
+          about: { version: "1", playerVersion: "2" }, receivedLink: null, update: { type: "none" },
         } };
       }
       return answer(command);
@@ -194,7 +194,7 @@ test("a reset forgets everything, whatever the first answer says", async () => {
   say({ type: "reset", snapshot: {
     addons: [], catalogs: [], player: player(null, 8), library: [], continueWatching: [],
     filters: noFilters, settings: newSettings, profiles: [], about,
-    receivedLink: null,
+    receivedLink: null, update: { type: "none" },
   } });
   await new Promise((done) => setTimeout(done));
   const state = client.state();

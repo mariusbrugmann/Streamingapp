@@ -6,6 +6,7 @@ import { Dialog } from "../parts/Dialog.tsx";
 import { InstallDialog } from "../parts/InstallDialog.tsx";
 import { Notice } from "../parts/Notice.tsx";
 import { kindName, supplies, wantsToKnow, warningText } from "../format.ts";
+import { paths } from "../router.ts";
 import { attempt, useApp, useClient } from "../state.ts";
 
 export function Addons() {
@@ -119,7 +120,7 @@ export function Addons() {
   );
 }
 
-/** Addons whose links did not come with an imported profile. */
+/** Addons whose links did not come with an imported profile, or could not be read. */
 function Missing({ items, add }: { items: MissingItem[]; add: () => void }) {
   const client = useClient();
   const dismiss = async ({ addonId }: MissingItem) => {
@@ -134,12 +135,13 @@ function Missing({ items, add }: { items: MissingItem[]; add: () => void }) {
     <section className="missing">
       <h2 id={id}>To add again</h2>
       <p className="dim">
-        The links of these addons did not come with the profile. Their settings return once you add
-        them.
+        The links of these addons did not come with the profile, or Windows can no longer open them.
+        Their settings return once you add them.
       </p>
       <ul aria-labelledby={id}>
-        {items.map((item) => (
-          <li key={item.addonId}>
+        {items.map((item, at) => (
+          // One addon can be missing twice, with different settings.
+          <li key={`${item.addonId} ${at}`}>
             <span>{item.name}</span>
             <button type="button" aria-label={`Add ${item.name}`} onClick={add}>Add</button>
             <button
@@ -215,6 +217,13 @@ function Card({ addon, first, last, move, remove }: {
           </p>
         )}
         {wanted && <p>If you allow it, this addon can be told {wanted}.</p>}
+        {addon.lists.map(({ kind, id, name: list }) => (
+          <p key={`${kind}/${id}`}>
+            <a href={`#${paths.addonList(installId, kind, id)}`} data-focus={`${installId}/${kind}/${id}`}>
+              Addons it lists{addon.lists.length > 1 && `: ${list}`}
+            </a>
+          </p>
+        ))}
         {addon.warnings.map((warning) => (
           <p key={warning} className="bad">{warningText(warning)}</p>
         ))}

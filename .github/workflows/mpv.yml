@@ -1,0 +1,64 @@
+# Builds libmpv for Windows, and packs the source it was built from. Both are kept for 90 days
+# under a name made from third-party/mpv, so other workflows find the right ones.
+name: mpv
+on:
+  workflow_dispatch:
+  # From the workflows that need it.
+  workflow_call:
+    inputs:
+      fresh:
+        description: Build it even if there is one
+        type: boolean
+        default: false
+    outputs:
+      key:
+        value: ${{ jobs.build.outputs.key }}
+      run:
+        value: ${{ jobs.build.outputs.run }}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      key: ${{ steps.have.outputs.key }}
+      run: ${{ steps.have.outputs.run || github.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Look for one that is built already
+        id: have
+        run: bash scripts/find-mpv.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRESH: ${{ inputs.fresh }}
+      - name: Install the tools
+        if: steps.have.outputs.run == ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix ninja-build nasm cmake pkgconf xz-utils
+          pip install --break-system-packages meson==1.10.0
+      - name: Get the sources
+        if: steps.have.outputs.run == ''
+        run: third-party/mpv/build.sh fetch
+      # Without a network, so that an incomplete archive is noticed.
+      - name: Build
+        if: steps.have.outputs.run == ''
+        run: |
+          sudo unshare -n -- sudo -u "$USER" env "PATH=$PATH" third-party/mpv/build.sh build
+          cat libmpv/build-details.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.have.outputs.run == ''
+        with:
+          name: libmpv-${{ steps.have.outputs.key }}
+          path: libmpv
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.have.outputs.run == ''
+        with:
+          name: mpv-source-${{ steps.have.outputs.key }}
+          path: mpv-source.tar.xz
+          compression-level: 0
+          if-no-files-found: error

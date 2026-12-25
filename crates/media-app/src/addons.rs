@@ -1,30 +1,45 @@
 //! Installing, changing and removing addons.
 
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
 use media_core::{
+    addon_list::{self, ListedAddon},
     input::{AddonInput, parse_input},
     manifest::Manifest,
     ranking::Filters,
     registry::{AddonPatch, InstalledAddon, Registry, RegistryError},
-    transport::{HttpTransport, SnippetTransport, Transport, TransportError},
+    transport::{HttpTransport, Request, SnippetTransport, Transport, TransportError},
 };
 use url::Url;
 
 use crate::{
     Emit,
     api::{
-        AddonChange, AddonItem, AppError, AppEvent, CatalogInfo, ConfigTarget, ErrorCode, Health,
-        Inspection, ProfileItem, Reply, Warning,
+        AddonChange, AddonItem, AddonListInfo, AddonTarget, AppError, AppEvent, CatalogInfo,
+        ConfigTarget, ErrorCode, Health, Inspection, ListedItem, ProfileItem, Reply, Warning,
     },
     era::Era,
     lock,
     text::{clean, image, is_clean},
 };
+
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many lists stay known, so that something in them can still be installed.
+const LISTS: usize = 4;
+
+/// A list that an addon supplied. Its addresses can hold private keys, so they stay here.
+struct List {
+    id: String,
+    from: String,
+    addons: Vec<ListedAddon>,
+}
 
 pub struct Addons {
     pub registry: Registry,
@@ -36,6 +51,9 @@ pub struct Addons {
     health: Mutex<HashMap<String, Health>>,
     /// Held while reading and sending the list, so that an older one never comes last.
     sending: Mutex<()>,
+    /// The newest last.
+    lists: Mutex<VecDeque<List>>,
+    lists_so_far: AtomicU64,
 }
 
 impl Addons {
@@ -54,6 +72,8 @@ impl Addons {
             era,
             health: Mutex::default(),
             sending: Mutex::default(),
+            lists: Mutex::default(),
+            lists_so_far: AtomicU64::default(),
         }
     }
 
@@ -124,8 +144,74 @@ impl Addons {
         Ok(self.registry.meta_candidates(kind, id)?)
     }
 
-    pub async fn inspect(&self, text: &str) -> Result<Reply, AppError> {
-        let input = parse_input(text)?;
+    /// One of the lists of addons that an addon supplies.
+    pub async fn list(&self, install_id: &str, kind: &str, id: &str) -> Result<Reply, AppError> {
+        let addon = self.find(install_id)?;
+        let offered = &addon.manifest.addon_catalogs;
+        if !offered.iter().any(|c| c.kind == kind && c.id == id) {
+            let message = "This addon no longer has that list.";
+            return Err(AppError::new(ErrorCode::NotFound, message));
+        }
+        let since = self.era.now();
+        let transport = self.transport(&addon.input);
+        let request = Request::new("addon_catalog", kind, id);
+        let answer = tokio::time::timeout(LIST_TIMEOUT, transport.get(&request)).await;
+        let addons = addon_list::parse(&answer.map_err(|_| TransportError::Timeout)??.body);
+
+        let mut items = Vec::with_capacity(addons.len());
+        for ListedAddon { address, manifest } in &addons {
+            let input = AddonInput::Url(address.clone());
+            items.push(ListedItem {
+                name: clean(&manifest.name, 200),
+                version: clean(&manifest.version, 50),
+                description: clean(&manifest.description, 5000),
+                display_url: address.redacted(),
+                resources: resources(manifest),
+                types: types(manifest),
+                warnings: warnings(&input, manifest),
+                installed_as: self.registry.find(&input)?,
+            });
+        }
+        let list_id = self
+            .lists_so_far
+            .fetch_add(1, Ordering::Relaxed)
+            .to_string();
+        let _held = self.era.hold(since)?;
+        let mut lists = lock(&self.lists);
+        lists.push_back(List {
+            id: list_id.clone(),
+            from: install_id.to_owned(),
+            addons,
+        });
+        if lists.len() > LISTS {
+            lists.pop_front();
+        }
+        Ok(Reply::AddonList { list_id, items })
+    }
+
+    pub fn forget_lists(&self) {
+        lock(&self.lists).clear();
+    }
+
+    fn listed(&self, list_id: &str, index: u32) -> Result<AddonInput, AppError> {
+        let lists = lock(&self.lists);
+        let addon = lists
+            .iter()
+            .find(|list| list.id == list_id)
+            .and_then(|list| list.addons.get(usize::try_from(index).ok()?))
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound, "Open the list again."))?;
+        Ok(AddonInput::Url(addon.address.clone()))
+    }
+
+    fn input(&self, target: &AddonTarget) -> Result<AddonInput, AppError> {
+        match target {
+            AddonTarget::Text { text } => Ok(parse_input(text)?),
+            AddonTarget::Listed { list_id, index } => self.listed(list_id, *index),
+        }
+    }
+
+    pub async fn inspect(&self, target: AddonTarget) -> Result<Reply, AppError> {
+        let input = self.input(&target)?;
         let manifest = self.transport(&input).manifest().await?;
         Ok(Reply::Inspection {
             inspection: Inspection {
@@ -143,8 +229,8 @@ impl Addons {
         })
     }
 
-    pub async fn install(&self, text: &str) -> Result<Reply, AppError> {
-        let input = parse_input(text)?;
+    pub async fn install(&self, target: AddonTarget) -> Result<Reply, AppError> {
+        let input = self.input(&target)?;
         if self.registry.find(&input)?.is_some() {
             // Said even when the addon cannot be reached right now.
             return Err(RegistryError::AlreadyInstalled(String::new()).into());
@@ -202,6 +288,7 @@ impl Addons {
         let input = match target {
             ConfigTarget::Installed { install_id } => self.find(&install_id)?.input,
             ConfigTarget::Text { text } => parse_input(&text)?,
+            ConfigTarget::Listed { list_id, index } => self.listed(&list_id, index)?,
         };
         let AddonInput::Url(address) = input else {
             return Err(AppError::new(
@@ -241,6 +328,7 @@ impl Addons {
     pub fn remove(&self, install_id: &str) -> Result<Reply, AppError> {
         self.registry.remove(install_id)?;
         lock(&self.health).remove(install_id);
+        lock(&self.lists).retain(|list| list.from != install_id);
         self.changed()?;
         Ok(Reply::Done)
     }
@@ -311,7 +399,23 @@ fn item(addon: &InstalledAddon, health: Health, pinned_for_meta: bool) -> AddonI
         allow_probe: addon.allow_probe,
         share_playback: addon.share_playback,
         share_library: addon.share_library,
+        lists: lists(manifest),
     }
+}
+
+/// Those that can be asked for, each once.
+fn lists(manifest: &Manifest) -> Vec<AddonListInfo> {
+    let mut seen = HashSet::new();
+    let found = manifest
+        .addon_catalogs
+        .iter()
+        .filter(|list| is_clean(&list.kind) && seen.insert((&list.kind, &list.id)));
+    let info = found.map(|list| AddonListInfo {
+        kind: list.kind.clone(),
+        id: list.id.clone(),
+        name: clean(&list.name, 200),
+    });
+    info.collect()
 }
 
 fn display_url(input: &AddonInput) -> Option<String> {

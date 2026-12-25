@@ -122,10 +122,16 @@ pub enum Command {
     GetSnapshot,
     /// Shows what an addon offers without saving anything.
     InspectAddon {
-        text: String,
+        target: AddonTarget,
     },
     InstallAddon {
-        text: String,
+        target: AddonTarget,
+    },
+    /// Asks an addon for one of the lists in [`AddonItem::lists`].
+    GetAddonList {
+        install_id: String,
+        kind: String,
+        id: String,
     },
     /// This and the next three switch to the profile that they make or name.
     CreateProfile {
@@ -269,6 +275,14 @@ pub enum Command {
     ExportLog,
     /// The user has seen the link that arrived from the browser.
     DismissLink,
+    /// Asks for a newer version of the app. The answer is in the state when this is done.
+    CheckForUpdate,
+    /// Downloads the version that is available, stops playback, and then the app restarts.
+    InstallUpdate,
+    /// The user does not want it now.
+    DismissUpdate,
+    /// The licences of everything the app contains.
+    GetNotices,
     /// Starts collecting sources.
     OpenStreamSession {
         meta_kind: String,
@@ -363,6 +377,22 @@ pub enum Command {
 pub enum ConfigTarget {
     Installed { install_id: String },
     Text { text: String },
+    Listed { list_id: String, index: u32 },
+}
+
+/// An addon that is not installed yet.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "api.ts")]
+pub enum AddonTarget {
+    /// What the user pasted.
+    Text { text: String },
+    /// Its place in the answer to `getAddonList`.
+    Listed { list_id: String, index: u32 },
 }
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -444,6 +474,14 @@ pub enum Reply {
     },
     TitleState {
         state: TitleState,
+    },
+    AddonList {
+        /// Only the last few lists are known, and only until the app closes.
+        list_id: String,
+        items: Vec<ListedItem>,
+    },
+    Notices {
+        items: Vec<Notice>,
     },
     /// The name of the file in the Downloads folder.
     SavedFile {
@@ -576,6 +614,41 @@ pub enum AppEvent {
     SettingsChanged {
         settings: Settings,
     },
+    UpdateChanged {
+        state: UpdateState,
+    },
+}
+
+/// What is known about a newer version of the app.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "api.ts")]
+pub enum UpdateState {
+    #[default]
+    None,
+    Checking,
+    /// The notes are plain text.
+    Available {
+        version: String,
+        notes: String,
+    },
+    Downloading {
+        version: String,
+        /// `null` while the size is unknown.
+        percent: Option<u8>,
+    },
+    /// The app is about to close and install it.
+    Ready {
+        version: String,
+    },
+    Failed {
+        version: String,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -595,6 +668,7 @@ pub struct AppSnapshot {
     pub about: About,
     /// A link to an addon that was opened in the browser, until it is dismissed.
     pub received_link: Option<String>,
+    pub update: UpdateState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -605,8 +679,21 @@ pub struct About {
     pub player_version: String,
 }
 
+/// One part of the app that others made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct Notice {
+    pub name: String,
+    pub version: String,
+    pub licence: String,
+    pub address: String,
+    /// All that has to be passed on with it.
+    pub text: String,
+}
+
 /// What the user set for the whole app, whatever the profile.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export_to = "api.ts")]
 pub struct Settings {
@@ -616,6 +703,21 @@ pub struct Settings {
     pub torrents: TorrentSettings,
     /// Whether `stremio://` links in the browser open this app.
     pub open_stremio_links: bool,
+    /// Whether the app asks for new versions of itself once a day.
+    pub look_for_updates: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            playback: PlaybackSettings::default(),
+            languages: LanguageSettings::default(),
+            subtitle_style: SubtitleStyle::default(),
+            torrents: TorrentSettings::default(),
+            open_stremio_links: false,
+            look_for_updates: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1009,6 +1111,33 @@ pub struct AddonItem {
     pub allow_probe: bool,
     pub share_playback: bool,
     pub share_library: bool,
+    /// Lists of other addons that it supplies.
+    pub lists: Vec<AddonListInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct AddonListInfo {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+}
+
+/// An addon as another addon describes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct ListedItem {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub display_url: String,
+    pub resources: Vec<String>,
+    pub types: Vec<String>,
+    pub warnings: Vec<Warning>,
+    /// Its place in the user's addons, when it is one of them.
+    pub installed_as: Option<String>,
 }
 
 /// `"auto"`, `"lower"` or the number of lines.

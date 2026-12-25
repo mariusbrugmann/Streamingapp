@@ -2,14 +2,17 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { InstallDialog } from "./parts/InstallDialog.tsx";
 import { Menu } from "./parts/Menu.tsx";
 import { Notice } from "./parts/Notice.tsx";
+import { UpdateBar } from "./parts/UpdateBar.tsx";
 import { moveWithArrows } from "./parts/arrows.ts";
 import { useRestoredPage } from "./restore.ts";
 import { go, paths, replace, usePlace, type Route } from "./router.ts";
+import { AddonList } from "./screens/AddonList.tsx";
 import { Addons } from "./screens/Addons.tsx";
 import { Detail } from "./screens/Detail.tsx";
 import { Discover } from "./screens/Discover.tsx";
 import { Home } from "./screens/Home.tsx";
 import { Library } from "./screens/Library.tsx";
+import { Notices } from "./screens/Notices.tsx";
 import { Player } from "./screens/Player.tsx";
 import { Profiles } from "./screens/Profiles.tsx";
 import { Search } from "./screens/Search.tsx";
@@ -54,14 +57,15 @@ export function App({ extra }: {
             <Link to="/" now={route.page === "home"}>Home</Link>
             <Link to="/discover" now={route.page === "discover"}>Discover</Link>
             <Link to="/library" now={route.page === "library"}>Library</Link>
-            <Link to="/addons" now={route.page === "addons" || route.page === "profiles"}>Addons</Link>
-            <Link to="/settings" now={route.page === "settings"}>Settings</Link>
+            <Link to="/addons" now={["addons", "addonList", "profiles"].includes(route.page)}>Addons</Link>
+            <Link to="/settings" now={route.page === "settings" || route.page === "notices"}>Settings</Link>
           </nav>
           <SearchBox route={route} />
           <ProfileMenu />
           {extra}
         </header>
       )}
+      {!WATCHING.includes(route.page) && <UpdateBar />}
       <main ref={page} tabIndex={-1} onKeyDown={moveWithArrows} className={route.page}>
         {ready && (
           // A title belongs to the addons that were asked, so another profile opens it anew.
@@ -82,8 +86,10 @@ function Screen({ route }: { route: Route }) {
     case "title": return <Detail {...route} />;
     case "library": return <Library />;
     case "addons": return <Addons />;
+    case "addonList": return <AddonList {...route} />;
     case "profiles": return <Profiles />;
     case "settings": return <Settings />;
+    case "notices": return <Notices />;
     case "player": return <Player />;
     case "youtube": return <YouTube {...route} />;
   }

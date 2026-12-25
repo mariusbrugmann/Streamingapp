@@ -1,5 +1,6 @@
 //! Installed addons, stored in SQLite with their addresses encrypted.
 
+mod lost;
 mod profiles;
 
 pub(crate) use profiles::LONGEST_NAME;
@@ -11,7 +12,7 @@ use std::{
 };
 
 use hmac::{Hmac, KeyInit, Mac};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
@@ -84,6 +85,13 @@ impl Tier {
             Tier::Backup => "backup",
         }
     }
+
+    fn read(text: &str) -> Tier {
+        match text == Tier::Backup.as_str() {
+            true => Tier::Backup,
+            false => Tier::Primary,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -131,16 +139,31 @@ pub struct Registry {
     db: Database,
     secrets: Arc<dyn SecretBox>,
     hash_key: Vec<u8>,
+    lost: usize,
 }
 
 impl Registry {
     pub fn new(db: Database, secrets: Arc<dyn SecretBox>) -> Result<Registry, RegistryError> {
-        let hash_key = load_hash_key(&db.lock(), secrets.as_ref())?;
+        let (hash_key, lost) = {
+            let mut db = db.lock();
+            // Immediate, so two copies of the app starting together end up with one key.
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let lost = lost::recover(&tx, secrets.as_ref())?;
+            let hash_key = lost::hash_key(&tx, secrets.as_ref())?;
+            tx.commit()?;
+            (hash_key, lost)
+        };
         Ok(Registry {
             db,
             secrets,
             hash_key,
+            lost,
         })
+    }
+
+    /// How many addons could not be read at the start. Their profiles now wait for them.
+    pub fn lost(&self) -> usize {
+        self.lost
     }
 
     /// Adds it to the active profile. If the profile was waiting for this addon, it gets the
@@ -438,30 +461,17 @@ impl Registry {
 
     /// Recognises a repeated address without storing it in readable form.
     fn hash(&self, text: &str) -> Vec<u8> {
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.hash_key).expect("HMAC accepts any key length");
-        mac.update(text.as_bytes());
-        mac.finalize().into_bytes().to_vec()
+        hash(&self.hash_key, text)
     }
 
     fn read_addon(&self, row: &Row<'_>) -> Result<InstalledAddon, RegistryError> {
-        let plain = self.secrets.open(&row.get::<_, Vec<u8>>(1)?)?;
-        let input = match serde_json::from_slice(&plain).map_err(|_| SecretError)? {
-            StoredInput::Url(url) => {
-                AddonInput::Url(AddonUrl::parse(&url).map_err(|_| SecretError)?)
-            }
-            StoredInput::Snippet(snippet) => AddonInput::Snippet(snippet),
-        };
+        let input = read_input(self.secrets.as_ref(), &row.get::<_, Vec<u8>>(1)?)?;
         Ok(InstalledAddon {
             install_id: row.get(0)?,
             input,
             manifest: from_json(&row.get::<_, String>(2)?)?,
             enabled: row.get(3)?,
-            tier: if row.get::<_, String>(4)? == Tier::Backup.as_str() {
-                Tier::Backup
-            } else {
-                Tier::Primary
-            },
+            tier: Tier::read(&row.get::<_, String>(4)?),
             order: row.get(5)?,
             timeout: Duration::from_millis(row.get::<_, u32>(6)?.into()),
             allow_probe: row.get(7)?,
@@ -471,25 +481,22 @@ impl Registry {
     }
 }
 
-fn load_hash_key(db: &Connection, secrets: &dyn SecretBox) -> Result<Vec<u8>, RegistryError> {
-    let saved = || {
-        db.query_row(
-            "SELECT value FROM settings WHERE name = 'hash_key'",
-            [],
-            |row| row.get::<_, Vec<u8>>(0),
-        )
-        .optional()
-    };
-    if saved()?.is_none() {
-        let mut key = vec![0; 32];
-        getrandom::fill(&mut key).map_err(|_| SecretError)?;
-        // Another copy of the app may save its key first; both must then use that one.
-        db.execute(
-            "INSERT OR IGNORE INTO settings (name, value) VALUES ('hash_key', ?)",
-            [secrets.seal(&key)?],
-        )?;
-    }
-    Ok(secrets.open(&saved()?.ok_or(SecretError)?)?)
+fn hash(key: &[u8], text: &str) -> Vec<u8> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(text.as_bytes());
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn read_input(secrets: &dyn SecretBox, sealed: &[u8]) -> Result<AddonInput, SecretError> {
+    let plain = secrets.open(sealed)?;
+    Ok(
+        match serde_json::from_slice(&plain).map_err(|_| SecretError)? {
+            StoredInput::Url(url) => {
+                AddonInput::Url(AddonUrl::parse(&url).map_err(|_| SecretError)?)
+            }
+            StoredInput::Snippet(snippet) => AddonInput::Snippet(snippet),
+        },
+    )
 }
 
 pub(crate) fn check_timeout(timeout: Duration) -> Result<(), RegistryError> {

@@ -670,7 +670,7 @@ async fn clearing_does_not_interrupt() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_full_disk_has_a_reason() {
+async fn a_disk_that_cannot_be_written_has_a_reason() {
     let setup = film_setup().await;
     let opened = setup.open().await;
     let mut response = get(&opened, None).await;
@@ -690,7 +690,7 @@ async fn a_full_disk_has_a_reason() {
     std::fs::write(setup.stored(), "").unwrap();
     setup.engine.clear().await;
     let result = within(10, setup.engine.open(&setup.request())).await;
-    assert_eq!(result.err(), Some(FailReason::DiskFull));
+    assert_eq!(result.err(), Some(FailReason::DiskFault));
 }
 
 #[tokio::test(flavor = "multi_thread")]

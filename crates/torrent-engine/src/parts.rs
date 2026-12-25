@@ -7,7 +7,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -16,6 +16,7 @@ use librqbit::{
     ManagedTorrentShared, TorrentMetadata,
     storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage},
 };
+use media_core::player::FailReason;
 use tokio_util::sync::CancellationToken;
 
 pub const PART: u64 = 16 << 20;
@@ -35,6 +36,7 @@ struct Shared {
     files: Mutex<Files>,
     used: AtomicU64,
     failed: CancellationToken,
+    fault: OnceLock<FailReason>,
 }
 
 #[derive(Default)]
@@ -52,6 +54,7 @@ impl Parts {
             files: Mutex::default(),
             used: AtomicU64::new(0),
             failed: CancellationToken::new(),
+            fault: OnceLock::new(),
         }))
     }
 
@@ -67,6 +70,20 @@ impl Parts {
     /// Cancelled once something could not be written.
     pub fn failed(&self) -> &CancellationToken {
         &self.0.failed
+    }
+
+    /// What was wrong with the disk, if anything.
+    pub fn fault(&self) -> Option<FailReason> {
+        self.0.fault.get().copied()
+    }
+
+    /// Nothing more can be written, for this reason. Only the first one counts.
+    pub fn fail(&self, e: &io::Error) {
+        let _ = self.0.fault.set(match e.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => FailReason::DiskFull,
+            _ => FailReason::DiskFault,
+        });
+        self.0.failed.cancel();
     }
 
     /// Later writes fail. What cannot be removed now is left in the folder.
@@ -128,7 +145,7 @@ fn split(offset: u64, len: usize) -> impl Iterator<Item = (u64, u64, usize)> {
 impl TorrentStorage for Parts {
     fn init(&mut self, _: &ManagedTorrentShared, _: &TorrentMetadata) -> anyhow::Result<()> {
         let created = std::fs::create_dir_all(&self.0.folder);
-        Ok(created.inspect_err(|_| self.0.failed.cancel())?)
+        Ok(created.inspect_err(|e| self.fail(e))?)
     }
 
     fn pread_exact(&self, file: usize, offset: u64, mut buf: &mut [u8]) -> anyhow::Result<()> {
@@ -148,7 +165,7 @@ impl TorrentStorage for Parts {
                 .and_then(|file| write_at(&file, now, at));
             if let Err(e) = written {
                 if !lock(&self.0.files).deleted {
-                    self.0.failed.cancel();
+                    self.fail(&e);
                 }
                 return Err(e.into());
             }
@@ -274,7 +291,32 @@ mod tests {
     }
 
     #[test]
-    fn remembers_that_the_disk_was_full() {
+    fn says_what_was_wrong_with_the_disk() {
+        for (kind, reason) in [
+            (io::ErrorKind::StorageFull, FailReason::DiskFull),
+            (io::ErrorKind::QuotaExceeded, FailReason::DiskFull),
+            (io::ErrorKind::PermissionDenied, FailReason::DiskFault),
+        ] {
+            let (_dir, parts) = parts();
+            assert_eq!(parts.fault(), None);
+            parts.fail(&kind.into());
+            // What follows from the first fault says less about it.
+            parts.fail(&io::ErrorKind::NotFound.into());
+            assert_eq!(parts.fault(), Some(reason));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn notices_a_full_disk() {
+        let (_dir, parts) = parts();
+        std::os::unix::fs::symlink("/dev/full", parts.folder().join("0-0")).unwrap();
+        assert!(parts.pwrite_all(0, 0, &[1]).is_err());
+        assert_eq!(parts.fault(), Some(FailReason::DiskFull));
+    }
+
+    #[test]
+    fn remembers_that_it_could_not_write() {
         let (_dir, parts) = parts();
         std::fs::remove_dir(parts.folder()).unwrap();
         std::fs::write(parts.folder(), "not a folder").unwrap();

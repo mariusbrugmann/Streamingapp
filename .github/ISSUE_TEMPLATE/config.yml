@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security fault
+    url: https://github.com/mariusbrugmann/Streamingapp/security/advisories/new
+    about: Only the project's owner can read it.

@@ -148,9 +148,15 @@ pub fn resource_path(resource: &str, kind: &str, id: &str, extra: &[(&str, &str)
     path
 }
 
+/// Endings that never lead to the internet, so nobody can get a certificate for them.
+const HOME_ENDINGS: [&str; 5] = [".localhost", ".local", ".lan", ".home.arpa", ".internal"];
+
 fn is_private(url: &Url) -> bool {
     match url.host() {
-        Some(Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+        // A name without a dot can only be this computer or one in the same network.
+        Some(Host::Domain(name)) => {
+            !name.contains('.') || HOME_ENDINGS.iter().any(|ending| name.ends_with(ending))
+        }
         Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
         Some(Host::Ipv6(ip)) => {
             ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
@@ -263,6 +269,30 @@ mod tests {
             ("a.example", InputError::BadAddress),
         ] {
             assert_eq!(AddonUrl::parse(input).unwrap_err(), want, "{input}");
+        }
+    }
+
+    #[test]
+    fn names_of_the_home_network_need_no_certificate() {
+        for input in [
+            "http://nas.local/",
+            "http://nas:7000/",
+            "http://box.lan/",
+            "http://a.home.arpa/",
+            "http://x.internal/",
+            "http://NAS.Local/",
+            "stremio://nas.local/",
+        ] {
+            let url = AddonUrl::parse(input).unwrap();
+            assert!(url.is_insecure(), "{input}");
+        }
+        for input in [
+            "http://nas.local.example/",
+            "http://addon.example/",
+            "http://local.example/",
+        ] {
+            let refused = AddonUrl::parse(input).unwrap_err();
+            assert_eq!(refused, InputError::InsecurePublicAddress, "{input}");
         }
     }
 

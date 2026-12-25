@@ -113,8 +113,8 @@ test("a link from the browser is offered, and installed only when asked to", asy
   const install = dialog.getByRole("button", { name: "Install", exact: true });
   await expect(install).toBeVisible();
   await accessible(page);
-  expect((await sent(page, "inspectAddon")).map(({ text }) => text))
-    .toEqual(["stremio://new.example/manifest.json"]);
+  expect((await sent(page, "inspectAddon")).map(({ target }) => target))
+    .toEqual([{ type: "text", text: "stremio://new.example/manifest.json" }]);
   expect(await sent(page, "installAddon")).toEqual([]);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);

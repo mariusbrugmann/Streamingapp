@@ -179,9 +179,9 @@ impl TorrentEngine {
         let server = server.map_err(|_| FailReason::TorrentUnavailable)?;
         let lease = self.lease(&session, request).await?;
         let torrent = lease.torrent();
-        let gone = |e: io::Error| match e.kind() {
-            io::ErrorKind::StorageFull => FailReason::DiskFull,
-            _ => FailReason::TorrentUnavailable,
+        let gone = |e: io::Error| {
+            let reason = e.get_ref().and_then(|e| e.downcast_ref());
+            reason.copied().unwrap_or(FailReason::TorrentUnavailable)
         };
         let files = torrent.files();
         let file = choose_file(files, request.file_idx, request.filename.as_deref())
@@ -403,10 +403,7 @@ impl TorrentEngine {
             let parts = self.new_parts();
             let options = add_options(&parts);
             let magnet = AddTorrent::from_url(magnet(request));
-            let failed = |_| match parts.failed().is_cancelled() {
-                true => FailReason::DiskFull,
-                false => FailReason::TorrentUnavailable,
-            };
+            let failed = |_| parts.fault().unwrap_or(FailReason::TorrentUnavailable);
             let added = session.add_torrent(magnet, Some(options)).await;
             match added.map_err(failed)? {
                 // Nothing may be awaited before the lease exists: it stops the traffic when

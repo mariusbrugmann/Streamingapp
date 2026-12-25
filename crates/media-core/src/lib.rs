@@ -1,5 +1,6 @@
 //! Stremio addon protocol client. Knows nothing about the interface or the player.
 
+pub mod addon_list;
 pub mod database;
 pub mod history;
 pub mod input;

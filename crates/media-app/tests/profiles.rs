@@ -306,7 +306,8 @@ async fn an_addon_lands_in_the_profile_it_was_meant_for() {
     let addon = Addon::start(with_catalog("Films")).await;
     slowly(&addon, "/manifest.json", with_catalog("Films")).await;
     let default = active(&r.snapshot().await).id;
-    let command = json!({"type": "installAddon", "text": addon.address()});
+    let command =
+        json!({"type": "installAddon", "target": {"type": "text", "text": addon.address()}});
     let (installed, ()) = tokio::join!(r.send(command), async {
         a_while().await;
         create(&r, "Kids").await;

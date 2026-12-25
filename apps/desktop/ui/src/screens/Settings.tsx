@@ -213,6 +213,7 @@ function Privacy({ clearedStarts }: { clearedStarts: () => void }) {
   const client = useClient();
   const [asking, setAsking] = useState<"history" | "everything" | null>(null);
   const [said, setSaid] = useState("");
+  const [deleting, setDeleting] = useState(false);
   const close = () => setAsking(null);
   const run = async (work: Promise<void>, text: string) => {
     close();
@@ -221,7 +222,13 @@ function Privacy({ clearedStarts }: { clearedStarts: () => void }) {
   };
   const deleteAll = async () => {
     close();
-    if (!(await attempt(client.deleteAllData()))) return;
+    setDeleting(true);
+    setSaid("Deleting…");
+    if (!(await attempt(client.deleteAllData()))) {
+      setDeleting(false);
+      setSaid("");
+      return;
+    }
     forgetPages();
     go("/");
   };
@@ -229,7 +236,8 @@ function Privacy({ clearedStarts }: { clearedStarts: () => void }) {
     <>
       <p>
         The app sends nothing to its makers. Addons learn which titles you open, because they are
-        asked for them, but not what you play, unless you allow that on the Addons page.
+        asked for them, and those that supply subtitles learn which video starts. They are only told
+        what you do with it if you allow that on the Addons page.
       </p>
       <div className="actions">
         <button type="button" onClick={() => setAsking("history")}>Clear history</button>
@@ -240,7 +248,9 @@ function Privacy({ clearedStarts }: { clearedStarts: () => void }) {
         >
           Clear start times
         </button>
-        <button type="button" onClick={() => setAsking("everything")}>Delete all data</button>
+        <button type="button" disabled={deleting} onClick={() => setAsking("everything")}>
+          Delete all data
+        </button>
       </div>
       <p role="status">{said}</p>
       {asking === "history" && (
@@ -325,6 +335,16 @@ function Diagnostics() {
 
 function About() {
   const client = useClient();
+  const [settings, change] = useSettings();
+  const update = useApp((s) => s.update);
+  const [said, setSaid] = useState("");
+  const checkNow = async () => {
+    setSaid("");
+    if (!(await attempt(client.checkForUpdate()))) return;
+    const now = client.state().update;
+    if (now.type === "none") setSaid("This is the newest version.");
+    if (now.type === "available") setSaid(`Version ${now.version} is available.`);
+  };
   const { version, playerVersion } = useApp((s) => s.about);
   return (
     <>
@@ -333,12 +353,29 @@ function About() {
         <div><dt>Player</dt><dd>{playerVersion}</dd></div>
         <div><dt>Licence</dt><dd>GPL-3.0-or-later. You may use, study, share and change the app.</dd></div>
       </dl>
+      <p><a href="#/notices">Licences of everything inside</a></p>
       <button
         type="button"
         onClick={() => void attempt(client.openLink({ type: "sourceCode" }))}
       >
         Source code
       </button>
+      <Switch
+        label="Look for new versions"
+        on={settings.lookForUpdates}
+        change={(lookForUpdates) => change((now) => ({ ...now, lookForUpdates }))}
+      >
+        The app asks GitHub once a day, and at every start while a new version waits. GitHub sees
+        your IP address.
+      </Switch>
+      <button
+        type="button"
+        disabled={update.type === "checking"}
+        onClick={() => void checkNow()}
+      >
+        Check now
+      </button>
+      <p role="status">{said}</p>
     </>
   );
 }

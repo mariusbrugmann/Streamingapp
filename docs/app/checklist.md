@@ -1,6 +1,6 @@
 # App checklist
 
-Unzip the folder and run `streamingapp.exe`. Windows may warn about an unknown publisher; choose **More info**, then **Run anyway**.
+Run the installer, the file that ends in `-setup.exe`. Windows may warn about an unknown publisher; choose **More info**, then **Run anyway**. It needs no administrator, and the app is then in the Start menu. To remove it, use **Installed apps** in the Windows settings.
 
 The app starts empty. Use your own addons, for things you have the right to watch. Installed addons are kept in `%APPDATA%\io.github.mariusbrugmann.streamingapp`; deleting that folder resets the app.
 
@@ -45,9 +45,13 @@ Settings and profiles:
 - [ ] 31. In **Settings**, let the app open `stremio://` links. **Install** on an addon's page in your browser then opens the app, which asks before it installs anything. After you turn it off, the links no longer open the app.
 - [ ] 32. Last of all, **Delete all data** in **Settings**. The app is as empty as on its first start.
 
+Comparing with Stremio (from the folder `start-compare`, on the same PC and connection):
+
+- [ ] 33. Run `start-compare.exe`; Windows may warn as before. Install the link it shows in this app and in Stremio. Move its window to another screen or minimise it, and make the app as large as it gets. For each of the 30 films, open its page, wait two seconds, and click what starts it: **Play** here, the source in Stremio. Go back once the pink picture shows. Do the same in the second app, and send the file `comparison.txt` that appears next to the program. If Stremio refuses the link, say so instead.
+
 If the picture is broken or black, turn off the graphics card under **Settings**, **Playback**, and say so in your report.
 
-Your library, positions, filters and settings stay on this PC. Addons learn which titles you open, because the app asks them for sources. They are only told what you play or save if you turn that on under **Addons**.
+Your library, positions, filters and settings stay on this PC. Addons learn which titles you open, because the app asks them for sources, and those that supply subtitles learn which video starts. More is only sent if you turn it on under **Addons**. [Privacy](../privacy.md) has the details.
 
 ## Reporting a fault
 

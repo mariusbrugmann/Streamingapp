@@ -7,79 +7,138 @@ on:
       - crates/**
       - packages/**
       - scripts/**
+      - third-party/mpv/**
+      - .github/workflows/mpv.yml
       - vendor/librqbit*/**
       - docs/app/checklist.md
       - package-lock.json
       - Cargo.lock
       - .github/workflows/windows-app.yml
+      - .github/actions/**
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: windows-app-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # So the app runs on PCs without the Visual C++ runtime.
+  RUSTFLAGS: -C target-feature=+crt-static
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 40
-    env:
-      # So the app runs on PCs without the Visual C++ runtime.
-      RUSTFLAGS: -C target-feature=+crt-static
+  mpv:
+    uses: ./.github/workflows/mpv.yml
+  find:
+    runs-on: ubuntu-24.04
+    outputs:
+      key: ${{ steps.have.outputs.key }}
+      app: ${{ steps.have.outputs.app }}
+      updates: ${{ steps.have.outputs.updates }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: rustup toolchain install 1.97 --profile minimal && rustup default 1.97
-      - uses: Swatinem/rust-cache@v2
-      - name: Get mpv
-        run: >-
-          ./scripts/fetch-mpv.ps1
-          -Url https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-24-af4a2cd749/mpv-dev-x86_64-20261224-git-af4a2cd749.7z
-          -Sha256 ead8b771123d1b2178dd9ecf5d6967b568e021f3be1a6fee94f2d7110e85fa43
+      - id: have
+        run: bash scripts/find-app.sh
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Build the interface
-        run: |
-          npm ci
-          if ($LASTEXITCODE) { exit 1 }
-          npm run build
+  build:
+    needs: [mpv, find]
+    if: needs.find.outputs.app == ''
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/windows-build
+        with:
+          mpv-key: ${{ needs.mpv.outputs.key }}
+          mpv-run: ${{ needs.mpv.outputs.run }}
+          token: ${{ github.token }}
       - name: Build the app
         run: |
           $env:LIB = "$pwd\vendor\mpv;$env:LIB"
           $env:PATH = "$pwd\vendor\mpv;$env:PATH"
           cargo test --release -p desktop
           if ($LASTEXITCODE) { exit 1 }
-          cargo build --release -p desktop
+          npm run installer
           if ($LASTEXITCODE) { exit 1 }
       - name: Build the seeder for the test
         run: cargo build --release -p torrent-engine --example seed
       - name: Collect files
         run: |
-          New-Item -ItemType Directory streamingapp | Out-Null
-          Copy-Item target/release/streamingapp.exe, vendor/mpv/libmpv-2.dll, vendor/mpv/mpv-build.txt, LICENSE, docs/app/checklist.md streamingapp
+          New-Item -ItemType Directory build/setup, build/unzipped | Out-Null
+          Copy-Item target/release/bundle/nsis/*-setup.exe build/setup
+          Copy-Item target/release/streamingapp.exe, vendor/mpv/libmpv-2.dll build/unzipped
+          Copy-Item target/release/examples/seed.exe build
       - uses: actions/upload-artifact@v4
         with:
-          name: streamingapp
-          path: streamingapp
-      # Only for the test, and not a part of the app.
+          name: app-${{ needs.find.outputs.key }}
+          path: build
+          if-no-files-found: error
+  updates:
+    needs: [mpv, find]
+    if: needs.find.outputs.updates == ''
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/windows-build
+        with:
+          mpv-key: ${{ needs.mpv.outputs.key }}
+          mpv-run: ${{ needs.mpv.outputs.run }}
+          token: ${{ github.token }}
+      - name: Build installers for the update test
+        run: ./scripts/build-test-updates.ps1 updates
       - uses: actions/upload-artifact@v4
         with:
-          name: test-seeder
-          path: target/release/examples/seed.exe
-      - name: Try it
-        run: |
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Out-Null }
-          # Run as an administrator, as here, the web view ignores the variable the test sets.
-          foreach ($root in 'HKLM:', 'HKCU:') {
-            $key = "$root\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
-            New-Item -Force $key | Out-Null
-            Set-ItemProperty $key -Name streamingapp.exe -Value '--remote-debugging-port=9222'
-          }
-          node scripts/smoke-app.mjs streamingapp/streamingapp.exe screenshots target/release/examples/seed.exe
+          name: updates-${{ needs.find.outputs.key }}
+          path: updates
+          if-no-files-found: error
+  test:
+    needs: [find, build, updates]
+    # Also when something was built before and those jobs were skipped.
+    if: ${{ !cancelled() && !failure() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app, installer]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-${{ needs.find.outputs.key }}
+          run-id: ${{ needs.find.outputs.app || github.run_id }}
+          github-token: ${{ github.token }}
+          path: build
+      - if: matrix.part == 'installer'
+        uses: actions/download-artifact@v4
+        with:
+          name: updates-${{ needs.find.outputs.key }}
+          run-id: ${{ needs.find.outputs.updates || github.run_id }}
+          github-token: ${{ github.token }}
+          path: updates
+      - run: ./scripts/try-app.ps1 build ${{ matrix.part }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: app-screenshots
+          name: screenshots-${{ matrix.part }}
           path: screenshots
           if-no-files-found: ignore
+      # For people to try.
+      - if: always() && matrix.part == 'app'
+        run: Copy-Item docs/app/checklist.md build/setup
+      - if: always() && matrix.part == 'app'
+        uses: actions/upload-artifact@v4
+        with:
+          name: streamingapp
+          path: build/setup
+      # Not a part of the app: see item 33 of the checklist.
+      - if: always() && matrix.part == 'app'
+        uses: actions/upload-artifact@v4
+        with:
+          name: start-compare
+          path: start-compare

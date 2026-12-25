@@ -1,5 +1,5 @@
 import type {
-  AddonItem, CatalogInfo, Meta, MetaPreview, PosterShape, StreamItem, Video,
+  AddonItem, CatalogInfo, Meta, MetaPreview, Notice, PosterShape, StreamItem, Video,
 } from "../generated/api.ts";
 
 /** Invented titles only. */
@@ -97,7 +97,7 @@ export function addon(installId: string, name: string, change: Partial<AddonItem
     logo: null, displayUrl: `https://${installId}.example/…/manifest.json`,
     resources: ["stream"], types: ["movie", "series"], enabled: true, tier: "primary", order: 1,
     pinnedForMeta: false, configurable: false, warnings: [], health: "ok", timeoutMs: 3000,
-    allowProbe: true, sharePlayback: false, shareLibrary: false, ...change,
+    allowProbe: true, sharePlayback: false, shareLibrary: false, lists: [], ...change,
   };
 }
 
@@ -181,3 +181,11 @@ export const SOURCES: Record<
     }),
   ],
 };
+
+export const notices: Notice[] = ["Alder", "Birch", "Cedar"].map((name, index) => ({
+  name,
+  version: `${index + 1}.0`,
+  licence: "MIT",
+  address: `https://${name.toLowerCase()}.example`,
+  text: `Copyright the authors of ${name}\n\n${"Permission is granted to anyone. ".repeat(40)}`,
+}));

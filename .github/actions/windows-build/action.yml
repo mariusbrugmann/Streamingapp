@@ -1,0 +1,28 @@
+name: Prepare a build for Windows
+description: Installs the tools, gets libmpv, and builds the interface and the notices
+inputs:
+  mpv-key: { required: true }
+  mpv-run: { required: true }
+  token: { required: true }
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+    - run: rustup toolchain install 1.97 --profile minimal && rustup default 1.97
+      shell: bash
+    - uses: Swatinem/rust-cache@v2
+    - uses: actions/download-artifact@v4
+      with:
+        name: libmpv-${{ inputs.mpv-key }}
+        run-id: ${{ inputs.mpv-run }}
+        github-token: ${{ inputs.token }}
+        path: vendor/mpv
+    - run: ./scripts/import-mpv.ps1
+      shell: pwsh
+    - run: npm ci && npm run build
+      shell: bash
+    - run: ./scripts/make-notices.ps1
+      shell: pwsh

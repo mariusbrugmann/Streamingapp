@@ -1,0 +1,22 @@
+name: Idea
+description: Something the app could do
+labels: [enhancement]
+body:
+  - type: checkboxes
+    attributes:
+      label: Private links
+      options:
+        - label: I have removed addon links, stream links and account keys, also from screenshots.
+          required: true
+  - type: markdown
+    attributes:
+      value: |
+        The app ships empty and stays that way. Requests for addons, sources or content are closed without an answer.
+  - type: textarea
+    attributes:
+      label: What do you want to do, and what is in the way?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How could the app help?

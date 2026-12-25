@@ -6,3 +6,5 @@ apps/*/src-tauri/gen/
 apps/desktop/ui/dist*/
 test-results/
 playwright-report/
+/notices.json
+/start-compare/

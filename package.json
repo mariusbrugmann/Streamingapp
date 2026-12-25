@@ -9,11 +9,13 @@
   ],
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm test --workspaces --if-present",
+    "test": "vitest run --dir scripts && npm test --workspaces --if-present",
     "test:ui": "npm run test:ui -w apps/desktop/ui",
-    "build": "npm run build -w apps/desktop/ui"
+    "build": "npm run build -w apps/desktop/ui",
+    "installer": "cd apps/desktop/src-tauri && tauri build --config tauri.installer.json"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },

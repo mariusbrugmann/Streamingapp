@@ -1,0 +1,27 @@
+# Everything libmpv-2.dll is built from. build.sh gets exactly these.
+# git:  folder, address, commit, version
+# file: folder, address, SHA-256, version
+git  mpv                               https://github.com/mpv-player/mpv.git            af4a2cd74959d5f734f3d772dae7362c661cf740 v0.42.0-303-gaf4a2cd74
+git  ffmpeg                            https://github.com/FFmpeg/FFmpeg.git             74e4393595cf2b5857f0da925c4e0dd74ea306e5 9.1
+git  libplacebo                        https://github.com/haasn/libplacebo.git          275f7dea27924cdd34ab2e6c20e448b6bc4fab65 7.387.0
+git  libplacebo/3rdparty/glad          https://github.com/Dav1dde/glad.git              73db193f853e2ee079bf3ca8a64aa2eaf6459043 73db193
+git  libplacebo/3rdparty/jinja         https://github.com/pallets/jinja.git             15206881c006c79667fe5154fe80c01c65410679 1520688
+git  libplacebo/3rdparty/markupsafe    https://github.com/pallets/markupsafe.git        297fc8e356e6836a62087949245d09a28e9f1b13 297fc8e
+git  libplacebo/3rdparty/fast_float    https://github.com/fastfloat/fast_float.git      97b54ca9e75f5303507699d27c6b4f4efe4641a1 97b54ca
+git  libplacebo/3rdparty/Vulkan-Headers https://github.com/KhronosGroup/Vulkan-Headers.git 74d8a6cb930c68ef617b202c3ff3c59d919e086b 74d8a6c
+git  shaderc                           https://github.com/google/shaderc.git            a990be083b48bd2357fe0c2db553ca92ac125494 2026.5
+git  shaderc/third_party/glslang       https://github.com/KhronosGroup/glslang.git      d1af4663be4afac702c852479b233a93272165b9 d1af466
+git  shaderc/third_party/spirv-headers https://github.com/KhronosGroup/SPIRV-Headers.git fb1379425b16e58dcbdda7be0f8604a7f5cdce78 fb13794
+git  shaderc/third_party/spirv-tools   https://github.com/KhronosGroup/SPIRV-Tools.git  bae21b0eccf2959ae63addd37723403a30eb1070 bae21b0
+git  spirv-cross                       https://github.com/KhronosGroup/SPIRV-Cross.git  9386697ee5848b5244ebd39009568822a9d915bb 1.4.370.0
+git  dav1d                             https://github.com/videolan/dav1d.git            6c7bee685677fd997a431302be4fea8ea4017606 1.5.5
+git  lcms2                             https://github.com/mm2/Little-CMS.git            7717fce0d85447ef3b2df0cca2e99207c15eeecd 2.20
+git  nv-codec-headers                  https://github.com/FFmpeg/nv-codec-headers.git   0a6fba9a2820628b8103464f4c8753ee05838baa 13.1.15.0
+file amf-headers                       https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v1.5.3/AMF-headers-v1.5.3.tar.gz 0f521ad98041f8001147cded4a660127f18b1c27a801a5cd691bda1fa48381be 1.5.3
+git  zlib-ng                           https://github.com/zlib-ng/zlib-ng.git           12731092979c6d07f42da27da673a9f6c7b13586 2.3.3
+git  freetype                          https://github.com/freetype/freetype.git         37515cf56ba3349656049edbed89ffc6f6466f2d 2.15.0
+file fribidi                           https://github.com/fribidi/fribidi/releases/download/v1.0.18/fribidi-1.0.18.tar.xz 1de5e8073d035388b71d0b2d452b1da1f8caeea8a7702997b401fe1b6250727f 1.0.18
+git  harfbuzz                          https://github.com/harfbuzz/harfbuzz.git         ed51d202cfd0c29372d3ee056eb0dc715688a410 15.2.0
+git  libass                            https://github.com/libass/libass.git             4a05d8127f525943ebf45fdc6497c9e665947f0d 0.17.5
+file libiconv                          https://ftpmirror.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz 3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8 1.18
+file uchardet                          https://www.freedesktop.org/software/uchardet/releases/uchardet-0.0.8.tar.xz e97a60cfc00a1c147a674b097bb1422abd9fa78a2d9ce3f3fdcc2e78a34ac5f0 0.0.8

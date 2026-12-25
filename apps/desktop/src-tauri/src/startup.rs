@@ -27,6 +27,11 @@ pub fn link_in(arguments: &[String]) -> Option<&str> {
     arguments.find(|argument| argument.starts_with("stremio://"))
 }
 
+/// Whether the uninstaller started the app, only to undo what it set in Windows.
+pub fn asks_to_give_links_back(arguments: &[String]) -> bool {
+    matches!(arguments, [_, only] if only == "--give-links-back")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StartupError {
     #[error("The folder for the app's data could not be created.")]
@@ -112,6 +117,26 @@ mod tests {
         let found = link_in(&["app.exe", "--x", link, "stremio://b"]);
         assert_eq!(found.as_deref(), Some(link));
         assert_eq!(link_in(&["app.exe", "https://addon.example/"]), None);
+    }
+
+    #[test]
+    fn only_the_uninstaller_gives_links_back() {
+        for (arguments, wanted) in [
+            (&["app.exe", "--give-links-back"][..], true),
+            (&["app.exe"], false),
+            (&["--give-links-back"], false),
+            (
+                &["app.exe", "stremio://a.example/", "--give-links-back"],
+                false,
+            ),
+            (
+                &["app.exe", "--give-links-back", "stremio://a.example/"],
+                false,
+            ),
+        ] {
+            let all: Vec<_> = arguments.iter().map(|a| (*a).to_owned()).collect();
+            assert_eq!(asks_to_give_links_back(&all), wanted, "{arguments:?}");
+        }
     }
 
     #[test]

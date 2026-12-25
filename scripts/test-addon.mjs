@@ -7,12 +7,13 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import {
-  copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync,
+  copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { Transform } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -20,6 +21,10 @@ import { fileURLToPath } from "node:url";
 export const KEY = "KEY-5f2b91";
 /** The app remembers no position in videos under 3 minutes. */
 export const SECONDS = 200;
+/** Films that only measure how quickly they start: from "timed01" on. */
+export const STARTS = 31;
+/** 50 Mbps, in bytes per millisecond. */
+const SPEED = 50_000 / 8;
 /** What the shared file is called. The app has no reason to write it anywhere. */
 export const TORRENT_NAME = "NAME-8c31d0";
 /** In bytes per second: enough to play, and slow enough to still be busy a while later. */
@@ -37,6 +42,36 @@ function makeVideo(lines, seconds = SECONDS) {
     "-f", "lavfi", "-i", `testsrc2=duration=${seconds}:size=${size}:rate=24`,
     "-f", "lavfi", "-i", `sine=duration=${seconds}`,
     "-c:v", "libx264", "-preset", "ultrafast", "-g", "24", "-c:a", "aac", "-shortest", path,
+  ]);
+  return path;
+}
+
+/** Films in the formats that people meet: how to make the picture and the sound, and subtitles. */
+export const FORMATS = {
+  "HEVC and AC3": ["libx265", "ac3", "ass"],
+  "AV1 and Opus": ["libaom-av1", "libopus", "srt"],
+  "VP9 and FLAC": ["libvpx-vp9", "flac", null],
+  "H.264 and DTS": ["libx264", "dca", "ass"],
+  "MPEG-2 and E-AC3": ["mpeg2video", "eac3", "srt"],
+};
+
+function makeFormat([picture, sound, subtitle]) {
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, `${picture}-${sound}.mkv`);
+  if (existsSync(path)) return path;
+  const text = join(folder, "text.srt");
+  writeFileSync(text, "1\n00:00:00,000 --> 00:00:25,000\nGood day\n");
+  const words = subtitle ? ["-i", text] : [];
+  execFileSync("ffmpeg", [
+    "-loglevel", "error", "-y",
+    "-f", "lavfi", "-i", "testsrc2=duration=25:size=640x360:rate=24",
+    "-f", "lavfi", "-i", "sine=duration=25:sample_rate=48000", ...words,
+    "-map", "0", "-map", "1", ...(words.length ? ["-map", "2", "-c:s", subtitle] : []),
+    "-c:v", picture, "-pix_fmt", "yuv420p", "-g", "24", "-b:v", "1M",
+    ...(picture === "libvpx-vp9" ? ["-deadline", "realtime", "-cpu-used", "8"] : []),
+    ...(picture === "libx265" ? ["-preset", "ultrafast", "-x265-params", "log-level=error"] : []),
+    ...(picture === "libaom-av1" ? ["-usage", "realtime", "-cpu-used", "8"] : []),
+    "-c:a", sound, "-ac", "2", "-strict", "-2", path,
   ]);
   return path;
 }
@@ -72,6 +107,9 @@ const titles = (poster, torrent) => [
     })),
   },
   { id: "online", type: "movie", name: "Online film", poster },
+  ...Object.keys(FORMATS).map((name, at) => ({
+    id: `format${at}`, type: "movie", name: `Film in ${name}`, poster,
+  })),
   ...(torrent ? [{ id: "shared", type: "movie", name: "Shared film", poster }] : []),
 ];
 
@@ -96,7 +134,10 @@ async function share(seed) {
 }
 
 function answers(origin, torrent) {
-  const [film, series, online, shared] = titles(`${origin}/${KEY}/poster.png`, torrent);
+  const all = titles(`${origin}/${KEY}/poster.png`, torrent);
+  const [film, series, online] = all;
+  const shared = all.find((title) => title.id === "shared");
+  const formats = all.filter((title) => title.id.startsWith("format"));
   const source = (name, path) => ({ name, url: `${origin}/${KEY}/video/${path}` });
   // The dead one looks best, so the app has to notice.
   const streams = [
@@ -105,6 +146,9 @@ function answers(origin, torrent) {
     source("Alive 720p", "720.mkv"),
   ];
   const catalog = (type, ...metas) => ({ [`/catalog/${type}/all.json`]: { metas } });
+  const listed = {
+    id: "test.listed", version: "1.0.0", name: "Listed addon", resources: ["stream"], types: ["movie"],
+  };
   return {
     "/manifest.json": {
       id: "test.addon", version: "1.0.0", name: "Test addon", description: "For tests only.",
@@ -112,8 +156,16 @@ function answers(origin, torrent) {
       catalogs: [film, series].map(({ type }) => ({
         type, id: "all", name: "Everything", extra: [{ name: "search" }],
       })),
+      addonCatalogs: [{ type: "all", id: "more", name: "More" }],
     },
-    ...catalog("movie", film, online, ...(shared ? [shared] : [])),
+    "/addon_catalog/all/more.json": {
+      addons: [
+        { transportName: "http", transportUrl: "file:///c:/x", manifest: listed },
+        { transportName: "http", transportUrl: `${origin}/${KEY}/listed/manifest.json`, manifest: listed },
+      ],
+    },
+    "/listed/manifest.json": listed,
+    ...catalog("movie", film, online, ...formats, ...(shared ? [shared] : [])),
     ...catalog("series", series),
     "/meta/movie/film.json": { meta: film },
     "/meta/series/series.json": { meta: series },
@@ -123,6 +175,10 @@ function answers(origin, torrent) {
     "/stream/movie/online.json": { streams: [{ name: "Open film", ytId: "aqz-KE-bpKQ" }] },
     "/stream/series/series:1:1.json": { streams },
     "/stream/series/series:1:2.json": { streams },
+    ...Object.fromEntries(formats.flatMap(({ id, ...more }) => [
+      [`/meta/movie/${id}.json`, { meta: { id, ...more } }],
+      [`/stream/movie/${id}.json`, { streams: [source("Only one", `${id}.mkv`)] }],
+    ])),
     ...(shared && {
       "/meta/movie/shared.json": { meta: shared },
       "/stream/movie/shared.json": {
@@ -145,7 +201,7 @@ function search(path, titles) {
   };
 }
 
-function sendVideo(request, response, path) {
+function sendVideo(request, response, path, through) {
   const { size } = statSync(path);
   const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "") ?? [];
   const start = Number(from ?? 0);
@@ -160,13 +216,31 @@ function sendVideo(request, response, path) {
   if (request.method === "HEAD") return response.end();
   const file = createReadStream(path, { start, end });
   response.on("close", () => file.destroy());
-  file.pipe(response);
+  if (through) file.pipe(through).pipe(response);
+  else file.pipe(response);
+}
+
+/** Sends a video as if from a server far away. */
+async function sendFromAfar(request, response, path) {
+  const slowly = new Transform({
+    highWaterMark: 1 << 16,
+    async transform(part, _, done) {
+      this.sent = (this.sent ?? 0) + part.length;
+      this.began ??= performance.now();
+      await sleep(Math.max(0, this.sent / SPEED - (performance.now() - this.began)));
+      done(null, part);
+    },
+  });
+  sendVideo(request, response, path, slowly);
 }
 
 /** Returns the address to install and a function that stops the server. */
 export async function startAddon(port = 7123, seed) {
   const torrent = seed && await share(seed);
   const videos = { "1080.mkv": makeVideo(1080), "720.mkv": makeVideo(720), "short.mkv": makeVideo(720, 60) };
+  Object.values(FORMATS).forEach((format, at) => {
+    videos[`format${at}.mkv`] = makeFormat(format);
+  });
   const origin = `http://127.0.0.1:${port}`;
   const known = answers(origin, torrent);
   const subtitles = ["eng", "ger"].map((lang) => ({
@@ -180,6 +254,10 @@ export async function startAddon(port = 7123, seed) {
     heard: [],
     /** It takes those messages, but never answers them. */
     hangs: false,
+    /** To the films that measure, in milliseconds. */
+    latency: 100,
+    /** When it began to send the sources of each of them, by `Date.now()`. */
+    answered: {},
     /** The best-looking source is a version of one minute. */
     offersShort: false,
     /** Where it is, how much of it was uploaded and how often its tracker was asked. */
@@ -193,10 +271,20 @@ export async function startAddon(port = 7123, seed) {
   const server = createServer(async (request, response) => {
     const path = decodeURIComponent(new URL(request.url, origin).pathname);
     const inside = path.startsWith(`/${KEY}/`) ? path.slice(KEY.length + 1) : "";
+    const [, part, film] = /^\/(meta|stream|video)\/(?:movie\/)?(timed\d\d)\.(?:json|mkv)$/.exec(inside) ?? [];
+    if (film) {
+      await sleep(addon.latency);
+      if (part === "video") return sendFromAfar(request, response, videos["1080.mkv"]);
+      // Not when it is done: the app can hang up before Windows says so.
+      if (part === "stream") addon.answered[film] = Date.now();
+      const url = `${origin}/${KEY}/video/${film}.mkv`;
+      response.writeHead(200, { "Content-Type": "application/json" });
+      return response.end(JSON.stringify(part === "meta"
+        ? { meta: { id: film, type: "movie", name: `Film ${film}` } }
+        : { streams: [{ name: `Source of ${film} 1080p`, url }] }));
+    }
     const video = videos[inside.replace(/^\/video\//, "")];
     if (video) {
-      // Otherwise the app may find a longer version working first, and never try the short one.
-      if (addon.offersShort && !inside.endsWith("short.mkv")) await sleep(400);
       return sendVideo(request, response, video);
     }
     if (inside === "/poster.png") {
@@ -214,12 +302,13 @@ export async function startAddon(port = 7123, seed) {
       addon.heard.push(`${resource} ${action} ${id}`);
       if (addon.hangs) return undefined;
     }
-    const answer = resource ? { success: true }
+    let answer = resource ? { success: true }
       : inside.startsWith("/subtitles/") ? { subtitles } : known[inside] ?? search(inside, all);
     if (addon.offersShort && answer?.streams) {
-      answer.streams[0] = {
-        name: "Short 720p WEB-DL cached", url: `${origin}/${KEY}/video/short.mkv`,
-      };
+      const short = { name: "Short 720p WEB-DL cached", url: `${origin}/${KEY}/video/short.mkv` };
+      // Without the other 720p, which the app prefers once it knows how fast that starts.
+      const others = answer.streams.slice(1).filter((stream) => !stream.url?.endsWith("/720.mkv"));
+      answer = { streams: [short, ...others] };
     }
     response.writeHead(answer ? 200 : 404, { "Content-Type": "application/json" });
     response.end(JSON.stringify(answer ?? { error: "not found" }));

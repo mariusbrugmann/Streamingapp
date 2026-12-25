@@ -1,10 +1,11 @@
 import type { Transport } from "../client.ts";
 import type {
-  AddonItem, AppError, AppEvent, AppSnapshot, CatalogRow, Command, ErrorCode, Filters, Inspection, MetaPreview,
-  PlayerSnapshot, ProfileItem, Quality, Reply, Settings, StreamSession, TorrentUse, Track, Warning,
+  AddonItem, AddonTarget, AppError, AppEvent, AppSnapshot, CatalogRow, Command, ErrorCode,
+  Filters, Inspection, ListedItem, MetaPreview, PlayerSnapshot, ProfileItem, Quality, Reply,
+  Settings, StreamSession, TorrentUse, Track, UpdateState, Warning,
 } from "../generated/api.ts";
 import { idlePlayer, newSettings, noFilters } from "../store.ts";
-import { ADDONS, EPISODES, SOURCES, addon, details, series, title, titles } from "./data.ts";
+import { ADDONS, EPISODES, SOURCES, addon, details, notices, series, title, titles } from "./data.ts";
 import { Shelf } from "./shelf.ts";
 import {
   CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, REOPENING, scenarios, type MockProfile, type RowPlan, type ScenarioName,
@@ -28,6 +29,12 @@ export const installHosts = {
 const FILM_MS = 6_720_000;
 const TORRENTS_OFF = "Torrents are turned off.";
 const TICK_MS = 250;
+
+/** What the addon's list holds. The page never sees these. */
+const LISTED = [
+  "https://harbour.example/manifest.json", "https://quick.example/manifest.json",
+  "https://sunken.example/manifest.json",
+];
 
 function fail(code: ErrorCode, message: string, retryable = false): AppError {
   return { code, message, retryable };
@@ -157,6 +164,27 @@ export function mockTransport(name: ScenarioName): Transport {
   }
   let starts = scenario.starts ?? [];
   let receivedLink = scenario.receivedLink ?? null;
+
+  const { newVersion } = scenario;
+  const available = (): UpdateState => newVersion
+    ? { type: "available", version: newVersion.version, notes: newVersion.notes } : { type: "none" };
+  let update = available();
+  let refusal = newVersion?.fails;
+  function setUpdate(state: UpdateState) {
+    update = state;
+    emit({ type: "updateChanged", state });
+  }
+  async function installUpdate() {
+    if (!newVersion || !["available", "failed"].includes(update.type)) return;
+    const { version } = newVersion;
+    for (const percent of [null, 20, 60, 100]) {
+      setUpdate({ type: "downloading", version, percent });
+      await wait(400);
+    }
+    if (refusal) setUpdate({ type: "failed", version, message: refusal });
+    else setUpdate({ type: "ready", version });
+    refusal = undefined;
+  }
 
   // Rows
 
@@ -611,6 +639,21 @@ export function mockTransport(name: ScenarioName): Transport {
 
   // Addons
 
+  let brokenOnce = false;
+  const linkOf = (target: AddonTarget) =>
+    target.type === "text" ? target.text : LISTED[target.index]!;
+  function listed(link: string): ListedItem {
+    const host = new URL(link).hostname.split(".")[0]!;
+    const { displayUrl, name, version, description, resources, types, warnings } =
+      addons.find((a) => a.displayUrl?.includes(`//${host}.`))
+        ?? addon(host, host[0]!.toUpperCase() + host.slice(1));
+    const installedAs = addons.find((a) => a.displayUrl === displayUrl)?.installId ?? null;
+    return {
+      displayUrl: displayUrl!, name, version, description, resources, types, warnings,
+      installedAs,
+    };
+  }
+
   function read(text: string): Inspection & { slow: boolean } {
     const trimmed = text.trim();
     if (trimmed.startsWith("{")) {
@@ -628,7 +671,7 @@ export function mockTransport(name: ScenarioName): Transport {
     } catch {
       throw fail("badAddress", "That is not a valid address.");
     }
-    if (url.href === installHosts.offline) {
+    if (url.href === installHosts.offline || url.hostname === "sunken.example") {
       throw fail("unreachable", "The addon could not be reached.", true);
     }
     if (url.href === installHosts.notAddon) {
@@ -673,7 +716,7 @@ export function mockTransport(name: ScenarioName): Transport {
   const snapshot = (): AppSnapshot => ({
     addons, catalogs: catalogs(), player, library: shelf.library(),
     continueWatching: shelf.continueWatching(), filters, settings, profiles: profileItems(),
-    about: { version: "0.1.0", playerVersion: "preview" }, receivedLink,
+    about: { version: "0.1.0", playerVersion: "preview" }, receivedLink, update,
   });
 
   async function handle(command: Command): Promise<Reply> {
@@ -814,6 +857,23 @@ export function mockTransport(name: ScenarioName): Transport {
       case "dismissLink":
         receivedLink = null;
         return done;
+      case "checkForUpdate":
+        setUpdate({ type: "checking" });
+        await wait(200);
+        setUpdate(available());
+        return done;
+      case "installUpdate":
+        await installUpdate();
+        return done;
+      case "dismissUpdate":
+        setUpdate({ type: "none" });
+        return done;
+      case "getNotices":
+        if (scenario.noticesMissing) {
+          throw fail("notFound",
+            "The licences could not be read. They are also on the project's page.");
+        }
+        return { type: "notices", items: notices };
       case "exportLog":
         await wait(200);
         return { type: "savedFile", name: savedName("Player log", "txt") };
@@ -907,13 +967,22 @@ export function mockTransport(name: ScenarioName): Transport {
         return done;
       }
       case "inspectAddon": {
-        const { slow, ...inspection } = read(command.text);
+        const { slow, ...inspection } = read(linkOf(command.target));
         await wait(slow ? 3000 : 400);
         return { type: "inspection", inspection };
       }
       case "installAddon":
         await wait(300);
-        return install(command.text);
+        return install(linkOf(command.target));
+      case "getAddonList": {
+        await wait(400);
+        if (command.id === "broken" && !brokenOnce) {
+          brokenOnce = true;
+          throw fail("unreachable", "The addon replied with error 500.", true);
+        }
+        const items = command.id === "empty" ? [] : LISTED.map(listed);
+        return { type: "addonList", listId: "1", items };
+      }
       case "updateAddon": {
         const { patch, installId } = command;
         const tier = patch.tier && { timeoutMs: patch.tier === "backup" ? 5000 : 3000 };

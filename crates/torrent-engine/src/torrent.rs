@@ -10,7 +10,7 @@ use std::{
 };
 
 use librqbit::{AddTorrent, AddTorrentOptions, ManagedTorrent, Session};
-use media_core::player::TorrentActivity;
+use media_core::player::{FailReason, TorrentActivity};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt},
     sync::watch,
@@ -278,7 +278,10 @@ impl Reader {
                     let stream = stream_at(&mut self.open, &live, self.file, self.position);
                     stream.await?.read(buf).await
                 } => result,
-                () = live.parts.failed().cancelled() => Err(io::ErrorKind::StorageFull.into()),
+                () = live.parts.failed().cancelled() => {
+                    let reason = live.parts.fault().unwrap_or(FailReason::TorrentUnavailable);
+                    Err(io::Error::other(reason))
+                }
                 _ = self.live.changed() => continue,
             };
             match result {

@@ -12,6 +12,7 @@ mod era;
 mod journal;
 mod library;
 mod links;
+mod notices;
 mod player;
 mod privacy;
 mod profiles;
@@ -20,6 +21,7 @@ mod sessions;
 mod settings;
 mod subtitles;
 pub mod text;
+mod updates;
 
 use std::{
     path::PathBuf,
@@ -42,6 +44,7 @@ use media_core::{
 use tokio::sync::mpsc;
 use url::Url;
 
+pub use crate::updates::{NewVersion, UpdateError, Updates};
 use crate::{
     activity::Activity,
     addons::Addons,
@@ -54,6 +57,7 @@ use crate::{
     recorder::Recorder,
     sessions::{Sessions, Titles},
     subtitles::Subtitles,
+    updates::Updater,
 };
 
 /// What the app needs from the computer it runs on.
@@ -72,7 +76,10 @@ pub struct Services {
     /// Where files for the user go.
     pub downloads: Option<PathBuf>,
     pub about: About,
+    /// Made by `scripts/notices.mjs`.
+    pub notices: PathBuf,
     pub links: Arc<dyn LinkRegistration>,
+    pub updates: Arc<dyn Updates>,
 }
 
 /// Decides whether `stremio://` links in the browser open this app.
@@ -116,7 +123,9 @@ pub struct App {
     downloads: Option<PathBuf>,
     about: About,
     links: Arc<dyn LinkRegistration>,
+    notices: PathBuf,
     received_link: Mutex<Option<String>>,
+    updater: Arc<Updater>,
     journal: Arc<Journal>,
     database: Database,
     torrents: Arc<dyn TorrentControl>,
@@ -138,6 +147,7 @@ impl App {
             let _ = services.links.set(true);
         }
         let registry = Registry::new(services.database.clone(), services.secrets.clone())?;
+        let lost = registry.lost();
         let library = Library::new(services.database.clone(), services.secrets);
         let client = http_client()?;
         let era = Arc::new(Era::default());
@@ -157,6 +167,9 @@ impl App {
             history.clone(),
         ));
         let journal = Arc::new(Journal::new());
+        if lost > 0 {
+            journal.note(format!("The links of {lost} addons could not be read"));
+        }
         let titles = Arc::new(Titles::new(
             addons.clone(),
             StreamRouter::with_history(history),
@@ -205,7 +218,17 @@ impl App {
             services.database.clone(),
         )?;
         sessions.apply_settings(&settings, None);
+        let updater = Arc::new(Updater::new(
+            services.updates,
+            services.database.clone(),
+            journal.clone(),
+            emit.clone(),
+        ));
+        if settings.look_for_updates {
+            updater.start();
+        }
         Ok(App {
+            updater,
             sessions,
             addons,
             browser,
@@ -217,6 +240,7 @@ impl App {
             downloads: services.downloads,
             about: services.about,
             links: services.links,
+            notices: services.notices,
             received_link: Mutex::default(),
             journal,
             database: services.database.clone(),
@@ -229,6 +253,7 @@ impl App {
     /// Ends torrent traffic, saves the position and lets the last events out. To be called
     /// before closing.
     pub async fn finish(&self, limit: Duration) {
+        self.updater.close();
         self.torrents.shut_down();
         self.sessions.save();
         self.activity.finish(limit).await;
@@ -268,6 +293,7 @@ impl App {
             profiles: self.addons.profiles()?,
             about: self.about.clone(),
             received_link: lock(&self.received_link).clone(),
+            update: self.updater.state(),
         })
     }
 
@@ -294,8 +320,20 @@ impl App {
                 *lock(&self.received_link) = None;
                 Ok(Reply::Done)
             }
-            Command::InspectAddon { text } => self.addons.inspect(&text).await,
-            Command::InstallAddon { text } => self.addons.install(&text).await,
+            Command::CheckForUpdate => self.check_for_update().await,
+            Command::InstallUpdate => self.install_update().await,
+            Command::DismissUpdate => {
+                self.updater.dismiss();
+                Ok(Reply::Done)
+            }
+            Command::GetNotices => notices::read(&self.notices),
+            Command::InspectAddon { target } => self.addons.inspect(target).await,
+            Command::InstallAddon { target } => self.addons.install(target).await,
+            Command::GetAddonList {
+                install_id,
+                kind,
+                id,
+            } => self.addons.list(&install_id, &kind, &id).await,
             Command::UpdateAddon { install_id, patch } => self.addons.update(&install_id, patch),
             Command::ReorderAddons { install_ids } => self.addons.reorder(&install_ids),
             Command::PinMetaAddon { install_id } => self.addons.pin_meta(install_id.as_deref()),

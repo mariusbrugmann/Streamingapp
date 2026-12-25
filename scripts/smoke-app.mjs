@@ -2,131 +2,28 @@
 //
 //   node scripts/smoke-app.mjs path\to\streamingapp.exe folder-for-screenshots path\to\seed.exe
 
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DatabaseSync } from "node:sqlite";
-import { chromium, expect } from "@playwright/test";
-import { KEY, SECONDS, TORRENT_NAME, startAddon } from "./test-addon.mjs";
+import { expect } from "@playwright/test";
+import {
+  Driver, FOLDERS, button, installAddon, linkCommand, moves, mustBeUnused, picture, position,
+  powershell, ready, settingsPage, slider, wake,
+} from "./drive-app.mjs";
+import { comparisonAgrees, meetsTargets } from "./measure.mjs";
+import { FORMATS, KEY, SECONDS, TORRENT_NAME, startAddon } from "./test-addon.mjs";
 
-const [app, out, seed] = process.argv.slice(2).map((path) => resolve(path));
-const exe = basename(app);
-const PORT = 9222;
-const IDENTIFIER = "io.github.mariusbrugmann.streamingapp";
-const FOLDERS = [process.env.APPDATA, process.env.LOCALAPPDATA].map((f) => join(f, IDENTIFIER));
-const trace = join(out, "trace.txt");
-const ready = expect.configure({ timeout: 10_000 });
-
+const [path, out, seed, compare] = process.argv.slice(2).map((argument) => resolve(argument));
 if (!seed) throw new Error("Name the app, a folder and the seeder.");
-mkdirSync(out, { recursive: true });
-if (FOLDERS.some((folder) => existsSync(folder))) {
-  throw new Error("This computer already has data of the app, and this test would change it.");
-}
-
-const powershell = (...args) =>
-  execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", ...args], {
-    encoding: "utf8",
-  });
-
-function look(name) {
-  const text = powershell("-File", join(import.meta.dirname, "screen.ps1"), join(out, `${name}.png`));
-  console.log(text.split("\n").find((line) => line.startsWith("SCREEN")));
-  const colours = /COLOURS (.*)/.exec(text)[1].trim().split(" ");
-  return Array.from({ length: 20 }, (_, row) => colours.slice(row * 20, row * 20 + 20));
-}
-
-const running = () =>
-  execFileSync("tasklist", ["/FI", `IMAGENAME eq ${exe}`, "/FO", "CSV", "/NH"], {
-    encoding: "utf8",
-  }).split("\n").filter((line) => line.includes(exe)).length;
-
-let browser;
-let child;
-
-async function launch() {
-  rmSync(trace, { force: true });
-  child = spawn(app, [], {
-    env: {
-      ...process.env,
-      STREAMINGAPP_TRACE: trace,
-      // Read by the web view itself. The app has no switch for this.
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
-    },
-  });
-  child.ended = new Promise((done) => child.once("exit", done));
-  const limit = Date.now() + 30_000;
-  let state = "";
-  for (;;) {
-    if (child.exitCode !== null) throw new Error(`The app ended with code ${child.exitCode}`);
-    if (Date.now() > limit) {
-      const query = "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | "
-        + "Where-Object CommandLine -NotLike '*--type=*' | ForEach-Object CommandLine";
-      console.log(powershell("-Command", query));
-      throw new Error(`The page could not be reached. ${state}`);
-    }
-    // Connecting before the page exists can miss it, so ask for the list first.
-    try {
-      const list = await fetch(`http://127.0.0.1:${PORT}/json/list`, {
-        signal: AbortSignal.timeout(2000),
-      });
-      const pages = await list.json();
-      state = `pages: ${pages.map((p) => `${p.type} ${p.url}`).join(", ")}`;
-      if (pages.some((p) => p.url.includes("tauri.localhost"))) break;
-    } catch (error) {
-      state = `${error} ${error.cause ?? ""}`;
-    }
-    await sleep(250);
-  }
-  browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`, { timeout: 15_000 });
-  const find = () =>
-    browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().includes("tauri.localhost"));
-  // Its address can still be on its way.
-  await ready.poll(() => find() !== undefined, { message: "the app's page" }).toBe(true);
-  return find();
-}
-
-async function close() {
-  const started = Date.now();
-  powershell("-Command", `if (-not (Get-Process -Id ${child.pid}).CloseMainWindow()) { exit 1 }`);
-  const asked = Date.now();
-  const ended = await Promise.race([child.ended.then(() => true), sleep(5000, false)]);
-  if (!ended) {
-    look("stuck");
-    throw new Error("The app did not close");
-  }
-  console.log(`closed ${Date.now() - asked} ms after asking (${asked - started} ms to ask)`);
-  expect(Date.now() - asked).toBeLessThan(2000);
-  expect(running()).toBe(0);
-  expect(readFileSync(trace, "utf8")).not.toContain("took too long");
-  await browser.close();
-}
-
-let failures = 0;
-
-/** With `goOn`, the steps after it do not depend on this one. */
-async function step(name, work, { goOn = false } = {}) {
-  const started = Date.now();
-  try {
-    await work();
-    console.log(`ok   ${name} (${Date.now() - started} ms)`);
-  } catch (error) {
-    console.log(`FAIL ${name} (${Date.now() - started} ms)`);
-    if (!goOn) throw error;
-    console.log(error);
-    failures++;
-    look(`failed-${failures}`);
-    if (child.exitCode === null) child.kill();
-    await child.ended;
-  }
-}
-
-const button = (page, name) => page.getByRole("button", { name, exact: typeof name === "string" });
-const slider = (page) => page.getByRole("slider", { name: "Position" });
-const position = async (page) => Number(await slider(page).getAttribute("aria-valuenow"));
-const picture = (page) => page.waitForSelector("html.video", { state: "attached", timeout: 5000 });
-/** Keys and movement bring the controls back. */
-const wake = (page) => page.keyboard.press("Shift");
+mustBeUnused();
+const app = new Driver(path, out);
+const { trace, exe } = app;
+const launch = () => app.launch();
+const close = () => app.close();
+const look = (name) => app.look(name);
+const step = (...args) => app.step(...args);
 
 /** Video is colourful and moves; the bars above and below it are one plain colour. */
 function showsVideoAndControls(first, second) {
@@ -199,21 +96,6 @@ function replaceSettings(rows) {
   database.close();
 }
 
-const LINKS = "HKCU\\Software\\Classes\\stremio\\shell\\open\\command";
-/** What Windows starts for `stremio://` links, if anything. */
-function linkCommand() {
-  try {
-    return execFileSync("reg", ["query", LINKS, "/ve"], { encoding: "utf8", stdio: "pipe" });
-  } catch {
-    return null;
-  }
-}
-
-const settingsPage = async (page) => {
-  await page.getByRole("link", { name: "Settings" }).click();
-  await ready(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-};
-
 /** Files saved for the user, by what the page calls them. */
 const saved = [];
 async function savedFile(within) {
@@ -247,29 +129,12 @@ async function uploaded() {
   return addon.torrent.uploaded;
 }
 
-/** Playing, and not only waiting for more. */
-async function moves(page, timeout) {
-  await wake(page);
-  const from = await position(page);
-  await expect.poll(async () => {
-    await wake(page);
-    return position(page);
-  }, { timeout }).toBeGreaterThan(from + 1);
-}
-
 const addon = await startAddon(7123, seed);
 try {
   let page = await launch();
 
   await step("installs the test addon by pasting its address", async () => {
-    await page.getByRole("link", { name: "Install an addon" }).click();
-    await button(page, "Install an addon").click();
-    await page.getByRole("textbox", { name: /link/ }).fill(addon.address);
-    await button(page, "Check").click();
-    await ready(page.getByRole("heading", { name: "Test addon" })).toBeVisible();
-    await button(page, "Install").click();
-    await ready(page.getByText("Test addon is installed.")).toBeVisible();
-    await button(page, "Done").click();
+    await installAddon(page, addon.address);
     look("addons");
   });
 
@@ -361,10 +226,10 @@ try {
   });
 
   await step("a second launch leaves one window", async () => {
-    const second = spawn(app, []);
+    const second = spawn(app.path, []);
     const ended = new Promise((done) => second.once("exit", () => done(true)));
     expect(await Promise.race([ended, sleep(5000, false)])).toBe(true);
-    expect(running()).toBe(1);
+    expect(app.running()).toBe(1);
     await wake(page);
     await ready(button(page, "Pause")).toBeVisible();
   });
@@ -597,6 +462,27 @@ try {
     await close();
   }, { goOn: true });
 
+  await step("plays every usual format", async () => {
+    page = await launch();
+    for (const name of Object.keys(FORMATS)) {
+      await page.getByRole("searchbox", { name: "Search" }).fill(name);
+      await page.getByRole("link", { name: `Film in ${name}` }).first().click({ timeout: 10_000 });
+      await ready(button(page, "Play")).toBeEnabled();
+      await button(page, "Play").click();
+      await picture(page);
+      await moves(page, 5000);
+      console.log(`${name}: plays`);
+      await page.keyboard.press("Escape");
+    }
+    await close();
+  }, { goOn: true });
+
+  await step("meets the start targets", async () => {
+    page = await launch();
+    await meetsTargets(page, addon);
+    await close();
+  }, { goOn: true, minutes: 6 });
+
   const dialog = () => page.getByRole("dialog", { name: "Torrents work differently" });
   await step("asks before the first torrent", async () => {
     addon.offersShort = false;
@@ -631,7 +517,7 @@ try {
 
   await step("opens no port to other computers", async () => {
     const list = powershell("-Command",
-      `Get-NetTCPConnection -State Listen -OwningProcess ${child.pid} | ForEach-Object LocalAddress`);
+      `Get-NetTCPConnection -State Listen -OwningProcess ${app.child.pid} | ForEach-Object LocalAddress`);
     // It has one for the player, or the question was wrong.
     expect(new Set(list.trim().split(/\s+/))).toEqual(new Set(["127.0.0.1"]));
   });
@@ -713,7 +599,7 @@ try {
     powershell("-Command", `Start-Process '${link}'`);
     const dialog = page.getByRole("dialog", { name: "Install an addon" });
     await ready(dialog.getByRole("heading", { name: "Test addon" })).toBeVisible();
-    await ready.poll(running).toBe(1);
+    await ready.poll(() => app.running()).toBe(1);
     look("link");
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
@@ -738,8 +624,31 @@ try {
     await button(page, "Play").click();
     await picture(page);
     await page.keyboard.press("Escape");
+  });
+
+  await step("installs an addon from another addon's list", async () => {
+    await page.getByRole("link", { name: "Addons", exact: true }).click();
+    await page.getByRole("link", { name: "Addons it lists" }).click();
+    await ready(page.getByRole("heading", { name: "Listed by Test addon" })).toBeVisible();
+    await button(page, "Install Listed addon").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "Install", exact: true }).click({ timeout: 10_000 });
+    await ready(dialog.getByText("Listed addon is installed.")).toBeVisible();
+    await button(dialog, "Done").click();
+    look("addon-list");
+    await button(page, "Back").click();
+    await ready(page.getByRole("article", { name: "Listed addon" })).toBeVisible();
+    // Its address is looked for in the last step.
     await close();
   });
+
+  if (compare) {
+    await step("the comparison program measures the same as the app", async () => {
+      page = await launch();
+      await comparisonAgrees(page, compare, out);
+      await close();
+    }, { goOn: true, minutes: 6 });
+  }
 
   await step("opens fully on the screen", async () => {
     page = await launch();
@@ -768,11 +677,9 @@ try {
   }
   throw error;
 } finally {
-  if (child?.exitCode === null) child.kill();
+  app.kill();
   addon.stop();
   for (const path of saved) rmSync(path, { force: true });
-  if (existsSync(trace)) {
-    for (const line of readFileSync(trace, "utf8").trim().split("\n")) console.log(`TRACE ${line}`);
-  }
+  app.printTrace();
 }
-process.exit(failures ? 1 : 0);
+process.exit(app.failures ? 1 : 0);

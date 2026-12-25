@@ -12,8 +12,8 @@ use std::{
 };
 
 use media_app::{
-    App, Services,
-    api::{About, AppError, Command, ErrorCode, Reply},
+    App, Services, Updates,
+    api::{About, AppError, AppEvent, Command, ErrorCode, Reply, UpdateState},
 };
 use media_core::{
     database::Database, player::PlayerEvent, probe::HttpProber, secrets_windows::DpapiSecretBox,
@@ -32,9 +32,12 @@ use crate::{
     startup::{StartupError, is_own_page, is_web_address, is_youtube, link_in},
     stremio_links::windows::Registration,
     torrents::Torrents,
+    updater::windows::Updater,
 };
 
 const EXIT_LIMIT: Duration = Duration::from_millis(1500);
+/// When the installer of a new version has to be written and started, too.
+const INSTALL_LIMIT: Duration = Duration::from_secs(60);
 /// For telling addons that playing has stopped. The window is already gone then.
 const LAST_WORDS: Duration = Duration::from_millis(700);
 /// Enough for the page to draw after it has asked for its first data.
@@ -57,6 +60,7 @@ fn trace(stage: &str) {
 struct Shell {
     /// Empty while closing.
     running: Mutex<Option<Running>>,
+    closing: AtomicBool,
     shown: AtomicBool,
     fullscreen: AtomicBool,
 }
@@ -64,6 +68,7 @@ struct Shell {
 struct Running {
     app: Arc<App>,
     player: Arc<MpvPlayer>,
+    updater: Arc<Updater>,
 }
 
 /// Why nothing works, when the app could not start.
@@ -177,7 +182,14 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
     let monitor = window.current_monitor().ok().flatten();
     let height = monitor.map_or(1080, |monitor| monitor.size().height);
     let (browser, page) = (app.clone(), app.clone());
+    let updater = Arc::new(Updater::new(app.clone()));
     let services = Services {
+        updates: updater.clone(),
+        notices: app
+            .path()
+            .resource_dir()
+            .unwrap_or_default()
+            .join("notices.json"),
         database,
         secrets: Arc::new(DpapiSecretBox),
         player: player.clone(),
@@ -203,8 +215,17 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
     // Setting up starts tasks, so it has to happen inside the runtime.
     let app = tauri::async_runtime::block_on(async {
         App::new(services, move |event| {
+            let ready = matches!(
+                event,
+                AppEvent::UpdateChanged {
+                    state: UpdateState::Ready { .. }
+                }
+            );
             // Only fails while the window is closing.
             let _ = page.emit("app", event);
+            if ready {
+                close(page.clone());
+            }
         })
     })?;
     // `args` would panic at one that is not Unicode, which no link is.
@@ -213,6 +234,7 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
     Ok(Running {
         app: Arc::new(app),
         player,
+        updater,
     })
 }
 
@@ -223,23 +245,29 @@ fn receive_link(app: &App, arguments: &[String]) {
     }
 }
 
-/// Closing mpv's window needs the main thread to keep running, so it happens elsewhere.
+/// Closes the app, and installs the new version if there is one. Closing mpv's window needs the
+/// main thread to keep running, so it happens elsewhere.
 fn close(handle: AppHandle) {
-    thread::spawn(|| {
-        thread::sleep(EXIT_LIMIT);
-        trace("closing took too long; ending the process");
-        // A normal exit runs shutdown code in every loaded library, which can wait
-        // forever on threads that are already gone.
-        // SAFETY: ending our own process needs nothing to be valid afterwards.
-        unsafe {
-            let _ = TerminateProcess(GetCurrentProcess(), 0);
-        }
-    });
+    let shell: State<Shell> = handle.state();
+    if shell.closing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = handle.get_webview_window("main") {
+        // The sound stops a moment later.
+        let _ = window.hide();
+    }
     thread::spawn(move || {
         let shell: State<Shell> = handle.state();
         // On its own line, so that commands arriving now are refused instead of waiting.
         let running = lock(&shell.running).take();
-        if let Some(Running { app, player }) = running {
+        let installs = running.as_ref().is_some_and(|r| r.app.update_ready());
+        end_after(if installs { INSTALL_LIMIT } else { EXIT_LIMIT });
+        if let Some(Running {
+            app,
+            player,
+            updater,
+        }) = running
+        {
             // First of all the sound. A command still at work can hold on to the app.
             tauri::async_runtime::block_on(async {
                 let _ = app.dispatch(Command::Stop).await;
@@ -252,8 +280,31 @@ fn close(handle: AppHandle) {
             }
             drop(player);
             trace("player destroyed");
+            if installs {
+                // So that the next start is not taken for a second one.
+                tauri_plugin_single_instance::destroy(&handle);
+                trace("installing");
+                let result = updater.install();
+                // Only reached when it failed. The version before still works.
+                trace(&format!("not installed: {result:?}"));
+                handle.restart();
+            }
         }
         handle.exit(0);
+    });
+}
+
+/// Ends the process if it is still there by then.
+fn end_after(limit: Duration) {
+    thread::spawn(move || {
+        thread::sleep(limit);
+        trace("closing took too long; ending the process");
+        // A normal exit runs shutdown code in every loaded library, which can wait
+        // forever on threads that are already gone.
+        // SAFETY: ending our own process needs nothing to be valid afterwards.
+        unsafe {
+            let _ = TerminateProcess(GetCurrentProcess(), 0);
+        }
     });
 }
 
@@ -262,8 +313,6 @@ fn on_window_event(window: &Window, event: &WindowEvent) {
         WindowEvent::CloseRequested { api, .. } => {
             trace("close requested");
             api.prevent_close();
-            // The sound stops a moment later.
-            let _ = window.hide();
             close(window.app_handle().clone());
         }
         WindowEvent::Resized(_)
@@ -301,6 +350,7 @@ pub fn run() {
             bring_forward(app);
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
             let window = build_window(&handle)?;
@@ -314,6 +364,7 @@ pub fn run() {
             };
             app.manage(Shell {
                 running: Mutex::new(running),
+                closing: AtomicBool::new(false),
                 shown: AtomicBool::new(false),
                 fullscreen: AtomicBool::new(false),
             });

@@ -1,6 +1,7 @@
 import type {
-  AddonChange, AddonItem, AppError, AppEvent, Command, ConfigTarget, Filters, Inspection, Meta,
-  ImportedAddon, LinkTarget, Quality, RecentStart, Reply, Settings, StreamSession,
+  AddonChange, AddonItem, AddonTarget, AppError, AppEvent, Command, ConfigTarget, Filters,
+  ImportedAddon, Inspection, LinkTarget, ListedItem, Meta, Notice, Quality, RecentStart, Reply,
+  Settings, StreamSession,
 } from "./generated/api.ts";
 import { Store, titleKey, type RowSet, type State } from "./store.ts";
 
@@ -88,10 +89,21 @@ export interface Client {
   exportLog(): Promise<string>;
   /** The user has seen the link that came from the browser. */
   dismissLink(): Promise<void>;
+  /** The answer is in the state once this resolves. */
+  checkForUpdate(): Promise<void>;
+  /** Downloads it and closes the app. A failure is in the state. */
+  installUpdate(): Promise<void>;
+  dismissUpdate(): Promise<void>;
+  /** The licences of everything the app contains. */
+  getNotices(): Promise<Notice[]>;
 
   /** Shows what an addon offers without saving anything. */
-  inspectAddon(text: string): Promise<Inspection>;
-  installAddon(text: string): Promise<AddonItem>;
+  inspectAddon(target: AddonTarget): Promise<Inspection>;
+  installAddon(target: AddonTarget): Promise<AddonItem>;
+  /** One of the lists of other addons that an addon supplies. */
+  getAddonList(
+    installId: string, kind: string, id: string,
+  ): Promise<{ listId: string; items: ListedItem[] }>;
   updateAddon(installId: string, patch: AddonChange): Promise<AddonItem>;
   reorderAddons(installIds: string[]): Promise<void>;
   pinMetaAddon(installId: string | null): Promise<void>;
@@ -244,11 +256,19 @@ export function createClient(transport: Transport): Client {
       store.dismissLink();
       return done({ type: "dismissLink" });
     },
+    checkForUpdate: () => done({ type: "checkForUpdate" }),
+    installUpdate: () => done({ type: "installUpdate" }),
+    dismissUpdate: () => done({ type: "dismissUpdate" }),
+    getNotices: async () => (await send({ type: "getNotices" }, "notices")).items,
     exportLog: async () => (await send({ type: "exportLog" }, "savedFile")).name,
 
-    inspectAddon: async (text) =>
-      (await send({ type: "inspectAddon", text }, "inspection")).inspection,
-    installAddon: (text) => addon({ type: "installAddon", text }),
+    inspectAddon: async (target) =>
+      (await send({ type: "inspectAddon", target }, "inspection")).inspection,
+    installAddon: (target) => addon({ type: "installAddon", target }),
+    getAddonList: async (installId, kind, id) => {
+      const { listId, items } = await send({ type: "getAddonList", installId, kind, id }, "addonList");
+      return { listId, items };
+    },
     updateAddon: (installId, patch) => addon({ type: "updateAddon", installId, patch }),
     reorderAddons: (installIds) => done({ type: "reorderAddons", installIds }),
     pinMetaAddon: (installId) => done({ type: "pinMetaAddon", installId }),

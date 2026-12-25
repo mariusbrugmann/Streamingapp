@@ -8,12 +8,18 @@ on:
       - crates/player-mpv/**
       - crates/media-core/src/player.rs
       - scripts/**
+      - third-party/mpv/**
+      - .github/workflows/mpv.yml
       - docs/proof/checklist.md
       - .github/workflows/windows-proof.yml
 permissions:
   contents: read
+  actions: read
 jobs:
+  mpv:
+    uses: ./.github/workflows/mpv.yml
   build:
+    needs: mpv
     runs-on: windows-latest
     timeout-minutes: 40
     env:
@@ -23,13 +29,13 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.97 --profile minimal && rustup default 1.97
       - uses: Swatinem/rust-cache@v2
-      - name: Get mpv
-        run: >-
-          ./scripts/fetch-mpv.ps1
-          -Url https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-24-af4a2cd749/mpv-dev-x86_64-20261224-git-af4a2cd749.7z
-          -Sha256 ead8b771123d1b2178dd9ecf5d6967b568e021f3be1a6fee94f2d7110e85fa43
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: libmpv-${{ needs.mpv.outputs.key }}
+          run-id: ${{ needs.mpv.outputs.run }}
+          github-token: ${{ github.token }}
+          path: vendor/mpv
+      - run: ./scripts/import-mpv.ps1
       - name: Build
         run: |
           $env:LIB = "$pwd\vendor\mpv;$env:LIB"
@@ -41,7 +47,7 @@ jobs:
       - name: Collect files
         run: |
           New-Item -ItemType Directory video-proof | Out-Null
-          Copy-Item target/release/video-proof.exe, vendor/mpv/libmpv-2.dll, vendor/mpv/mpv-build.txt, LICENSE, docs/proof/checklist.md video-proof
+          Copy-Item target/release/video-proof.exe, vendor/mpv/libmpv-2.dll, vendor/mpv/build-details.md, LICENSE, docs/proof/checklist.md video-proof
       - uses: actions/upload-artifact@v4
         with:
           name: video-proof
