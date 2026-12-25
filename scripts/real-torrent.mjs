@@ -6,22 +6,11 @@
 
 import { createServer } from "node:http";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   Driver, button, installAddon, moves, mustBeUnused, position, slider, wake,
 } from "./drive-app.mjs";
-
-/** What an addon would say about it, or null when it is no usable magnet link. */
-export function streamOf(magnet) {
-  if (!magnet?.startsWith("magnet:?")) return null;
-  const parts = new URLSearchParams(magnet.slice("magnet:?".length));
-  const infoHash = parts.getAll("xt")
-    .map((topic) => /^urn:btih:([0-9a-f]{40})$/i.exec(topic)?.[1]).find(Boolean)?.toLowerCase();
-  if (!infoHash) return null;
-  const trackers = parts.getAll("tr").map((tracker) => `tracker:${tracker}`);
-  return { name: "The torrent", infoHash, sources: [...trackers, `dht:${infoHash}`] };
-}
+import { streamOf } from "./magnet.mjs";
 
 async function serve(stream) {
   const film = { id: "chosen", type: "movie", name: "Chosen film" };
@@ -58,7 +47,7 @@ async function main() {
     await app.step("tests the torrent", async () => {
       await page.getByRole("link", { name: "Home" }).click();
       await page.getByRole("link", { name: /^Chosen film/ }).first().click({ timeout: 10_000 });
-      await button(page, "Test").click({ timeout: 10_000 });
+      await button(page, "Test The torrent").click({ timeout: 10_000 });
       const asked = Date.now();
       await button(page.getByRole("dialog"), "Use torrents").click();
       const result = source(page).getByText(/^(Fast|Slow|No answer yet|Does not work)/);
@@ -93,7 +82,5 @@ async function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  await main();
-  process.exit();
-}
+await main();
+process.exit();

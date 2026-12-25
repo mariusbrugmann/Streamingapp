@@ -1,6 +1,6 @@
 import { connect, createServer } from "node:net";
 import { expect, test } from "vitest";
-import { streamOf } from "../real-torrent.mjs";
+import { streamOf } from "../magnet.mjs";
 import { startProxy } from "../socks.mjs";
 import { longList } from "../test-addon.mjs";
 
