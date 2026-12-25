@@ -1,0 +1,46 @@
+name: Problem
+description: Something does not work
+labels: [bug]
+body:
+  - type: checkboxes
+    attributes:
+      label: Private links
+      options:
+        - label: I have removed addon links, stream links and account keys, also from screenshots.
+          required: true
+  - type: markdown
+    attributes:
+      value: |
+        Requests for addons, sources or content are closed without an answer. If only one addon fails, tell its makers first.
+  - type: input
+    attributes:
+      label: Version
+      description: It is in Settings, under About.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Windows version
+      placeholder: Windows 11, 24H2
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What did you do, step by step?
+      description: You need not name titles.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Log
+      description: Right after the problem, choose Export log in Settings, and paste the text here. It names addons and sites, but no titles or links. Read it first.
+      render: text

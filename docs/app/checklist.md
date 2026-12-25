@@ -51,7 +51,7 @@ Comparing with Stremio (from the folder `start-compare`, on the same PC and conn
 
 If the picture is broken or black, turn off the graphics card under **Settings**, **Playback**, and say so in your report.
 
-Your library, positions, filters and settings stay on this PC. Addons learn which titles you open, because the app asks them for sources. They are only told what you play or save if you turn that on under **Addons**.
+Your library, positions, filters and settings stay on this PC. Addons learn which titles you open, because the app asks them for sources, and those that supply subtitles learn which video starts. More is only sent if you turn it on under **Addons**. [Privacy](../privacy.md) has the details.
 
 ## Reporting a fault
 

@@ -1,10 +1,43 @@
 # Streamingapp
 
-A Windows media client for the open [Stremio addon protocol](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md), built to start playing quickly. It is an independent project, not affiliated with Stremio.
+A media player for Windows that finds films and series through addons you choose, and starts them quickly. It speaks the open [Stremio addon protocol](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md). It is an independent project, **not affiliated with Stremio**.
+
+![The start page, with rows of invented films from an addon](docs/images/home.png)
 
 **It ships empty.** There are no bundled addons, suggested addons, scrapers or content. You install the addons you choose and are responsible for what you use them for.
 
-**Status:** early development. The Windows app can install addons, browse, search and play direct links and torrents, with quality switching and automatic next episode. It remembers where you stopped, keeps a library, shows subtitles from addons and files, and filters sources. Addon setups can be kept in profiles and moved to another PC. Torrents stay off until you accept what they do. It has no installer yet. The [checklist](docs/app/checklist.md) describes how to try it.
+- **Play** starts the best source that starts fast. You can switch the quality while it plays, and if a source fails, the next one takes over.
+- It remembers where you stopped, keeps a library, and goes on to the next episode.
+- It shows subtitles from the video, from addons and from your own files.
+- Filters hide sources you do not want, such as those that are too large.
+- Profiles keep different sets of addons, and can be moved to another PC.
+- Torrents play too, but stay off until you accept what they do.
+
+## Install
+
+**No version has been released yet.** The first one will be under [Releases](https://github.com/mariusbrugmann/Streamingapp/releases).
+
+1. Download the file that ends in `-setup.exe`. It needs a 64-bit Windows 10 or 11.
+2. Run it. It needs no administrator.
+3. Under **Addons**, paste the link of an addon that you trust.
+
+**Windows may warn about an unknown publisher.** The installer has no certificate from a company that Windows knows, because those cost money every year. Choose **More info**, then **Run anyway**. To be sure that the file is the one published here, compare its SHA-256 with `SHA256SUMS` in the release:
+
+```powershell
+Get-FileHash (Get-Item *-setup.exe)
+```
+
+The app looks for new versions once a day, and installs one only when you say so and its signature is right. You can turn that off in **Settings**.
+
+## Privacy
+
+The app sends nothing to its makers. [Privacy](docs/privacy.md) says what it stores, and what addons, GitHub, YouTube and other torrent users learn.
+
+## Problems and ideas
+
+[Open an issue](https://github.com/mariusbrugmann/Streamingapp/issues/new/choose). **Never post a configured addon link or a stream link**, also not in a screenshot: they can give others access to your accounts. Report security faults [privately](SECURITY.md).
+
+# For developers
 
 - `apps/desktop`: the Windows app: the interface (`ui`) and its window (`src-tauri`)
 - `packages/client`: everything the interface can ask for, in TypeScript, with a mock
@@ -12,6 +45,8 @@ A Windows media client for the open [Stremio addon protocol](https://github.com/
 - `crates/media-core`: installs addons, asks them for sources in parallel, filters and ranks the results, starts the best one and falls back when it fails
 - `crates/player-mpv`: playback through mpv
 - `crates/addon-cli`: a command-line tool for trying addons
+- `crates/torrent-engine`: plays torrents
+- `crates/start-compare`: times this app and another one from outside
 - `apps/proof`: a test app for web controls over mpv video on Windows ([checklist](docs/proof/checklist.md))
 
 The [design](docs/superpowers/specs/2026-12-24-media-client-design.md), [interface breakdown](docs/superpowers/specs/2026-12-24-ui-ux-breakdown.md) and [roadmap](docs/superpowers/plans/2026-12-24-roadmap.md) describe where it is going.
@@ -60,7 +95,7 @@ npm test
 npm run test:ui
 ```
 
-`scripts/smoke-app.mjs` works the finished app on Windows. The [Windows app workflow](.github/workflows/windows-app.yml) shows how the app is built.
+`scripts/smoke-app.mjs` works the finished app on Windows, and `scripts/smoke-installer.mjs` installs, updates and removes it. The [Windows app workflow](.github/workflows/windows-app.yml) shows how the app is built.
 
 To measure how quickly a tested link starts:
 
@@ -75,10 +110,8 @@ cargo run --release -p player-mpv --example start_times
 
 These come from a test server on the same Linux machine, set to 100 ms latency and 50 Mbps, playing 1080p at 8 Mbps without a window. Real links and Windows have not been measured yet.
 
-## Reporting problems
-
-**Never post a configured addon link or a stream link in an issue.** They can give others access to your accounts. The tool's own output leaves them out.
+[Contributing](CONTRIBUTING.md) says how changes get in, and [Making a release](docs/releasing.md) how versions come out.
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE)
+[GPL-3.0-or-later](LICENSE). The licences of everything inside are in the app, under **Settings**.

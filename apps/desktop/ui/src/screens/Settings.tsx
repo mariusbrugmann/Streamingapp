@@ -236,7 +236,8 @@ function Privacy({ clearedStarts }: { clearedStarts: () => void }) {
     <>
       <p>
         The app sends nothing to its makers. Addons learn which titles you open, because they are
-        asked for them, but not what you play, unless you allow that on the Addons page.
+        asked for them, and those that supply subtitles learn which video starts. They are only told
+        what you do with it if you allow that on the Addons page.
       </p>
       <div className="actions">
         <button type="button" onClick={() => setAsking("history")}>Clear history</button>

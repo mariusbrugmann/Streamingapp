@@ -19,6 +19,12 @@ It asks for a password. Choose a long one and keep it in your password manager.
 
 Do this before the first release, and do not change the key afterwards.
 
+## Once: private reports
+
+On GitHub, open **Settings**, **Advanced Security**, and turn on **Private vulnerability reporting**. `SECURITY.md` sends people there.
+
+With the first release, also delete the sentence in `README.md` that says there is none yet.
+
 ## Each release
 
 1. Set the new version in `Cargo.toml`, under `[workspace.package]`. It must be higher than every published one.

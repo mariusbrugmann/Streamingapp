@@ -228,14 +228,14 @@ The app is licensed **GPL-3.0-or-later [call]**. That matches the media componen
 | `stremio-shell-ng` | GPL-3.0 | Code may be reused with attribution; the combined work is then GPL-3.0 |
 | Stremio addon SDK, `stremio-core` | MIT | Reuse allowed with notices |
 
-- The mpv builds considered are deleted after 30 days, so releases pin a copy by SHA-256 hosted with this project.
+- The project builds libmpv itself, because ready-made builds do not say exactly what is inside. Every source is pinned by SHA-256 in `third-party/mpv/sources.txt`, and the same sources are published with each release.
 - CI checks dependency licences.
 - Use an original name and logo. "Compatible with Stremio addons" is a description, not a brand.
 - Matching Stremio's structure does not guarantee the same legal position. Being open source does not settle it either: bundled torrents, codec patents and local law need a lawyer's review before public release. This document is not legal advice.
 
 ## 13. Release
 
-Signed installer, WebView2 check, signed updates with user approval, third-party notices page. Updates are hosted on GitHub Releases. Avoiding Windows' unknown-publisher warning needs a code-signing certificate, bought or from a programme for open-source projects. The repository also gets a README, contribution guide, and issue templates that ask people not to post private addon links.
+Installer for one user, WebView2 check, signed updates with user approval, third-party notices page. Updates are hosted on GitHub Releases. The first release has no code-signing certificate, so Windows warns about an unknown publisher; avoiding that needs one, bought or from a programme for open-source projects. Updates are signed with a key of the project's own either way. Workflows only make drafts, and the owner publishes. The repository also gets a README, contribution guide, and issue templates that ask people not to post private addon links.
 
 ## 14. Testing
 
