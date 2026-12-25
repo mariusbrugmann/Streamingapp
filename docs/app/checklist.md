@@ -26,7 +26,16 @@ Mark each item pass or fail, with a note if something looked wrong or was hard t
 - [ ] 18. Set a limit under **Filters** on a film's page. The list follows at once, and the filter is still there after a restart.
 - [ ] 19. Turn off your internet connection. The app says what is wrong, and works again once you are back online.
 
-Not in this version yet: torrents, profiles and a settings page.
+For torrents, use an addon of your own that offers one whose licence allows sharing it, such as an openly licensed film.
+
+- [ ] 20. Pick the torrent, or press **Play** when there is nothing else. The app explains what torrents do and asks before anything is downloaded.
+- [ ] 21. Choose **Use torrents**. It plays, and goes on after a jump to a later part. Note roughly how long both take.
+- [ ] 22. Note whether Windows asks about the firewall. If it does, choose **Cancel**: the torrent should play anyway.
+- [ ] 23. **Sources** shows how many peers there are, and the download and upload speed.
+- [ ] 24. Go back to the film's page. In Task Manager, the app's network use drops to about nothing.
+- [ ] 25. Under **Filters**, turn torrents off. They are hidden, also after a restart.
+
+Not in this version yet: profiles and a settings page.
 
 Your library, positions and filters stay on this PC. An addon is only told what you play or save if you turn that on under **Addons**.
 

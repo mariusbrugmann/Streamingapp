@@ -4,7 +4,7 @@ A Windows media client for the open [Stremio addon protocol](https://github.com/
 
 **It ships empty.** There are no bundled addons, suggested addons, scrapers or content. You install the addons you choose and are responsible for what you use them for.
 
-**Status:** early development. The Windows app can install addons, browse, search and play direct links, with quality switching and automatic next episode. It remembers where you stopped, keeps a library, shows subtitles from addons and files, and filters sources. It has no installer, torrents or settings page yet. The [checklist](docs/app/checklist.md) describes how to try it.
+**Status:** early development. The Windows app can install addons, browse, search and play direct links and torrents, with quality switching and automatic next episode. It remembers where you stopped, keeps a library, shows subtitles from addons and files, and filters sources. Torrents stay off until you accept what they do. It has no installer or settings page yet. The [checklist](docs/app/checklist.md) describes how to try it.
 
 - `apps/desktop`: the Windows app: the interface (`ui`) and its window (`src-tauri`)
 - `packages/client`: everything the interface can ask for, in TypeScript, with a mock
