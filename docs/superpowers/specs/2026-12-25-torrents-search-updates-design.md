@@ -4,15 +4,16 @@ Adds to `2026-12-24-media-client-design.md`. Where the two differ, this one coun
 
 ## 1. Why
 
-The owner wants to open the app, find any title, and press Play without wondering what will work. Today torrents are never tested before Play, search needs an addon, and Settings says little about updates.
+The owner wants to open the app, find any title, and press Play without wondering what will work. Today torrents are never tested before Play, search finds nothing in lists of addons that have no search of their own, and Settings says little about updates.
 
 **Goals**
 - Torrents and direct links are tested, ranked and replaced by each other in one system.
-- Search and title pages work with no addon installed.
+- Search finds every title in the lists of the user's addons, at once and without asking anyone.
 - Settings shows the state of updates in full.
 
 **Not included**
 - A search for torrents, a tracker list of our own, or any suggested addon. The app still finds sources only through addons the user installs.
+- Search without any addon. The owner first chose TMDB for it, then decided for the addons' own lists: no key, no service that sees searches, and nothing to agree to. It can be added later.
 - Separate updates for mpv or the torrent engine.
 - A new look. The interface stays a template.
 
@@ -23,7 +24,7 @@ The owner wants to open the app, find any title, and press Play without wonderin
 | Question | Considered | Chosen |
 |---|---|---|
 | Torrent engine | A separate program; the present `librqbit` inside the app | The present one. It already serves files with `Range` on `127.0.0.1`, supports SOCKS5 and starts at once |
-| Search data | TMDB; IMDb's files; TVmaze | TMDB, chosen by the owner: films, series, posters and episodes from one place |
+| Search data | TMDB; IMDb's files; the lists of the user's addons | The addons' lists, chosen by the owner: instant, private, no key. A title in no list is found only if an addon can search for it |
 | Finding updates | GitHub's REST API with a checksum; the signed `latest.json` of the latest release | The signed file **[call]**. It is already built and tested, a checksum from the same page proves less, and the API adds a request limit and a second thing that can fail |
 
 ## 3. Torrents
@@ -59,18 +60,14 @@ The owner wants to open the app, find any title, and press Play without wonderin
 
 ## 4. Search
 
-- **Module:** `catalogue` in `media-core`, behind a trait, with TMDB as the only implementation. `media-app` merges its results with those of addons.
-- **Request:** text goes to TMDB 250 ms after the last key. Films and series are shown; people are not. Then the IMDb IDs of the results are fetched, six at a time. A result can be opened before its ID is there; the page waits for it.
-- **Saved titles:** everything TMDB returned goes into an FTS5 index in SQLite, and answers while TMDB is being asked. It is deleted after 150 days, because TMDB allows six months at most, and holds 50,000 titles at most. No list is downloaded beforehand.
-- **Addons:** those that can search are asked at the same time, and never hold up the built-in results. A title with the same kind and IMDb ID appears once, under the built-in results. The rest stay in groups by addon, as now.
-- **Title page:** an addon's details come first, as now, since its episode numbers match its sources. Without an addon, TMDB supplies the description, picture, running time and episodes, and episodes become `tt…:season:episode`. Seasons are fetched when they are opened. Numbers can differ from an addon's for a few series.
-- **No IMDb ID:** the page opens and says that addons cannot be asked for sources.
-- **No sources addon:** the page says so and offers **Install an addon**.
-- **Offline, refused key, too many requests:** saved titles stay, with a short message and **Try again**. A "too many" answer is respected before asking again.
-- **Key:** the owner's free TMDB key goes in when GitHub builds the app, from a repository variable, never into the source. Anyone can extract it from the app, so it protects nothing else. Settings takes a key of one's own, which wins. A build without any key searches saved titles and addons only, and says so.
-- **Switch:** built-in search can be turned off. **[call]**
-- **Credit:** TMDB's logo and the sentence it requires stand under **About**. TMDB is free only for non-commercial use. If the app ever earns money, this needs an agreement first.
-- **Privacy:** TMDB sees the search text and the IP address. The privacy page and the setting say so. The app does not keep searches.
+- **What is searched:** the titles in every list of the user's addons that needs no choice first, plus lists opened in Discover. Name, year, kind, ID and poster are saved in the app's database, in an FTS5 index. Poster addresses are encrypted, because they can hold an addon's private key.
+- **Filling it:** what Home and Discover load is saved at once. In the background the app reads on through each list, up to 10 pages, once a day. It asks one page at a time, waits between them, and stops while a video starts or plays. **[call]**
+- **Request:** results appear while typing, from the second letter. Every word must begin a word of the name; accents and capitals do not matter; a year narrows it. The exact name comes first.
+- **Addons:** those that can search are asked when typing pauses, and never hold up the saved titles. A title with the same kind and ID appears once, under **In your lists**. The rest stay in groups by addon, as now.
+- **Whose titles:** only those of addons that are on in the active profile. Removing an addon deletes its titles. A title not seen in a list for 30 days goes too. At most 50,000 are kept.
+- **Title page:** as now, an addon supplies the details. When none has them, a film still opens with what its list said, so sources can be asked for. A series cannot, since nobody knows its episodes; the page says so.
+- **Nothing to search:** with no addon that has lists or search, the page says so and offers **Install an addon**. While lists are still being read for the first time, it says that too.
+- **Privacy:** searching saved titles tells nobody anything. Search text is not saved, nor is what addons' own search returned.
 
 ## 5. Updates
 
@@ -87,25 +84,25 @@ The owner wants to open the app, find any title, and press Play without wonderin
 |---|---|
 | Source | `status` (notTested, testing, fast, slow, noAnswer, dead), `peers`, `firstPieceMs`; command `testSource` |
 | Torrents | `engine` (off, starting, running), `proxy` (off, checking, works, fails); settings for the proxy; command `testProxy` |
-| Search | group `builtIn` with its own state (saved, loading, ready, offline, refused, noKey, off); groups per addon without repeats |
-| Title | `detailsFrom` (addon or TMDB), `noImdbId` |
+| Search | `inLists`: titles found, and state (empty, reading, ready); groups per addon without repeats |
+| Title | `fromList`: whether only a list knew it |
 | Updates | `currentVersion`, `latestVersion`, `status`, `downloadPercent`, `lastChecked`, `notes`; commands `checkForUpdate`, `installUpdate`, `openReleasePage` |
 
-No address of a stream or addon, no proxy password and no TMDB key reaches the page. The mock has a scenario for every state. `2026-12-24-ui-ux-breakdown.md` gets these screens, states, fields and controls.
+No address of a stream or addon and no proxy password reaches the page. The mock has a scenario for every state. `2026-12-24-ui-ux-breakdown.md` gets these screens, states, fields and controls.
 
 ## 7. Proof
 
-- **Search with no addon:** a new app against a fake TMDB finds a film and a series, opens both, and after a sources addon is installed asks it for the right `tt` IDs. Once, by hand, against the real TMDB.
+- **Search:** an addon with lists and no search is installed; a film on the third page of its list is found, opens, and its sources are asked for with the right ID, also after a restart without network. With no addon, the page says what to do.
 - **Mixed fallback:** a dead direct link, then a torrent from our own seeder; and a torrent whose seeder disappears in mid-film, then a direct link. Both go on at the same place, on real Windows.
 - **Real swarm:** a separate run, started by hand, plays an openly licensed film (Big Buck Bunny, Creative Commons). It does not decide whether other changes pass, because strangers' computers do.
 - **Proxy:** with a SOCKS5 proxy of our own, nothing for torrents leaves by another way, including DNS; when it stops, playback ends.
 - **Consent:** with "Ask first" or "Off", opening titles causes no torrent traffic at all.
 - **Deletion:** the folder is empty after stopping, after a change of source and after leaving a tested title.
 - **Updates:** a fake release for every state, and the present test that installs a newer version on real Windows.
-- **Speed:** the start targets of the first design still hold, with built-in search and torrent tests on.
+- **Speed:** the start targets of the first design still hold, while lists are being read and torrent tests are on.
 
 ## 8. Order
 
-1. One scale, fallback both ways and the 15-second limit. 2. Torrent test, deletion and proxy. 3. Search and title pages. 4. Updates section. 5. Documents and the full Windows run. Each step leaves a working app.
+1. One scale, fallback both ways and the 15-second limit. 2. Torrent test, deletion and proxy. 3. Search. 4. Updates section. 5. Documents and the full Windows run. Each step leaves a working app.
 
-**Needed from the owner:** a TMDB key before step 3 can be tried for real. The update key and a first release before updates can.
+**Needed from the owner:** the update key and a first release before updates can be tried for real.
