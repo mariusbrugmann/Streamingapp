@@ -116,6 +116,7 @@ impl MpvPlayer {
             ("duration", Format::Double),
             ("pause", Format::Flag),
             ("paused-for-cache", Format::Flag),
+            ("seeking", Format::Flag),
             ("cache-buffering-state", Format::Int64),
             ("demuxer-cache-time", Format::Double),
             ("volume", Format::Double),
@@ -585,6 +586,10 @@ fn property_event(property: &sys::mpv_event_property, current: Option<u64>) -> O
                 b"paused-for-cache" => current.map(|load_id| PlayerEvent::Buffering {
                     load_id,
                     buffering: on,
+                }),
+                b"seeking" => current.map(|load_id| PlayerEvent::Seeking {
+                    load_id,
+                    seeking: on,
                 }),
                 _ => None,
             }

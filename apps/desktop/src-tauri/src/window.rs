@@ -12,8 +12,8 @@ use std::{
 };
 
 use media_app::{
-    App, Services, Updates,
-    api::{About, AppError, AppEvent, Command, ErrorCode, Reply, UpdateState},
+    App, ReadingPace, Services, Updates,
+    api::{About, AppError, AppEvent, Command, ErrorCode, Reply, UpdateState, UpdateStatus},
 };
 use media_core::{
     database::Database, player::PlayerEvent, probe::HttpProber, secrets_windows::DpapiSecretBox,
@@ -184,6 +184,7 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
     let (browser, page) = (app.clone(), app.clone());
     let updater = Arc::new(Updater::new(app.clone()));
     let services = Services {
+        reading: ReadingPace::default(),
         updates: updater.clone(),
         notices: app
             .path()
@@ -208,6 +209,7 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
         about: About {
             version: app.package_info().version.to_string(),
             player_version: player.mpv_version(),
+            torrent_engine_version: torrent_engine::VERSION.to_owned(),
         },
         links: Arc::new(Registration),
         display_height: u16::try_from(height).unwrap_or(u16::MAX),
@@ -218,7 +220,10 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
             let ready = matches!(
                 event,
                 AppEvent::UpdateChanged {
-                    state: UpdateState::Ready { .. }
+                    state: UpdateState {
+                        status: UpdateStatus::Installing,
+                        ..
+                    }
                 }
             );
             // Only fails while the window is closing.

@@ -1,7 +1,7 @@
 import type {
   About, AddonItem, AppError, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, Filters,
-  LibraryItem, PlayerSnapshot, ProfileItem, Settings, StreamSession, TitleState, UpdateState,
-  WatchItem,
+  LibraryItem, ListResults, PlayerSnapshot, ProfileItem, Settings, StreamSession, TitleState, TorrentState,
+  UpdateState, WatchItem,
 } from "./generated/api.ts";
 
 /** Which rows a request fills. Each new request of a kind replaces the one before it. */
@@ -17,6 +17,10 @@ export type State = {
   player: PlayerSnapshot;
   /** Absent until the first request has been answered. */
   rows: Partial<Record<RowSet, CatalogRow[]>>;
+  /** Titles in the lists of the user's addons, and the text they were searched for. */
+  listSearch: ({ text: string } & ListResults) | null;
+  /** Changes when searching the lists again can find something else. */
+  listsVersion: number;
   sessions: Record<string, StreamSession>;
   library: LibraryItem[];
   continueWatching: WatchItem[];
@@ -29,6 +33,8 @@ export type State = {
   receivedLink: string | null;
   /** A newer version of the app. */
   update: UpdateState;
+  /** How the app takes part in torrents, and through which proxy. */
+  torrents: TorrentState;
   /** What is known about titles that were opened, by `titleKey`. */
   titles: Record<string, TitleState>;
   fullscreen: boolean;
@@ -56,6 +62,16 @@ export const newSettings: Settings = {
   openStremioLinks: false, lookForUpdates: true,
 };
 
+export const noUpdate: UpdateState = {
+  status: "idle", currentVersion: "", latestVersion: null, downloadPercent: null,
+  lastCheckedMs: null, notes: null, message: null, hidden: false,
+};
+
+export const noNetwork: TorrentState = {
+  engine: "off", proxy: "off", proxyHost: null, proxyPort: null, proxyUser: null,
+  hasPassword: false,
+};
+
 export const titleKey = (kind: string, id: string) => `${kind}/${id}`;
 
 const KEPT_SESSIONS = 4;
@@ -64,9 +80,10 @@ const KEPT_SESSIONS = 4;
 export class Store {
   #state: State = {
     ready: false, startError: null, addons: [], catalogs: [], player: idlePlayer, rows: {}, sessions: {},
-    library: [], continueWatching: [], filters: noFilters, settings: newSettings, profiles: [],
-    about: { version: "", playerVersion: "" }, receivedLink: null, update: { type: "none" },
-    titles: {}, fullscreen: false,
+    listSearch: null, listsVersion: 0, library: [], continueWatching: [], filters: noFilters, settings: newSettings, profiles: [],
+    about: { version: "", playerVersion: "", torrentEngineVersion: "" }, receivedLink: null,
+    update: noUpdate,
+    torrents: noNetwork, titles: {}, fullscreen: false,
   };
   #listeners = new Set<() => void>();
   /** Kinds of news that came before the snapshot, which is older. */
@@ -86,7 +103,7 @@ export class Store {
     if (this.#news.has("reset")) return;
     const {
       addons, catalogs, player, library, continueWatching, filters, settings, profiles, about,
-      receivedLink, update,
+      receivedLink, update, torrents,
     } = snapshot;
     this.#set({
       ready: true, about, player: newer(this.#state.player, player),
@@ -97,7 +114,12 @@ export class Store {
       ...(this.#news.has("profilesChanged") ? {} : { profiles }),
       ...(this.#news.has("linkReceived") ? {} : { receivedLink }),
       ...(this.#news.has("updateChanged") ? {} : { update }),
+      ...(this.#news.has("torrentStateChanged") ? {} : { torrents }),
     });
+  }
+
+  takeListSearch(listSearch: State["listSearch"]) {
+    this.#set({ listSearch });
   }
 
   failToStart(startError: AppError) {
@@ -112,7 +134,8 @@ export class Store {
         this.#requests = {};
         return this.#set({
           ...rest, ready: true, player: newer(this.#state.player, player),
-          rows: {}, sessions: {}, titles: {},
+          rows: {}, sessions: {}, titles: {}, listSearch: null,
+          listsVersion: this.#state.listsVersion + 1,
         });
       }
       case "addonsChanged":
@@ -123,10 +146,14 @@ export class Store {
         return this.#takeRow("home", event.requestId, event.row);
       case "searchGroupChanged":
         return this.#takeRow("search", event.requestId, event.group);
+      case "listsChanged":
+        return this.#set({ listsVersion: this.#state.listsVersion + 1 });
       case "streamSessionChanged":
         return this.takeSession(event.session);
       case "libraryChanged":
         return this.#set({ library: event.library, continueWatching: event.continueWatching });
+      case "torrentStateChanged":
+        return this.#set({ torrents: event.state });
       case "filtersChanged":
         return this.#set({ filters: event.filters });
       case "settingsChanged":

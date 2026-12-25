@@ -1,8 +1,8 @@
 import type {
-  RecentStart, Settings, AddonItem, AddonStatus, CatalogInfo, LoadStatus, Meta, MissingItem, MetaPreview, PlayerPhase, PlayerSnapshot,
-  Filters, StreamItem, StreamPhase, TorrentSettings, Track,
+  RecentStart, Settings, AddonItem, AddonStatus, CatalogInfo, ListsState, LoadStatus, Meta, MissingItem, MetaPreview, PlayerPhase, PlayerSnapshot,
+  Filters, StreamItem, StreamPhase, TorrentSettings, TorrentState, Track, UpdateState,
 } from "../generated/api.ts";
-import { ADDONS, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
+import { ADDONS, ALL_TITLES, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
 import type { Saved } from "./shelf.ts";
 
 /** What one catalog answers. Without an outcome it never does. */
@@ -45,7 +45,14 @@ export type Scenario = {
   /** How Discover's list answers. */
   discover?: "endless" | "never" | "stuckOnMore" | "empty" | "error" | "ends";
   /** An `error` goes away when tried again; `gone` does not. */
-  meta?: "never" | "error" | "gone";
+  meta?: "never" | "error" | "gone" | "fromList" | "incomplete";
+  /** What the app has read of the addons' lists. Otherwise everything. */
+  lists?: {
+    titles: MetaPreview[];
+    state?: ListsState;
+    later?: { afterMs: number; titles: MetaPreview[] };
+    answersAfterMs?: (text: string) => number;
+  };
   /** The title's own text, when it matters. */
   title?: MetaPreview;
   /** Trailers, and pages about the title. */
@@ -56,6 +63,7 @@ export type Scenario = {
   saved?: () => Saved[];
   filters?: Partial<Filters>;
   torrents?: Partial<TorrentSettings>;
+  network?: Partial<TorrentState>;
   /** The active one has `addons`. */
   profiles?: MockProfile[];
   /** Said to every profile file. */
@@ -68,6 +76,8 @@ export type Scenario = {
   noticesMissing?: true;
   /** The newest version of the app. `fails` is said to the first download. */
   newVersion?: { version: string; notes: string; fails?: string };
+  /** What is known about new versions at the start. */
+  update?: Partial<UpdateState>;
   /** Said to every change of the settings. */
   refuse?: string;
 
@@ -85,6 +95,10 @@ const shown = (from: number, afterMs = 100): RowPlan => ({ afterMs, items: title
 const failed: RowPlan = { afterMs: 300, error: "The addon could not be reached." };
 const empty: RowPlan = { afterMs: 100, items: [] };
 const never: RowPlan = { afterMs: Infinity };
+
+const NEW_VERSION = {
+  version: "0.2.0", notes: "Films start faster.\n\n<b>Fixed</b>: subtitles stay after a jump.",
+};
 
 export const NORMAL_ROWS: RowPlan[] = [
   shown(0),
@@ -248,8 +262,24 @@ const all = {
 
   "search-before": { about: "Nothing typed yet", route: "/search" },
   "search-no-addon": {
-    about: "No addon can search", route: SEARCH, catalogs: [], plans: [],
+    about: "No addon has lists or can search", route: SEARCH, catalogs: [], plans: [],
+    lists: { titles: [], state: "empty" },
     rows: { page: "search", statuses: [] },
+  },
+  "search-lists-only": {
+    about: "Titles from the lists, and no addon that searches", route: SEARCH, catalogs: [],
+    plans: [], rows: { page: "search", statuses: [] },
+  },
+  "search-reading": {
+    about: "The lists are being read for the first time", route: SEARCH,
+    plans: [empty, empty, empty, empty],
+    lists: {
+      titles: titles(0, 12), state: "reading", later: { afterMs: 2000, titles: ALL_TITLES },
+    },
+  },
+  "search-slow-answer": {
+    about: "The first answer comes after the second", route: "/",
+    lists: { titles: ALL_TITLES, answersAfterMs: (text) => (text === "sm" ? 600 : 5) },
   },
   "search-partial": {
     about: "Some results, others on the way", route: SEARCH,
@@ -257,7 +287,7 @@ const all = {
     rows: { page: "search", statuses: ["ready", "loading", "empty", "loading"] },
   },
   "search-none": {
-    about: "Nothing found", route: SEARCH, plans: [empty, empty, empty, empty],
+    about: "Nothing found", route: SEARCH, lists: { titles: [] }, plans: [empty, empty, empty, empty],
     rows: { page: "search", statuses: ["empty", "empty", "empty", "empty"] },
   },
   "search-some-failed": {
@@ -266,12 +296,21 @@ const all = {
     rows: { page: "search", statuses: ["ready", "error", "empty", "empty"] },
   },
   "search-all-failed": {
-    about: "Every addon failed", route: SEARCH, plans: [failed, failed, failed, failed],
+    about: "Every addon failed", route: SEARCH, lists: { titles: [] },
+    plans: [failed, failed, failed, failed],
     rows: { page: "search", statuses: ["error", "error", "error", "error"] },
   },
 
   detail: {
     about: "A film, ready to play", route: MOVIE,
+    sources: { phase: "complete", addons: ["done", "done"] },
+  },
+  "detail-from-list": {
+    about: "A film that only a list knows", route: MOVIE, meta: "fromList",
+    sources: { phase: "complete", addons: ["done", "done"] },
+  },
+  "detail-incomplete": {
+    about: "A film whose details could not be loaded now", route: MOVIE, meta: "incomplete",
     sources: { phase: "complete", addons: ["done", "done"] },
   },
   "detail-series": {
@@ -387,9 +426,28 @@ const all = {
     asked: [ask("quick", "done", SOURCES.torrents())],
     sources: { phase: "complete", addons: ["done"] },
   },
+  "sources-status": {
+    about: "One source for every result of a test", route: MOVIE, torrents: { useTorrents: "on" },
+    asked: [ask("quick", "done", SOURCES.status())],
+    sources: { phase: "complete", addons: ["done"] },
+  },
   "torrents-off": {
     about: "Torrents are turned off", route: MOVIE, torrents: { useTorrents: "off" },
     sources: { phase: "complete", addons: ["done", "done"] },
+  },
+
+  "torrents-proxy": {
+    about: "Torrents go through a proxy", route: "/settings", torrents: { useTorrents: "on" },
+    network: { engine: "running", proxy: "works", proxyHost: "proxy.example", proxyPort: 1080,
+      proxyUser: "me", hasPassword: true },
+  },
+  "torrents-proxy-fails": {
+    about: "The proxy does not answer", route: "/settings", torrents: { useTorrents: "on" },
+    network: { proxy: "fails", proxyHost: "dead.example", proxyPort: 1080 },
+  },
+  "torrents-proxy-unreadable": {
+    about: "The saved proxy cannot be read", route: "/settings", torrents: { useTorrents: "on" },
+    network: { proxy: "fails" },
   },
 
   "player-choosing": { about: "Looking for the best source", route: "/player", phase: "choosing" },
@@ -494,9 +552,7 @@ const all = {
   },
   update: {
     about: "A new version of the app", route: "/", plans: NORMAL_ROWS, saved: SAVED,
-    newVersion: {
-      version: "0.2.0", notes: "Films start faster.\n\n<b>Fixed</b>: subtitles stay after a jump.",
-    },
+    newVersion: NEW_VERSION,
   },
   "addon-lists": {
     about: "An addon that lists other addons", route: "/addons", plans: NORMAL_ROWS,
@@ -518,6 +574,31 @@ const all = {
       version: "0.2.0", notes: "",
       fails: "The update could not be verified, so it was not installed.",
     },
+  },
+  "update-checking": {
+    about: "Looking for a new version", route: "/settings", update: { status: "checking" },
+  },
+  "update-up-to-date": {
+    about: "The newest version", route: "/settings",
+    update: { status: "upToDate", latestVersion: "0.1.0", lastCheckedMs: Date.UTC(2026, 10, 2, 20, 5) },
+  },
+  "update-downloading": {
+    about: "A new version on its way", route: "/settings", newVersion: NEW_VERSION,
+    update: { status: "downloading", downloadPercent: 40 },
+  },
+  "update-ready": {
+    about: "A new version waits to be installed", route: "/settings", newVersion: NEW_VERSION,
+    saved: SAVED, update: { status: "ready" },
+  },
+  "update-offline": {
+    about: "New versions could not be asked for", route: "/settings",
+    update: {
+      status: "error", hidden: true,
+      message: "The app could not ask for new versions. Check your internet connection.",
+    },
+  },
+  "update-unsupported": {
+    about: "A copy that cannot update", route: "/settings", update: { status: "unsupported" },
   },
   "settings-refused": {
     about: "Windows refuses a change", route: "/settings",

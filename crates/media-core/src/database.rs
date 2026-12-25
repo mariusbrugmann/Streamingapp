@@ -8,7 +8,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 /// Each entry moves the database up one version. Released entries never change.
-const VERSIONS: [&str; 4] = [
+const VERSIONS: [&str; 5] = [
     "
 CREATE TABLE settings (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
 CREATE TABLE addons (
@@ -75,6 +75,47 @@ CREATE TABLE watch_state (
 ) STRICT;
 ALTER TABLE profiles ADD COLUMN filters_json TEXT NOT NULL DEFAULT '{}';",
     "ALTER TABLE profiles ADD COLUMN missing_json TEXT NOT NULL DEFAULT '[]';",
+    "
+CREATE TABLE list_titles (
+    id INTEGER PRIMARY KEY,
+    install_id TEXT NOT NULL REFERENCES addons(install_id) ON DELETE CASCADE,
+    list_kind TEXT NOT NULL,
+    catalog_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    meta_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    release_info TEXT,
+    poster_shape TEXT NOT NULL,
+    sealed_poster BLOB,
+    details_json TEXT NOT NULL,
+    seen_at INTEGER NOT NULL,
+    UNIQUE (install_id, list_kind, catalog_id, kind, meta_id)
+) STRICT;
+CREATE INDEX list_titles_title ON list_titles (kind, meta_id);
+CREATE INDEX list_titles_seen ON list_titles (seen_at);
+CREATE TABLE list_reads (
+    install_id TEXT NOT NULL REFERENCES addons(install_id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    catalog_id TEXT NOT NULL,
+    read_at INTEGER NOT NULL,
+    PRIMARY KEY (install_id, kind, catalog_id)
+) STRICT;
+CREATE VIRTUAL TABLE list_words USING fts5 (
+    name, content = 'list_titles', content_rowid = 'id',
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+INSERT INTO list_words (list_words, rank) VALUES ('secure-delete', 1);
+CREATE TRIGGER list_words_added AFTER INSERT ON list_titles BEGIN
+    INSERT INTO list_words (rowid, name) VALUES (new.id, new.name);
+END;
+CREATE TRIGGER list_words_removed AFTER DELETE ON list_titles BEGIN
+    INSERT INTO list_words (list_words, rowid, name) VALUES ('delete', old.id, old.name);
+END;
+CREATE TRIGGER list_words_changed AFTER UPDATE OF name ON list_titles
+WHEN old.name <> new.name BEGIN
+    INSERT INTO list_words (list_words, rowid, name) VALUES ('delete', old.id, old.name);
+    INSERT INTO list_words (rowid, name) VALUES (new.id, new.name);
+END;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -95,6 +136,8 @@ impl Database {
         db.pragma_update(None, "foreign_keys", true)?;
         // Removed links and history must not stay readable in the file.
         db.pragma_update(None, "secure_delete", true)?;
+        // In kB. A search can touch every title, and reading them from the file again takes longer.
+        db.pragma_update(None, "cache_size", -24_000)?;
         // Immediate, so a second copy starting now waits instead of upgrading as well.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -137,7 +180,11 @@ impl Database {
         let tx = db.transaction()?;
         tx.pragma_update(None, "defer_foreign_keys", true)?;
         let tables: Vec<String> = tx
-            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")?
+            // The words belong to SQLite, and go with the titles they are from.
+            .prepare(
+                "SELECT name FROM sqlite_schema
+                 WHERE type = 'table' AND name NOT GLOB 'list_words*'",
+            )?
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         for table in tables {
@@ -266,6 +313,47 @@ mod tests {
         assert!(holds());
         db.lock().execute("DELETE FROM settings", []).unwrap();
         assert!(!holds());
+    }
+
+    #[test]
+    fn a_version_4_database_keeps_everything() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("app.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&VERSIONS[..4].concat()).unwrap();
+        old.execute_batch(
+            "PRAGMA user_version = 4;
+             UPDATE profiles SET missing_json = '[1]';
+             INSERT INTO addons VALUES ('a', x'00', x'01', '{}');
+             INSERT INTO start_timings VALUES (1, 'a', 'h', 1, 1, 1, NULL, NULL, 1);
+             INSERT INTO titles VALUES ('movie', 'm', 'M', NULL, 'poster', NULL, '[]', 1, NULL);
+             INSERT INTO watch_state VALUES ('movie', 'm', 'm', 5000, 9000, 0, 1);
+             INSERT INTO settings VALUES ('volume', CAST('40' AS BLOB));",
+        )
+        .unwrap();
+        drop(old);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.setting("volume").unwrap().as_deref(), Some("40"));
+        let counts: (i64, i64, i64, i64, i64, String) = db
+            .lock()
+            .query_row(
+                "SELECT (SELECT count(*) FROM addons), (SELECT count(*) FROM start_timings),
+                     (SELECT count(*) FROM titles), (SELECT count(*) FROM watch_state),
+                     (SELECT count(*) FROM list_titles), (SELECT missing_json FROM profiles)",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 1, 1, 1, 0, "[1]".into()));
     }
 
     #[test]

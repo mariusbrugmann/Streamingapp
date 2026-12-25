@@ -117,7 +117,7 @@ enum Command {
     ForgetStarts,
     Retry(String),
     SetContext(Box<RankContext>),
-    SetProbe(String, Probe),
+    SetProbe(String, Probe, Option<u32>),
 }
 
 /// The sources for one video. Dropping it cancels every request still running.
@@ -220,8 +220,8 @@ impl StreamSession {
         self.send(Command::ForgetStarts);
     }
 
-    pub(crate) fn set_probe(&self, stream_id: &str, probe: Probe) {
-        self.send(Command::SetProbe(stream_id.to_owned(), probe));
+    pub(crate) fn set_probe(&self, stream_id: &str, probe: Probe, peers: Option<u32>) {
+        self.send(Command::SetProbe(stream_id.to_owned(), probe, peers));
     }
 
     fn send(&self, command: Command) {
@@ -317,7 +317,8 @@ struct Worker {
     history: Option<StartHistory>,
     /// Looked up once per addon and host.
     past_starts: HashMap<(String, String), Option<u32>>,
-    probes: HashMap<String, Probe>,
+    /// With how many people have it, for torrents.
+    probes: HashMap<String, (Probe, Option<u32>)>,
     tasks: JoinSet<FetchResult>,
     may_skip: bool,
     enough: bool,
@@ -362,8 +363,8 @@ impl Worker {
                     self.start(index, false);
                 }
             }
-            Command::SetProbe(stream_id, probe) => {
-                self.probes.insert(stream_id, probe);
+            Command::SetProbe(stream_id, probe, peers) => {
+                self.probes.insert(stream_id, (probe, peers));
             }
             Command::ForgetStarts => self.past_starts.clear(),
             Command::SetContext(ctx) => {
@@ -478,6 +479,7 @@ impl Worker {
             .iter()
             .filter(|r| {
                 r.is_candidate()
+                    && r.candidate.probe != Probe::NoAnswer
                     && r.candidate.tier == Tier::Primary
                     && self
                         .ctx
@@ -523,8 +525,11 @@ impl Worker {
                     continue;
                 }
                 let stream_id = format!("{:016x}", self.ids.hash_one(&identity));
+                let known = self.probes.get(&stream_id).copied();
+                let (probe, peers) = known.unwrap_or_default();
                 candidates.push(Candidate {
-                    probe: self.probes.get(&stream_id).copied().unwrap_or_default(),
+                    probe,
+                    peers,
                     history_ms: self.history.as_ref().and_then(|history| {
                         let host = stream.source.host()?.to_owned();
                         *self

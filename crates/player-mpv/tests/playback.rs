@@ -3,6 +3,10 @@ mod common;
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -412,4 +416,64 @@ fn waits_longer_for_patient_loads() {
     });
     assert!(patient, "gave up");
     assert!(!other, "waited too long for an ordinary link");
+}
+
+/// Sends the first half of the clip. Whoever asks for the rest gets it only until it is `gone`.
+fn loses_the_end(gone: Arc<AtomicBool>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let gone = gone.clone();
+            thread::spawn(move || {
+                let mut from = 0;
+                for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+                    let line = line.unwrap_or_default().to_lowercase();
+                    if let Some(range) = line.strip_prefix("range: bytes=") {
+                        from = range.split('-').next().unwrap().parse().unwrap();
+                    } else if line.is_empty() {
+                        break;
+                    }
+                }
+                let clip = large_clip();
+                let (size, half) = (clip.len(), clip.len() / 2);
+                let until = if from < half { half } else { size };
+                if from < half || !gone.load(Ordering::SeqCst) {
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-matroska\r\n\
+                         Accept-Ranges: bytes\r\nContent-Length: {}\r\n\
+                         Content-Range: bytes {from}-{}/{size}\r\n\r\n",
+                        size - from,
+                        size - 1,
+                    );
+                    let _ = stream.write_all(&[head.as_bytes(), &clip[from..until]].concat());
+                }
+                thread::sleep(Duration::from_secs(10));
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}/clip.mkv")
+}
+
+#[test]
+fn says_that_a_jump_waits() {
+    let (player, events) = player();
+    // Made before the time for opening runs.
+    large_clip();
+    let gone = Arc::new(AtomicBool::new(false));
+    player.load(&request(&loses_the_end(gone.clone()))).unwrap();
+    events.wait_for(|event| matches!(event, PlayerEvent::FirstFrame { .. }));
+    events.collect_for(Duration::from_millis(300));
+    gone.store(true, Ordering::SeqCst);
+    player.seek_to(9.0).unwrap();
+    let all = events.collect_for(Duration::from_secs(2));
+    let last = all
+        .iter()
+        .rfind(|event| matches!(event, PlayerEvent::Seeking { .. }));
+    assert!(
+        matches!(last, Some(PlayerEvent::Seeking { seeking: true, .. })),
+        "{all:?}"
+    );
+    let buffering = |event: &PlayerEvent| matches!(event, PlayerEvent::Buffering { .. });
+    assert!(!all.iter().any(buffering), "the reason to look at jumps");
 }

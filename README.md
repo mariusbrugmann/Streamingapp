@@ -7,11 +7,13 @@ A media player for Windows that finds films and series through addons you choose
 **It ships empty.** There are no bundled addons, suggested addons, scrapers or content. You install the addons you choose and are responsible for what you use them for.
 
 - **Play** starts the best source that starts fast. You can switch the quality while it plays, and if a source fails, the next one takes over.
+- Links and torrents are tested when you open a title, so **Play** knows what works.
+- Search finds the titles in your addons' lists while you type, also without internet.
 - It remembers where you stopped, keeps a library, and goes on to the next episode.
 - It shows subtitles from the video, from addons and from your own files.
 - Filters hide sources you do not want, such as those that are too large.
 - Profiles keep different sets of addons, and can be moved to another PC.
-- Torrents play too, but stay off until you accept what they do.
+- Torrents play too, but stay off until you accept what they do. They can go through a SOCKS5 proxy.
 
 ## Install
 
@@ -27,7 +29,7 @@ A media player for Windows that finds films and series through addons you choose
 Get-FileHash (Get-Item *-setup.exe)
 ```
 
-The app looks for new versions once a day. It installs one only when you say so and its signature is right, and never while a video plays. You can turn that off in **Settings**.
+The app looks for new versions once a day. It downloads and installs one only when you say so and its signature is right, and it never restarts by itself. You can turn that off in **Settings**.
 
 ## Privacy
 
@@ -95,7 +97,7 @@ npm test
 npm run test:ui
 ```
 
-`scripts/smoke-app.mjs` works the finished app on Windows, and `scripts/smoke-installer.mjs` installs, updates and removes it. The [Windows app workflow](.github/workflows/windows-app.yml) shows how the app is built.
+`scripts/smoke-app.mjs` works the finished app on Windows, and `scripts/smoke-installer.mjs` installs, updates and removes it. The [Windows app workflow](.github/workflows/windows-app.yml) shows how the app is built. [Real torrent](.github/workflows/real-torrent.yml) tries a torrent that you choose, on one of GitHub's computers.
 
 To measure how quickly a tested link starts:
 

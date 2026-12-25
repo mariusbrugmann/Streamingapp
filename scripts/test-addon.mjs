@@ -110,8 +110,38 @@ const titles = (poster, torrent) => [
   ...Object.keys(FORMATS).map((name, at) => ({
     id: `format${at}`, type: "movie", name: `Film in ${name}`, poster,
   })),
-  ...(torrent ? [{ id: "shared", type: "movie", name: "Shared film", poster }] : []),
+  ...(torrent ? [
+    { id: "shared", type: "movie", name: "Shared film", poster },
+    { id: "both", type: "movie", name: "Film with both", poster },
+  ] : []),
 ];
+
+const LONG_LIST = 300;
+/** Lists that take a while to read, for measuring meanwhile. */
+const MANY_LISTS = 15;
+
+/** A page of a list with numbered films, if the path asks for one. */
+export function longList(path, poster) {
+  const asked = /^(?:\/many)?\/catalog\/movie\/(long|many\d+)(?:\/skip=(\d+))?\.json$/.exec(path);
+  if (!asked) return undefined;
+  const [, list, from = 0] = asked;
+  const size = list === "long" ? LONG_LIST : 1000;
+  const name = list === "long" ? "Numbered film" : `Film of ${list}`;
+  const count = Math.max(0, Math.min(100, size - Number(from)));
+  return {
+    metas: Array.from({ length: count }, (_, at) => {
+      const number = String(Number(from) + at + 1).padStart(3, "0");
+      return { id: `${list}-${number}`, type: "movie", name: `${name} ${number}`, poster };
+    }),
+  };
+}
+
+const manyLists = {
+  id: "test.many", version: "1.0.0", name: "Many lists", types: ["movie"], resources: ["catalog"],
+  catalogs: Array.from({ length: MANY_LISTS }, (_, at) => ({
+    type: "movie", id: `many${at + 1}`, name: `List ${at + 1}`, extra: [{ name: "skip" }],
+  })),
+};
 
 /** Shares a video with this computer only. */
 async function share(seed) {
@@ -133,10 +163,15 @@ async function share(seed) {
   return torrent;
 }
 
+const asTorrent = ({ infoHash, tracker }) => ({
+  name: "Shared 720p", infoHash, sources: [`tracker:${tracker}`, `dht:${infoHash}`],
+});
+
 function answers(origin, torrent) {
   const all = titles(`${origin}/${KEY}/poster.png`, torrent);
   const [film, series, online] = all;
   const shared = all.find((title) => title.id === "shared");
+  const both = all.find((title) => title.id === "both");
   const formats = all.filter((title) => title.id.startsWith("format"));
   const source = (name, path) => ({ name, url: `${origin}/${KEY}/video/${path}` });
   // The dead one looks best, so the app has to notice.
@@ -153,9 +188,12 @@ function answers(origin, torrent) {
     "/manifest.json": {
       id: "test.addon", version: "1.0.0", name: "Test addon", description: "For tests only.",
       types: ["movie", "series"], resources: ["catalog", "meta", "stream", "subtitles", "player", "library"],
-      catalogs: [film, series].map(({ type }) => ({
-        type, id: "all", name: "Everything", extra: [{ name: "search" }],
-      })),
+      catalogs: [
+        ...[film, series].map(({ type }) => ({
+          type, id: "all", name: "Everything", extra: [{ name: "search" }],
+        })),
+        { type: "movie", id: "long", name: "Long list", extra: [{ name: "skip" }] },
+      ],
       addonCatalogs: [{ type: "all", id: "more", name: "More" }],
     },
     "/addon_catalog/all/more.json": {
@@ -165,7 +203,8 @@ function answers(origin, torrent) {
       ],
     },
     "/listed/manifest.json": listed,
-    ...catalog("movie", film, online, ...formats, ...(shared ? [shared] : [])),
+    "/many/manifest.json": manyLists,
+    ...catalog("movie", film, online, ...formats, ...(shared ? [shared, both] : [])),
     ...catalog("series", series),
     "/meta/movie/film.json": { meta: film },
     "/meta/series/series.json": { meta: series },
@@ -181,12 +220,9 @@ function answers(origin, torrent) {
     ])),
     ...(shared && {
       "/meta/movie/shared.json": { meta: shared },
-      "/stream/movie/shared.json": {
-        streams: [{
-          name: "Shared 720p", infoHash: torrent.infoHash,
-          sources: [`tracker:${torrent.tracker}`, `dht:${torrent.infoHash}`],
-        }],
-      },
+      "/stream/movie/shared.json": { streams: [asTorrent(torrent)] },
+      "/meta/movie/both.json": { meta: both },
+      "/stream/movie/both.json": { streams: [source("Linked 1080p", "both.mkv"), asTorrent(torrent)] },
     }),
   };
 }
@@ -238,6 +274,7 @@ async function sendFromAfar(request, response, path) {
 export async function startAddon(port = 7123, seed) {
   const torrent = seed && await share(seed);
   const videos = { "1080.mkv": makeVideo(1080), "720.mkv": makeVideo(720), "short.mkv": makeVideo(720, 60) };
+  videos["both.mkv"] = videos["1080.mkv"];
   Object.values(FORMATS).forEach((format, at) => {
     videos[`format${at}.mkv`] = makeFormat(format);
   });
@@ -248,6 +285,7 @@ export async function startAddon(port = 7123, seed) {
   }));
   const all = titles(`${origin}/${KEY}/poster.png`, torrent);
   const poster = makePoster();
+  const linked = new Set();
   const addon = {
     address: `${origin}/${KEY}/manifest.json`,
     /** What the app told it, such as "player start film". */
@@ -258,10 +296,23 @@ export async function startAddon(port = 7123, seed) {
     latency: 100,
     /** When it began to send the sources of each of them, by `Date.now()`. */
     answered: {},
+    /** Of long lists. */
+    pagesRead: 0,
+    /** It cannot be reached at all. */
+    away: false,
+    /** The linked video of the film with both stops, and is gone. */
+    linkIsGone: false,
+    /** The films that measure are also there as a torrent, which is tested meanwhile. */
+    timedTorrents: false,
     /** The best-looking source is a version of one minute. */
     offersShort: false,
     /** Where it is, how much of it was uploaded and how often its tracker was asked. */
     torrent,
+    /** Also ends what is being sent. */
+    takeLinkAway() {
+      addon.linkIsGone = true;
+      for (const response of linked) response.destroy();
+    },
     stop() {
       torrent?.stop();
       server.closeAllConnections();
@@ -269,6 +320,7 @@ export async function startAddon(port = 7123, seed) {
     },
   };
   const server = createServer(async (request, response) => {
+    if (addon.away) return request.destroy();
     const path = decodeURIComponent(new URL(request.url, origin).pathname);
     const inside = path.startsWith(`/${KEY}/`) ? path.slice(KEY.length + 1) : "";
     const [, part, film] = /^\/(meta|stream|video)\/(?:movie\/)?(timed\d\d)\.(?:json|mkv)$/.exec(inside) ?? [];
@@ -281,9 +333,20 @@ export async function startAddon(port = 7123, seed) {
       response.writeHead(200, { "Content-Type": "application/json" });
       return response.end(JSON.stringify(part === "meta"
         ? { meta: { id: film, type: "movie", name: `Film ${film}` } }
-        : { streams: [{ name: `Source of ${film} 1080p`, url }] }));
+        : {
+          streams: [
+            { name: `Source of ${film} 1080p`, url },
+            ...(addon.timedTorrents ? [asTorrent(torrent)] : []),
+          ],
+        }));
     }
+    if (longList(inside)) addon.pagesRead++;
     const video = videos[inside.replace(/^\/video\//, "")];
+    if (inside === "/video/both.mkv") {
+      if (addon.linkIsGone) return response.writeHead(404).end();
+      linked.add(response);
+      response.on("close", () => linked.delete(response));
+    }
     if (video) {
       return sendVideo(request, response, video);
     }
@@ -303,7 +366,8 @@ export async function startAddon(port = 7123, seed) {
       if (addon.hangs) return undefined;
     }
     let answer = resource ? { success: true }
-      : inside.startsWith("/subtitles/") ? { subtitles } : known[inside] ?? search(inside, all);
+      : inside.startsWith("/subtitles/") ? { subtitles }
+      : known[inside] ?? longList(inside, `${origin}/${KEY}/poster.png`) ?? search(inside, all);
     if (addon.offersShort && answer?.streams) {
       const short = { name: "Short 720p WEB-DL cached", url: `${origin}/${KEY}/video/short.mkv` };
       // Without the other 720p, which the app prefers once it knows how fast that starts.

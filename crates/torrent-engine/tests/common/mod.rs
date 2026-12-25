@@ -16,7 +16,8 @@ use librqbit::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
+    task::{JoinHandle, JoinSet},
 };
 
 pub struct Seeder {
@@ -158,4 +159,94 @@ async fn answer(listener: TcpListener, ports: Arc<Mutex<Vec<u16>>>, asked: Arc<A
         let _ = stream.write_all(head.as_bytes()).await;
         let _ = stream.write_all(&body).await;
     }
+}
+
+/// A SOCKS5 server that says whom it was asked for.
+#[allow(dead_code)]
+pub struct Socks {
+    pub port: u16,
+    /// "address:port", with a name where a name was asked for.
+    pub asked: Arc<Mutex<Vec<String>>>,
+    tasks: Arc<Mutex<JoinSet<()>>>,
+    accepting: JoinHandle<()>,
+}
+
+#[allow(dead_code)]
+impl Socks {
+    /// The names lead to this PC, whatever they are.
+    pub async fn start(login: Option<(&str, &str)>) -> Socks {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::<Mutex<Vec<String>>>::default();
+        let tasks = Arc::<Mutex<JoinSet<()>>>::default();
+        let login = login.map(|(name, password)| (name.to_owned(), password.to_owned()));
+        let (noted, running) = (asked.clone(), tasks.clone());
+        let accepting = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (noted, login) = (noted.clone(), login.clone());
+                running.lock().unwrap().spawn(async move {
+                    let _ = pass_on(stream, login, noted).await;
+                });
+            }
+        });
+        Socks {
+            port,
+            asked,
+            tasks,
+            accepting,
+        }
+    }
+
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    /// Cuts every connection, and takes no more.
+    pub fn stop(&self) {
+        self.accepting.abort();
+        self.tasks.lock().unwrap().abort_all();
+    }
+}
+
+async fn pass_on(
+    mut client: TcpStream,
+    login: Option<(String, String)>,
+    asked: Arc<Mutex<Vec<String>>>,
+) -> std::io::Result<()> {
+    let _version = client.read_u8().await?;
+    let mut methods = vec![0; client.read_u8().await?.into()];
+    client.read_exact(&mut methods).await?;
+    let method = if login.is_some() { 2 } else { 0 };
+    if !methods.contains(&method) {
+        return client.write_all(&[5, 255]).await;
+    }
+    client.write_all(&[5, method]).await?;
+    if let Some((name, password)) = login {
+        let _version = client.read_u8().await?;
+        let given = (text(&mut client).await?, text(&mut client).await?);
+        let ok = given == (name, password);
+        client.write_all(&[1, u8::from(!ok)]).await?;
+        if !ok {
+            return Ok(());
+        }
+    }
+    let mut head = [0; 4];
+    client.read_exact(&mut head).await?;
+    let host = match head[3] {
+        1 => std::net::Ipv4Addr::from(client.read_u32().await?).to_string(),
+        3 => text(&mut client).await?,
+        _ => return Ok(()),
+    };
+    let port = client.read_u16().await?;
+    asked.lock().unwrap().push(format!("{host}:{port}"));
+    let mut target = TcpStream::connect(("127.0.0.1", port)).await?;
+    client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+    tokio::io::copy_bidirectional(&mut client, &mut target).await?;
+    Ok(())
+}
+
+async fn text(client: &mut TcpStream) -> std::io::Result<String> {
+    let mut text = vec![0; client.read_u8().await?.into()];
+    client.read_exact(&mut text).await?;
+    Ok(String::from_utf8(text).unwrap())
 }

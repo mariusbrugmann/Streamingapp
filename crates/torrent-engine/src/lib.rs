@@ -2,8 +2,12 @@
 
 mod files;
 mod parts;
+mod proxy;
 mod server;
 mod torrent;
+
+/// Of the library that speaks with the others.
+pub const VERSION: &str = "9.1.0";
 
 use std::{
     collections::HashMap,
@@ -15,18 +19,22 @@ use std::{
         Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, Session, SessionOptions,
-    dht::DhtPersistenceConfig,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, DhtSessionConfig,
+    Session, SessionOptions, dht::DhtPersistenceConfig,
 };
-use media_core::player::{FailReason, OpenTorrent, TorrentActivity, TorrentRequest, TorrentSource};
+use media_core::player::{
+    EngineState, FailReason, OpenTorrent, Proxy, ProxyState, TorrentActivity, TorrentRequest,
+    TorrentRoute, TorrentSource, TorrentStatus,
+};
 use tokio::{
     sync::{Notify, watch},
-    time::{sleep, timeout},
+    task::JoinSet,
+    time::{sleep, sleep_until, timeout},
 };
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -61,6 +69,8 @@ pub struct Options {
     pub idle_after: Duration,
     /// In bytes: how much of the disk to leave to others, if there is a choice.
     pub keep_free: u64,
+    /// How long the data of a torrent stays after its last use, for opening it once more.
+    pub keep_unused: Duration,
 }
 
 /// Does nothing until the first torrent is opened. Must be used inside a Tokio runtime.
@@ -68,6 +78,8 @@ pub struct TorrentEngine {
     me: Weak<TorrentEngine>,
     options: Options,
     limits: Mutex<Limits>,
+    way: Mutex<Way>,
+    status: watch::Sender<TorrentStatus>,
     session: Mutex<Option<Arc<Session>>>,
     /// Held while a session starts or ends.
     changing: tokio::sync::Mutex<()>,
@@ -87,6 +99,14 @@ pub struct TorrentEngine {
     emptied: CancellationToken,
 }
 
+/// How the network is reached now.
+#[derive(Clone)]
+struct Way {
+    route: TorrentRoute,
+    /// Once there is another, or the engine is shut down.
+    ended: CancellationToken,
+}
+
 struct Busy(watch::Sender<usize>);
 
 impl Drop for Busy {
@@ -102,6 +122,7 @@ pub struct Opened {
     route: Route,
     _hold: Hold,
     lease: Lease,
+    ended: CancellationToken,
     _busy: Busy,
 }
 
@@ -113,6 +134,10 @@ impl Opened {
     pub fn activity(&self) -> TorrentActivity {
         self.lease.torrent().activity()
     }
+
+    pub fn is_alive(&self) -> bool {
+        !self.ended.is_cancelled()
+    }
 }
 
 impl OpenTorrent for Opened {
@@ -123,12 +148,21 @@ impl OpenTorrent for Opened {
     fn activity(&self) -> TorrentActivity {
         self.activity()
     }
+
+    fn is_alive(&self) -> bool {
+        self.is_alive()
+    }
 }
 
 #[async_trait]
 impl TorrentSource for TorrentEngine {
     async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
         Ok(Arc::new(self.open(request).await?))
+    }
+
+    fn progress(&self, info_hash: &str) -> Option<TorrentActivity> {
+        let torrents = lock(&self.torrents);
+        torrents.get(info_hash).map(|torrent| torrent.activity())
     }
 }
 
@@ -142,8 +176,15 @@ impl TorrentEngine {
             let _ = std::fs::remove_dir_all(folder);
             drop(done);
         });
+        let closed = CancellationToken::new();
+        let way = Way {
+            route: TorrentRoute::Direct,
+            ended: closed.child_token(),
+        };
         Arc::new_cyclic(|me| TorrentEngine {
             me: me.clone(),
+            way: Mutex::new(way),
+            status: Default::default(),
             limits: Mutex::new(options.limits),
             options,
             session: Default::default(),
@@ -153,7 +194,7 @@ impl TorrentEngine {
             space: Default::default(),
             busy: watch::Sender::new(0),
             unused: AtomicBool::new(false),
-            closed: CancellationToken::new(),
+            closed,
             emptied,
             changing: Default::default(),
         })
@@ -165,15 +206,42 @@ impl TorrentEngine {
         self.busy.send_modify(|n| *n += 1);
         let busy = Busy(self.busy.clone());
         self.unused.store(false, Ordering::Relaxed);
+        let way = lock(&self.way).clone();
+        let mut request = request.clone();
+        let proxy = match &way.route {
+            TorrentRoute::Direct => None,
+            TorrentRoute::Blocked => return Err(FailReason::ProxyFailed),
+            TorrentRoute::Proxy(proxy) => {
+                request.trackers.retain(|tracker| proxy::can_carry(tracker));
+                if request.trackers.is_empty() {
+                    return Err(FailReason::NoWayBehindProxy);
+                }
+                Some(proxy)
+            }
+        };
+        // The library would try for ever to reach a proxy that is not there.
+        let refused = async {
+            match proxy {
+                Some(proxy) if self.check_proxy(proxy).await.is_err() => {}
+                _ => std::future::pending().await,
+            }
+        };
         tokio::select! {
             biased;
             () = self.closed.cancelled() => Err(FailReason::TorrentUnavailable),
-            opened = self.open_now(request, busy) => opened,
+            () = way.ended.cancelled() => Err(FailReason::ProxyChanged),
+            () = refused => Err(FailReason::ProxyFailed),
+            opened = self.open_now(&request, &way, busy) => opened,
         }
     }
 
-    async fn open_now(&self, request: &TorrentRequest, busy: Busy) -> Result<Opened, FailReason> {
-        let session = self.session().await;
+    async fn open_now(
+        &self,
+        request: &TorrentRequest,
+        way: &Way,
+        busy: Busy,
+    ) -> Result<Opened, FailReason> {
+        let session = self.session(way).await;
         let session = session.map_err(|_| FailReason::TorrentUnavailable)?;
         let server = self.server.get_or_try_init(Server::start).await;
         let server = server.map_err(|_| FailReason::TorrentUnavailable)?;
@@ -205,8 +273,72 @@ impl TorrentEngine {
             route: route.map_err(gone)?,
             _hold: hold,
             lease,
+            ended: way.ended.clone(),
             _busy: busy,
         })
+    }
+
+    /// Ends everything that goes another way. To be called before anything is opened, and again
+    /// whenever the user changes it.
+    pub fn set_route(&self, route: TorrentRoute) {
+        let proxy = match route {
+            TorrentRoute::Direct => ProxyState::Off,
+            TorrentRoute::Proxy(_) => ProxyState::Unknown,
+            TorrentRoute::Blocked => ProxyState::Fails,
+        };
+        let new = Way {
+            route,
+            ended: self.closed.child_token(),
+        };
+        let old = std::mem::replace(&mut *lock(&self.way), new);
+        // A session that is just being started finds this when it is ready.
+        old.ended.cancel();
+        lock(&self.session).take();
+        self.status.send_replace(TorrentStatus {
+            engine: EngineState::Off,
+            proxy,
+        });
+        let torrents = std::mem::take(&mut *lock(&self.torrents));
+        for torrent in torrents.into_values() {
+            torrent.stop();
+            tokio::spawn(torrent.delete());
+        }
+    }
+
+    /// Connects to the proxy and signs in, without asking it for anyone.
+    pub async fn check_proxy(&self, proxy: &Proxy) -> Result<(), FailReason> {
+        let is_ours =
+            || matches!(&lock(&self.way).route, TorrentRoute::Proxy(ours) if ours == proxy);
+        let say = |state| {
+            self.status.send_if_modified(|now| {
+                is_ours() && std::mem::replace(&mut now.proxy, state) != state
+            });
+        };
+        // A proxy that works stays so while a torrent makes sure of it.
+        if self.status.borrow().proxy != ProxyState::Works {
+            say(ProxyState::Checking);
+        }
+        let checked = proxy::check(proxy).await;
+        say(match checked {
+            Ok(()) => ProxyState::Works,
+            Err(_) => ProxyState::Fails,
+        });
+        checked.map_err(|_| FailReason::ProxyFailed)
+    }
+
+    pub fn status(&self) -> watch::Receiver<TorrentStatus> {
+        self.status.subscribe()
+    }
+
+    fn set_engine(&self, engine: EngineState) {
+        self.status
+            .send_if_modified(|now| std::mem::replace(&mut now.engine, engine) != engine);
+    }
+
+    /// Whether it looks for others without a tracker.
+    pub fn uses_public_network(&self) -> bool {
+        let session = lock(&self.session);
+        session.as_ref().is_some_and(|s| s.get_dht().is_some())
     }
 
     /// Leaves the network as soon as nothing is open.
@@ -241,15 +373,6 @@ impl TorrentEngine {
         lock(&self.session).is_some()
     }
 
-    /// Deletes all data. What is being played goes on, and is fetched again when needed.
-    pub async fn clear(&self) {
-        while self.delete_oldest().await {}
-        let torrents: Vec<_> = lock(&self.torrents).values().cloned().collect();
-        for torrent in torrents {
-            torrent.restart(self.new_parts()).await;
-        }
-    }
-
     /// Leaves the network as soon as nothing is open, and forgets who took part in it. To be
     /// called after playback has stopped, so that this takes only a moment.
     pub async fn forget(&self) {
@@ -273,13 +396,29 @@ impl TorrentEngine {
         self.options.folder.with_file_name("torrent-nodes.json")
     }
 
-    /// Ends all traffic for good, without waiting for anything. The data is deleted by the
-    /// next engine for the same folder.
+    /// Ends all traffic for good, without waiting for anything.
     pub fn shut_down(&self) {
         self.closed.cancel();
         for torrent in lock(&self.torrents).values() {
             torrent.stop();
         }
+    }
+
+    /// To be called after [`TorrentEngine::shut_down`]. What it cannot delete, the next engine
+    /// for the same folder does.
+    pub async fn delete_all(&self) {
+        let torrents = std::mem::take(&mut *lock(&self.torrents));
+        let mut deleting: JoinSet<_> = torrents.into_values().map(Torrent::delete).collect();
+        while deleting.join_next().await.is_some() {}
+        let folder = self.options.folder.clone();
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(folder)).await;
+    }
+
+    /// When the next torrent has been unused for so long that its data goes.
+    fn next_deletion(&self) -> Option<Instant> {
+        let torrents = lock(&self.torrents);
+        let oldest = torrents.values().filter_map(|t| t.unused_since()).min()?;
+        oldest.checked_add(self.options.keep_unused)
     }
 
     /// Deletes the torrent that has been unused for longest. Says whether there was one.
@@ -335,33 +474,56 @@ impl TorrentEngine {
         while self.delete_oldest().await {}
         if let Some(session) = session {
             session.cancellation_token().cancel();
+            self.set_engine(EngineState::Off);
         }
         true
     }
 
-    async fn session(&self) -> anyhow::Result<Arc<Session>> {
+    async fn session(&self, way: &Way) -> anyhow::Result<Arc<Session>> {
         let _changing = self.changing.lock().await;
         if let Some(session) = &*lock(&self.session) {
             return Ok(session.clone());
         }
-        self.emptied.cancelled().await;
-        std::fs::create_dir_all(&self.options.folder)?;
-        let session = match self.options.public_network {
-            true => match self.start_session(true).await {
-                Ok(session) => session,
-                // Most torrents name trackers, and do not need the public network.
-                Err(_) => self.start_session(false).await?,
-            },
-            false => self.start_session(false).await?,
-        };
-        *lock(&self.session) = Some(session.clone());
+        self.set_engine(EngineState::Starting);
+        let started = self.start(way).await;
+        if started.is_err() {
+            self.set_engine(EngineState::Off);
+        }
+        let session = started?;
+        {
+            let mut now = lock(&self.session);
+            anyhow::ensure!(!way.ended.is_cancelled(), "there is another way by now");
+            *now = Some(session.clone());
+        }
+        self.set_engine(EngineState::Running);
         self.limit_upload();
-        tokio::spawn(look_after(self.me.clone()));
+        tokio::spawn(look_after(self.me.clone(), way.ended.clone()));
         Ok(session)
     }
 
-    async fn start_session(&self, public_network: bool) -> anyhow::Result<Arc<Session>> {
+    async fn start(&self, way: &Way) -> anyhow::Result<Arc<Session>> {
+        self.emptied.cancelled().await;
+        std::fs::create_dir_all(&self.options.folder)?;
+        // The public network works without connections, so it would go past a proxy.
+        if self.options.public_network && way.route == TorrentRoute::Direct {
+            // Most torrents name trackers, and do not need the public network.
+            if let Ok(session) = self.start_session(way, true).await {
+                return Ok(session);
+            }
+        }
+        self.start_session(way, false).await
+    }
+
+    async fn start_session(&self, way: &Way, public_network: bool) -> anyhow::Result<Arc<Session>> {
         let folder = self.options.folder.clone();
+        let connect = match &way.route {
+            TorrentRoute::Direct => None,
+            TorrentRoute::Proxy(proxy) => Some(ConnectionOptions {
+                proxy_url: Some(proxy::address(proxy)),
+                ..Default::default()
+            }),
+            TorrentRoute::Blocked => anyhow::bail!("there is no way"),
+        };
         let options = SessionOptions {
             dht: public_network.then(|| DhtSessionConfig {
                 // Any that is free. The one from last time can be taken by now.
@@ -377,7 +539,8 @@ impl TorrentEngine {
             disable_local_service_discovery: true,
             ipv4_only: UdpSocket::bind("[::]:0").is_err(),
             runtime_worker_threads: Some(READERS),
-            cancellation_token: Some(self.closed.child_token()),
+            connect,
+            cancellation_token: Some(way.ended.child_token()),
             ..Default::default()
         };
         Session::new_with_opts(folder, options).await
@@ -435,39 +598,71 @@ impl Drop for TorrentEngine {
     }
 }
 
-/// Keeps to the disk limit, and leaves the network when nothing is open for a while.
-async fn look_after(engine: Weak<TorrentEngine>) {
-    let Some((space, mut busy, closed)) = engine
+/// Keeps to the disk limit, deletes what is no longer used, and leaves the network when
+/// nothing is open for a while.
+async fn look_after(engine: Weak<TorrentEngine>, ended: CancellationToken) {
+    let Some((space, mut busy)) = engine
         .upgrade()
-        .map(|e| (e.space.clone(), e.busy.subscribe(), e.closed.clone()))
+        .map(|e| (e.space.clone(), e.busy.subscribe()))
     else {
         return;
     };
+    // Since when nothing is open.
+    let mut idle_since = None;
     loop {
-        let idle = *busy.borrow_and_update() == 0;
-        let Some(idle_after) = engine
-            .upgrade()
-            .map(|e| match e.unused.load(Ordering::Relaxed) {
+        if *busy.borrow_and_update() > 0 {
+            idle_since = None;
+        } else if idle_since.is_none() {
+            idle_since = Some(Instant::now());
+        }
+        let Some((leave_at, delete_at)) = engine.upgrade().map(|e| {
+            let wait = match e.unused.load(Ordering::Relaxed) {
                 true => Duration::ZERO,
                 false => e.options.idle_after,
-            })
-        else {
+            };
+            let leave_at = idle_since.and_then(|since| since.checked_add(wait));
+            (leave_at, e.next_deletion())
+        }) else {
             return;
         };
-        let idled = tokio::select! {
-            () = closed.cancelled() => return,
-            () = space.notified() => false,
-            _ = busy.changed() => continue,
-            () = sleep(idle_after), if idle => true,
+        let due = tokio::select! {
+            biased;
+            () = ended.cancelled() => return,
+            () = space.notified() => Due::Space,
+            _ = busy.changed() => {
+                idle_since = None;
+                continue;
+            }
+            () = reached(leave_at) => Due::Leaving,
+            () = reached(delete_at) => Due::Deletion,
         };
         let Some(engine) = engine.upgrade() else {
             return;
         };
-        if !idled {
-            engine.make_space().await;
-        } else if engine.leave().await {
-            return;
+        match due {
+            Due::Space => engine.make_space().await,
+            Due::Deletion => {
+                // It can have been opened again just now.
+                let is_due = |at| at <= Instant::now();
+                while engine.next_deletion().is_some_and(is_due) && engine.delete_oldest().await {}
+            }
+            Due::Leaving if engine.leave().await => return,
+            Due::Leaving => {}
         }
+    }
+}
+
+enum Due {
+    Space,
+    Deletion,
+    Leaving,
+}
+
+/// Never returns without a time.
+async fn reached(at: Option<Instant>) {
+    match at {
+        Some(at) => sleep_until(at.into()).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -495,4 +690,14 @@ fn magnet(request: &TorrentRequest) -> String {
 /// A panic while holding a lock leaves nothing half-changed here.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_version_shown_is_the_one_inside() {
+        let manifest = include_str!("../Cargo.toml");
+        let wanted = format!("librqbit = {{ version = \"={}\"", super::VERSION);
+        assert!(manifest.contains(&wanted));
+    }
 }

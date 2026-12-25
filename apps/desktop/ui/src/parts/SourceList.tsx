@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import type { AddonProgress, StreamItem, StreamSession } from "@app/client";
-import { facts } from "../format.ts";
+import { facts, statusName } from "../format.ts";
 import { currentPlace, go, paths, replace } from "../router.ts";
 import { attempt, useApp, useClient } from "../state.ts";
 import { Choice } from "./Choice.tsx";
@@ -8,6 +8,7 @@ import { FilterDialog } from "./FilterDialog.tsx";
 import { LinkDialog, type WebLink } from "./LinkDialog.tsx";
 import { InstallLink } from "./Notice.tsx";
 import { report } from "./report.ts";
+import { TorrentNotice } from "./TorrentNotice.tsx";
 
 const SORTS = {
   recommended: "Recommended", quality: "Quality", size: "Size", addon: "Addon",
@@ -42,6 +43,10 @@ export function SourceList({ session, name, play }: {
   const [showHidden, setShowHidden] = useState(false);
   const [filtering, setFiltering] = useState(false);
   const [link, setLink] = useState<WebLink | null>(null);
+  const asksFirst = useApp((s) => s.settings.torrents.useTorrents === "ask");
+  /** The last source tested by hand, whose result is read out. */
+  const [tested, setTested] = useState<string | null>(null);
+  const [accepting, setAccepting] = useState<string | null>(null);
   const list = useRef<HTMLUListElement>(null);
 
   const all = useMemo(() => {
@@ -75,6 +80,12 @@ export function SourceList({ session, name, play }: {
     setInside({ pointer: false, focus: false });
     void attempt(request);
   };
+
+  const test = (streamId: string) => {
+    setTested(streamId);
+    void attempt(client.testSource(session.sessionId, streamId));
+  };
+  const result = tested ? known.get(tested) : undefined;
 
   const addonNames = [...new Set(session.streams.flatMap((item) => item.addonNames))].sort();
   return (
@@ -145,6 +156,8 @@ export function SourceList({ session, name, play }: {
             failure={failures.find((f) => f.streamId === item.streamId)?.message}
             picked={item.streamId === session.pickedStreamId}
             playing={item.streamId === playing}
+            test={() => (item.kind === "torrent" && asksFirst
+              ? setAccepting(item.streamId) : test(item.streamId))}
             choose={() => {
               const { streamId, youtubeId, destination } = item;
               if (youtubeId) return watchOnYouTube(youtubeId, name);
@@ -155,6 +168,18 @@ export function SourceList({ session, name, play }: {
           />
         ))}
       </ul>
+      <p className="hidden" role="status">
+        {result && `${result.name ?? "This source"}: ${statusName(result)}`}
+      </p>
+      {accepting && (
+        <TorrentNotice
+          cancel={() => setAccepting(null)}
+          answered={(accept) => {
+            setAccepting(null);
+            if (accept) test(accepting);
+          }}
+        />
+      )}
       {filtering && <FilterDialog session={session} close={() => setFiltering(false)} />}
       {link && <LinkDialog link={link} close={() => setLink(null)} />}
     </section>
@@ -226,13 +251,17 @@ function Progress({ addon, retry }: { addon: AddonProgress; retry: () => void })
   );
 }
 
-function Source({ item, failure, picked, playing, choose }: {
+const TONE: Partial<Record<StreamItem["status"], string>> = { fast: "good", dead: "bad" };
+
+function Source({ item, failure, picked, playing, test, choose }: {
   item: StreamItem;
   failure?: string;
   picked: boolean;
   playing: boolean;
+  test: () => void;
   choose: () => void;
 }) {
+  const testing = item.status === "testing";
   // Facts and reasons can change while someone is about to click, so each has one line.
   const about = (
     <>
@@ -244,11 +273,14 @@ function Source({ item, failure, picked, playing, choose }: {
       {!item.description && item.filename && <span className="text">{item.filename}</span>}
       <span className="why dim">
         {failure && <span className="bad">Did not play: {failure}</span>}
+        {(item.kind === "direct" || item.kind === "torrent") && (
+          <span className={TONE[item.status]}>{statusName(item)}</span>
+        )}
         {item.labelledCached && <span className="good">Ready at its host</span>}
         {[playing ? "Playing now" : picked && "Best pick",
           item.youtubeId && "Plays on YouTube",
           item.destination && `Opens ${item.destination} in your browser`, ...item.reasons.slice(1),
-          item.probe === "running" && "Testing the link", `From ${item.addonNames.join(", ")}`]
+          `From ${item.addonNames.join(", ")}`]
           .filter(Boolean).map((text, n) => <span key={n}>{text}</span>)}
       </span>
       {item.hiddenBy && <span className="bad">Hidden by: {item.hiddenBy}</span>}
@@ -264,6 +296,18 @@ function Source({ item, failure, picked, playing, choose }: {
             {about}
           </button>
         )}
+      {!item.unsupportedReason && (item.kind === "direct" || item.kind === "torrent") && (
+        <button
+          type="button"
+          className="test"
+          aria-label={`Test ${item.name ?? "this source"}`}
+          // Not `disabled`, which would lose the focus.
+          aria-disabled={testing}
+          onClick={() => !testing && test()}
+        >
+          Test
+        </button>
+      )}
     </li>
   );
 }

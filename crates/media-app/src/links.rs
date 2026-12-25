@@ -68,6 +68,7 @@ impl App {
                 web(&format!("https://www.youtube.com/watch?v={id}"))
             }
             LinkTarget::SourceCode => web(env!("CARGO_PKG_REPOSITORY")),
+            LinkTarget::ReleasePage => self.updater.release_page().and_then(|page| web(&page)),
         };
         (self.open_in_browser)(&url.ok_or_else(gone)?);
         Ok(Reply::Done)

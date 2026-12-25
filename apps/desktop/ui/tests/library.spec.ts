@@ -150,7 +150,7 @@ test("play says where it resumes", async ({ page }) => {
     ["Resume from 43:12", false], ["Start from the beginning", true],
   ] as const) {
     await open(page, "detail-resume");
-    await expect(page.getByText("Link tested").first()).toBeVisible();
+    await expect(page.getByText(/^Fast/).first()).toBeVisible();
     await control(page, name).click();
     await expect(page).toHaveURL(/#\/player$/);
     expect((await sent(page, "playBest")).map((c) => c.fromStart)).toEqual([fromStart]);

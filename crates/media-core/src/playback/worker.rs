@@ -22,8 +22,9 @@ use crate::{
     model::{StreamSource, Video},
     player::{
         FailReason, LoadRequest, OpenTorrent, Player, PlayerEvent, SubtitleFile, TorrentActivity,
-        TorrentRequest, TorrentSource, Track, TrackKind,
+        TorrentSource, Track, TrackKind,
     },
+    prepare::torrent_request,
     ranking::{Candidate, Filters, Follow, Quality, RankContext, Ranked},
     router::{AddonStatus, SessionSnapshot},
 };
@@ -34,6 +35,10 @@ const DIRECT_LIMIT: Duration = Duration::from_secs(6);
 const TORRENT_LIMIT: Duration = Duration::from_secs(20);
 /// Gives a server that just dropped the connection a moment.
 const REOPEN_AFTER: Duration = Duration::from_millis(500);
+/// A video that waits this long without receiving anything counts as lost.
+const STALL_LIMIT: Duration = Duration::from_secs(15);
+/// A jump that takes longer is shown as waiting.
+const LONG_SEEK: Duration = Duration::from_millis(500);
 const MAX_ATTEMPTS: u32 = 4;
 const PLACEHOLDER_UNDER: f64 = 180.0;
 const PLACEHOLDER_IF_RUNTIME_OVER: Duration = Duration::from_secs(15 * 60);
@@ -122,6 +127,12 @@ struct Current {
     seek_when_shown: Option<f64>,
     duration: Option<f64>,
     buffering: bool,
+    /// Until the picture from the place that was asked for is there.
+    seeking: bool,
+    /// When to say so. Usual jumps are over before.
+    show_seek_at: Option<Instant>,
+    /// When waiting for more of the video ends. Set only while it waits.
+    lost_at: Option<Instant>,
     /// What the interface shows until the next picture.
     starting_as: PlaybackPhase,
     playing_since: Option<Instant>,
@@ -237,24 +248,6 @@ fn is_torrent(candidate: &Candidate) -> bool {
     matches!(candidate.stream.source, StreamSource::Torrent { .. })
 }
 
-/// What to ask the torrent engine for, if it is a torrent.
-fn torrent_request(candidate: &Candidate) -> Option<TorrentRequest> {
-    let StreamSource::Torrent {
-        info_hash,
-        file_idx,
-        trackers,
-    } = &candidate.stream.source
-    else {
-        return None;
-    };
-    Some(TorrentRequest {
-        info_hash: info_hash.clone(),
-        file_idx: *file_idx,
-        filename: candidate.stream.filename.clone(),
-        trackers: trackers.clone(),
-    })
-}
-
 type OpenedTorrent = Result<Arc<dyn OpenTorrent>, FailReason>;
 
 enum Done {
@@ -295,6 +288,7 @@ impl Worker {
         // Set while a change waits, so that the last one is never lost.
         let mut publish_at = None;
         loop {
+            self.watch_waiting();
             let deadline = self.current.as_ref().and_then(Current::deadline);
             let sample_at = self.current.as_ref().and_then(|c| c.sample_at);
             let (tasks, sources) = match &mut self.current {
@@ -426,6 +420,7 @@ impl Worker {
             Command::PlayNext => return self.play_next(),
             Command::CancelNext => self.cancel_next(),
             Command::SetTorrentUse(torrents) => return self.set_torrent_use(torrents),
+            Command::EndTorrent(reason) => self.end_torrent(reason),
             Command::DismissTorrentNotice => {
                 let Some(current) = &mut self.current else {
                     return Publish::No;
@@ -470,7 +465,8 @@ impl Worker {
         }
         let asking = current.asking.take();
         if !on {
-            self.stop_torrents();
+            self.stop_search();
+            self.end_torrent(FailReason::TorrentsOff);
         }
         let Some(current) = &mut self.current else {
             return Publish::No;
@@ -528,8 +524,7 @@ impl Worker {
     }
 
     /// Ends what the user no longer wants. The place in the film stays.
-    fn stop_torrents(&mut self) {
-        self.stop_search();
+    fn end_torrent(&mut self, reason: FailReason) {
         let Some(current) = &mut self.current else {
             return;
         };
@@ -539,10 +534,10 @@ impl Worker {
         }
         match current.stage {
             Stage::Playing if current.switch.is_some() => {
-                self.lost(FailReason::TorrentsOff);
+                self.lost(reason);
             }
             Stage::Playing | Stage::Starting { .. } => {
-                self.source_failed(FailReason::TorrentsOff);
+                self.source_failed(reason);
             }
             _ => {}
         }
@@ -562,6 +557,9 @@ impl Worker {
         let now = torrent
             .map(|torrent| torrent.activity())
             .unwrap_or_default();
+        if now.download_bps > 0 {
+            current.lost_at = None;
+        }
         match std::mem::replace(&mut current.activity, now) == now {
             true => Publish::No,
             false => Publish::Now,
@@ -606,6 +604,9 @@ impl Worker {
             seek_when_shown: None,
             duration: None,
             buffering: false,
+            seeking: false,
+            show_seek_at: None,
+            lost_at: None,
             starting_as: PlaybackPhase::Opening,
             playing_since: None,
             reopened: false,
@@ -708,6 +709,8 @@ impl Worker {
             return Publish::No;
         };
         current.position = seconds;
+        // Other parts are asked for now, and they get their own time.
+        current.lost_at = None;
         if matches!(current.stage, Stage::Ended)
             && let Some(source) = current.source.take()
         {
@@ -928,6 +931,8 @@ impl Worker {
         current.tried.insert(candidate.stream_id.clone());
         current.duration = None;
         current.buffering = false;
+        current.seeking = false;
+        current.show_seek_at = None;
         current.timing = StartTiming {
             chosen_ms: current.since_pressed(),
             attempts: current.attempt,
@@ -975,9 +980,11 @@ impl Worker {
             if self.torrent_use != TorrentUse::On {
                 return self.source_failed(FailReason::TorrentsOff);
             }
+            let preparer = &current.title.preparer;
+            let opening = preparer.open_torrent(&source.candidate.stream_id, request, torrents);
             current
                 .tasks
-                .spawn(async move { Done::TorrentReady(torrents.open(&request).await) });
+                .spawn(async move { Done::TorrentReady(opening.await) });
             return Publish::Now;
         }
         let Some(address) = current.title.preparer.address(&source.candidate.stream_id) else {
@@ -1082,11 +1089,25 @@ impl Worker {
                 current.buffering_percent = None;
                 Publish::Now
             }
+            PlayerEvent::Seeking { seeking, .. } => {
+                current.seeking = seeking;
+                current.show_seek_at = seeking.then(|| Instant::now() + LONG_SEEK);
+                Publish::Now
+            }
             PlayerEvent::BufferingPercent { percent, .. } => {
+                if current
+                    .buffering_percent
+                    .is_none_or(|before| before < percent)
+                {
+                    current.lost_at = None;
+                }
                 current.buffering_percent = current.buffering.then_some(percent);
                 Publish::Soon
             }
             PlayerEvent::Buffered { until_seconds, .. } => {
+                if until_seconds > current.buffered_until {
+                    current.lost_at = None;
+                }
                 current.buffered_until = until_seconds;
                 Publish::Soon
             }
@@ -1486,8 +1507,10 @@ impl Worker {
         if let (Some(request), Some(torrents)) =
             (torrent_request(&candidate), self.torrents.clone())
         {
+            let preparer = &current.title.preparer;
+            let opening = preparer.open_torrent(&stream_id, request, torrents);
             switch.task = Some(AbortOnDrop(current.tasks.spawn(async move {
-                let opened = timeout(TORRENT_LIMIT, torrents.open(&request)).await;
+                let opened = timeout(TORRENT_LIMIT, opening).await;
                 let opened = opened.unwrap_or(Err(FailReason::TimedOut));
                 Done::SwitchReady(stream_id, opened.map(Some))
             })));
@@ -1559,6 +1582,20 @@ impl Worker {
         Publish::Now
     }
 
+    /// Someone who pauses does not wait, and starts waiting anew afterwards.
+    fn watch_waiting(&mut self) {
+        if let Some(current) = &mut self.current {
+            let waits = matches!(current.stage, Stage::Playing)
+                && (current.buffering || current.seeking)
+                && !self.paused;
+            current.lost_at = match current.lost_at {
+                _ if !waits => None,
+                None => Some(Instant::now() + STALL_LIMIT),
+                known => known,
+            };
+        }
+    }
+
     fn time_up(&mut self) -> Publish {
         let now = Instant::now();
         let torrents = self.plays_torrents();
@@ -1596,6 +1633,16 @@ impl Worker {
                     });
                 }
                 Publish::No
+            }
+            Stage::Playing if current.show_seek_at.is_some_and(|at| at <= now) => {
+                current.show_seek_at = None;
+                Publish::Now
+            }
+            Stage::Playing => {
+                current.buffering = false;
+                current.seeking = false;
+                current.show_seek_at = None;
+                self.lost(FailReason::Stalled)
             }
             _ => Publish::No,
         }
@@ -1679,7 +1726,11 @@ impl Current {
                 let countdown = self.next.as_ref()?.countdown.as_ref()?;
                 Some(countdown.step_at.min(countdown.play_at))
             }
-            Stage::Playing | Stage::Failed => None,
+            Stage::Playing => [self.lost_at, self.show_seek_at]
+                .into_iter()
+                .flatten()
+                .min(),
+            Stage::Failed => None,
         }
     }
 
@@ -1828,7 +1879,9 @@ impl Current {
             Stage::Choosing { .. } | Stage::Starting { .. } => self.starting_as,
             Stage::Playing if self.switch.is_some() => PlaybackPhase::Switching,
             Stage::Playing if paused => PlaybackPhase::Paused,
-            Stage::Playing if self.buffering => PlaybackPhase::Buffering,
+            Stage::Playing if self.buffering || (self.seeking && self.show_seek_at.is_none()) => {
+                PlaybackPhase::Buffering
+            }
             Stage::Playing => PlaybackPhase::Playing,
             Stage::Failed => PlaybackPhase::Failed,
             Stage::Ended => PlaybackPhase::Ended,
@@ -1850,6 +1903,7 @@ fn load_id(event: &PlayerEvent) -> Option<u64> {
         | PlayerEvent::Position { load_id, .. }
         | PlayerEvent::Duration { load_id, .. }
         | PlayerEvent::Buffering { load_id, .. }
+        | PlayerEvent::Seeking { load_id, .. }
         | PlayerEvent::BufferingPercent { load_id, .. }
         | PlayerEvent::Buffered { load_id, .. }
         | PlayerEvent::Tracks { load_id, .. }

@@ -110,6 +110,26 @@ pub struct MetaPreview {
     pub description: Option<String>,
 }
 
+impl From<MetaPreview> for Meta {
+    fn from(preview: MetaPreview) -> Meta {
+        Meta {
+            preview,
+            background: None,
+            logo: None,
+            runtime: None,
+            cast: Vec::new(),
+            directors: Vec::new(),
+            country: None,
+            language: None,
+            awards: None,
+            links: Vec::new(),
+            trailers: Vec::new(),
+            videos: Vec::new(),
+            default_video_id: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Meta {
     pub preview: MetaPreview,

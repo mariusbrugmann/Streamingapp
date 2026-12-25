@@ -1,24 +1,59 @@
-import { useRef } from "react";
-import type { CatalogRow } from "@app/client";
+import { useRef, type ReactNode } from "react";
+import type { CatalogRow, MetaPreview } from "@app/client";
 import { kindName } from "../format.ts";
 import { paths } from "../router.ts";
 import { Failure } from "./Notice.tsx";
 import { Posters } from "./Poster.tsx";
 
 export function Row({ row, retry }: { row: CatalogRow; retry: () => void }) {
-  const strip = useRef<HTMLDivElement>(null);
-  if (row.status === "empty") return null;
-  const scroll = (direction: 1 | -1) =>
-    strip.current?.scrollBy({ left: direction * strip.current.clientWidth * 0.8 });
+  if (row.status === "empty" || (row.status === "ready" && !row.items.length)) return null;
   const name = row.catalogName;
   return (
-    <section className="row" aria-label={`${name}, ${kindName(row.kind)}, ${row.addonName}`}>
+    <Strip
+      id={row.rowId}
+      name={name}
+      label={`${name}, ${kindName(row.kind)}, ${row.addonName}`}
+      note={`${kindName(row.kind)} from ${row.addonName}`}
+      items={row.items}
+      link={
+        <a href={`#${paths.discover(row.installId, row.kind, row.catalogId)}`}>See all {name}</a>
+      }
+    >
+      {row.status === "error" && (
+        <Failure message={row.message ?? "This list could not be loaded."} retry={retry} />
+      )}
+      {row.status === "loading" && (
+        <div className="strip placeholders" role="status" aria-label={`Loading ${name}`}>
+          {Array.from({ length: 12 }, (_, n) => <span key={n} />)}
+        </div>
+      )}
+    </Strip>
+  );
+}
+
+/** Posters side by side, with a heading. */
+export function Strip({ id, name, label = name, note, items, link, about, children }: {
+  id: string;
+  name: string;
+  label?: string;
+  note?: string;
+  items: MetaPreview[];
+  link?: ReactNode;
+  about?: (index: number) => ReactNode;
+  /** Shown instead of posters while there are none. */
+  children?: ReactNode;
+}) {
+  const strip = useRef<HTMLDivElement>(null);
+  const scroll = (direction: 1 | -1) =>
+    strip.current?.scrollBy({ left: direction * strip.current.clientWidth * 0.8 });
+  return (
+    <section className="row" aria-label={label}>
       <header>
         <h2>{name}</h2>
-        <span className="dim">{kindName(row.kind)} from {row.addonName}</span>
+        {note && <span className="dim">{note}</span>}
         <span className="end">
-          <a href={`#${paths.discover(row.installId, row.kind, row.catalogId)}`}>See all {name}</a>
-          {row.status === "ready" && (
+          {link}
+          {items.length > 0 && (
             <>
               <button type="button" aria-label={`Scroll ${name} left`} onClick={() => scroll(-1)}>
                 ‹
@@ -30,17 +65,10 @@ export function Row({ row, retry }: { row: CatalogRow; retry: () => void }) {
           )}
         </span>
       </header>
-      {row.status === "error" && (
-        <Failure message={row.message ?? "This list could not be loaded."} retry={retry} />
-      )}
-      {row.status === "loading" && (
-        <div className="strip placeholders" role="status" aria-label={`Loading ${name}`}>
-          {Array.from({ length: 12 }, (_, n) => <span key={n} />)}
-        </div>
-      )}
-      {row.status === "ready" && (
-        <div className="scroller" ref={strip} data-strip={row.rowId}>
-          <Posters id={row.rowId} items={row.items} className="strip" />
+      {children}
+      {items.length > 0 && (
+        <div className="scroller" ref={strip} data-strip={id}>
+          <Posters id={id} items={items} className="strip" about={about} />
         </div>
       )}
     </section>

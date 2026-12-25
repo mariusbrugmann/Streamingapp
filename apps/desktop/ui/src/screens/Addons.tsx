@@ -239,7 +239,7 @@ function Card({ addon, first, last, move, remove }: {
               onChange={(ms) => void update({ timeoutMs: Number(ms) })}
             />
             <Toggle
-              label="Test links before Play"
+              label="Test links and torrents before Play"
               on={addon.allowProbe}
               set={(allowProbe) => update({ allowProbe })}
             />

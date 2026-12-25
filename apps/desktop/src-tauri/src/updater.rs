@@ -88,6 +88,10 @@ pub mod windows {
             }
         }
 
+        fn trust(&self) -> Trust {
+            Trust::read(self.app.config().plugins.0.get("updater"))
+        }
+
         fn set(&self, found: Option<Found>) {
             *self.found.lock().unwrap_or_else(PoisonError::into_inner) = found;
         }
@@ -100,9 +104,8 @@ pub mod windows {
 
     fn reason(error: &Error) -> UpdateError {
         match error {
-            Error::Reqwest(_) | Error::Network(_) | Error::ReleaseNotFound => {
-                UpdateError::Unreachable
-            }
+            Error::Reqwest(_) | Error::Network(_) => UpdateError::Unreachable,
+            Error::ReleaseNotFound => UpdateError::NoRelease,
             Error::Io(_) => UpdateError::Disk,
             _ => UpdateError::Refused,
         }
@@ -110,9 +113,12 @@ pub mod windows {
 
     #[async_trait]
     impl Updates for Updater {
+        fn is_supported(&self) -> bool {
+            self.trust().has_key()
+        }
+
         async fn find(&self) -> Result<Option<NewVersion>, UpdateError> {
-            let config = self.app.config().plugins.0.get("updater");
-            let trust = Trust::read(config);
+            let trust = self.trust();
             if !trust.has_key() {
                 return Err(UpdateError::Refused);
             }

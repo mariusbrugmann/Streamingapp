@@ -114,9 +114,14 @@ async fn home_shows_rows_as_they_finish() {
     );
     assert_eq!(fast.row_id, rows[2].row_id);
     assert_eq!(row(&r, "h1", "List none").await.status, LoadStatus::Empty);
-    assert_eq!(r.events().len(), 2);
+    let so_far = || {
+        let mut events = r.events();
+        events.retain(|event| matches!(event, AppEvent::CatalogRowChanged { .. }));
+        events.len()
+    };
+    assert_eq!(so_far(), 2);
     assert_eq!(ids(&row(&r, "h1", "List slow").await.items), ["a", "b"]);
-    assert_eq!(r.events().len(), 3);
+    assert_eq!(so_far(), 3);
 
     // What is already known is there at once.
     let rows = home(&r, "h2").await;

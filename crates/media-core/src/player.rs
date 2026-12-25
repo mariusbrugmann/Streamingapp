@@ -142,6 +142,11 @@ pub enum PlayerEvent {
         load_id: u64,
         buffering: bool,
     },
+    /// It looks for the place that was asked for, and shows no new picture until it has it.
+    Seeking {
+        load_id: u64,
+        seeking: bool,
+    },
     /// How much of the pause for loading is over, from 0 to 100.
     BufferingPercent {
         load_id: u64,
@@ -172,6 +177,57 @@ pub enum PlayerEvent {
         load_id: u64,
         reason: FailReason,
     },
+}
+
+/// A SOCKS5 server that all torrent traffic goes through.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Proxy {
+    pub host: String,
+    pub port: u16,
+    /// Name and password.
+    pub login: Option<(String, String)>,
+}
+
+impl fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Proxy")
+    }
+}
+
+/// How torrents reach others.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum TorrentRoute {
+    #[default]
+    Direct,
+    Proxy(Proxy),
+    /// Not at all, because the proxy that was set cannot be read.
+    Blocked,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TorrentStatus {
+    pub engine: EngineState,
+    pub proxy: ProxyState,
+}
+
+/// Whether the app takes part in torrents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EngineState {
+    #[default]
+    Off,
+    Starting,
+    Running,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProxyState {
+    #[default]
+    Off,
+    /// It is set, but nobody has asked it yet.
+    Unknown,
+    Checking,
+    Works,
+    Fails,
 }
 
 /// Which video of which torrent.
@@ -205,12 +261,17 @@ pub struct TorrentActivity {
 pub trait TorrentSource: Send + Sync {
     /// Can wait for ever for others who have it. Dropping the future gives up.
     async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason>;
+
+    /// How a torrent does that is being opened. `None` until its list of files arrived.
+    fn progress(&self, info_hash: &str) -> Option<TorrentActivity>;
 }
 
 /// Dropping it stops the traffic.
 pub trait OpenTorrent: Send + Sync {
     fn url(&self) -> Url;
     fn activity(&self) -> TorrentActivity;
+    /// Whether it can still be read. Another way to the network ends it.
+    fn is_alive(&self) -> bool;
 }
 
 /// Why a source did not play. Never holds an address, so it is safe to show and log.
@@ -232,6 +293,8 @@ pub enum FailReason {
     TooShort,
     #[error("The connection was lost.")]
     ConnectionLost,
+    #[error("No more of the video arrived.")]
+    Stalled,
     #[error("The torrent could not be opened.")]
     TorrentUnavailable,
     #[error("There is not enough free disk space for this torrent.")]
@@ -240,6 +303,14 @@ pub enum FailReason {
     DiskFault,
     #[error("Torrents are turned off.")]
     TorrentsOff,
+    /// Torrents then wait: they never go around it.
+    #[error("The proxy for torrents could not be used.")]
+    ProxyFailed,
+    #[error("The proxy for torrents was changed.")]
+    ProxyChanged,
+    /// It names no tracker that can be reached over the web.
+    #[error("Behind the proxy, this torrent has no way to find others.")]
+    NoWayBehindProxy,
     #[error("This source could not be played.")]
     Unknown,
 }

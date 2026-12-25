@@ -2,13 +2,17 @@
 
 mod common;
 
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use common::{Addon, HASH, Rig, play::*, rig, rig_in};
 use media_app::api::{
-    AppEvent, ErrorCode, PlayerPhase, Settings, StreamKind, TorrentSettings, TorrentUse,
+    AppEvent, ErrorCode, PlayerPhase, Settings, SourceStatus, StreamKind, StreamSessionView,
+    TorrentProxyState, TorrentSettings, TorrentState, TorrentUse,
 };
-use media_core::database::Database;
+use media_core::{
+    database::Database,
+    player::{Proxy, TorrentRoute},
+};
 use serde_json::json;
 use tokio::time::timeout;
 
@@ -247,16 +251,243 @@ async fn turning_off_applies_to_open_pages() {
 }
 
 #[tokio::test]
-async fn data_can_be_cleared() {
-    let r = rig();
-    r.ok(json!({"type": "clearTorrentData"})).await;
-    assert_eq!(calls(&r).last().unwrap(), "clear");
-}
-
-#[tokio::test]
 async fn finishing_shuts_torrents_down() {
     let r = rig();
     // Asked once, and stopped before it can wait for anything.
     let _ = timeout(Duration::ZERO, r.app.finish(Duration::from_millis(700))).await;
-    assert_eq!(calls(&r).last().unwrap(), "shut down");
+    assert_eq!(
+        calls(&r)[calls(&r).len() - 2..],
+        ["shut down", "delete all"]
+    );
+}
+
+#[tokio::test]
+async fn an_older_yes_is_asked_again() {
+    let r = rig();
+    let database = Database::open(&r.dir.path().join("app.db")).unwrap();
+    let old = r#"{"torrents":{"useTorrents":"on","uploadLimitKb":null,"diskLimitGb":40}}"#;
+    database.set_setting("settings", old).unwrap();
+    let r = rig_in(r.dir.clone());
+    let now = torrents(&r).await;
+    assert_eq!(now.use_torrents, TorrentUse::Ask);
+    assert_eq!((now.upload_limit_kb, now.disk_limit_gb), (None, 40));
+}
+
+#[tokio::test]
+async fn accepting_saves_the_notice_version() {
+    let r = rig();
+    answer(&r, true).await;
+    let database = Database::open(&r.dir.path().join("app.db")).unwrap();
+    let saved = database.setting("settings").unwrap().unwrap();
+    assert!(saved.contains(r#""acceptedNotice":2"#), "{saved}");
+}
+
+#[tokio::test]
+async fn an_open_page_starts_testing_once_accepted() {
+    let r = rig();
+    let (_addon, id) = film(&r).await;
+    a_while().await;
+    let torrent = torrent_id(&r, &id).await;
+    let test = json!({"type": "testSource", "sessionId": id, "streamId": torrent});
+    let error = r.error(test.clone()).await;
+    assert_eq!(error.message, "Torrents are turned off.");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(opened(&r), 0);
+
+    answer(&r, true).await;
+    let status = |s: &StreamSessionView| {
+        let mut streams = s.streams.iter();
+        let torrent = streams.find(|s| s.stream_id == torrent).unwrap();
+        (torrent.status, torrent.peers)
+    };
+    let done = (SourceStatus::Slow, Some(3));
+    session(&r, &id, |s| status(s) == done).await;
+    assert_eq!(opened(&r), 1);
+    // By hand it is tested once more, also after it was played.
+    r.ok(test.clone()).await;
+    r.play(&id).await;
+    r.ok(json!({"type": "stop"})).await;
+    a_while().await;
+    let before = opened(&r);
+    r.ok(test).await;
+    session(&r, &id, |s| status(s) == done && opened(&r) == before + 1).await;
+}
+
+#[tokio::test]
+async fn play_uses_the_test_of_a_torrent() {
+    let r = rig();
+    answer(&r, true).await;
+    let (_addon, id) = film(&r).await;
+    session(&r, &id, |s| {
+        let mut streams = s.streams.iter();
+        streams.any(|s| s.kind == StreamKind::Torrent && s.first_piece_ms.is_some())
+    })
+    .await;
+    pick_torrent(&r, &id).await;
+    player(&r, |_| !loaded(&r).is_empty()).await;
+    assert_eq!(opened(&r), 1);
+}
+
+fn proxy(password: Option<&str>) -> serde_json::Value {
+    json!({"type": "setTorrentProxy", "host": "Proxy.example", "port": 1080, "user": "me",
+        "password": password})
+}
+
+async fn state(r: &Rig) -> TorrentState {
+    r.snapshot().await.torrents
+}
+
+async fn proxy_is(r: &Rig, want: TorrentProxyState) -> TorrentState {
+    let wait = async {
+        loop {
+            let now = state(r).await;
+            if now.proxy == want {
+                return now;
+            }
+            a_while().await;
+        }
+    };
+    let now = timeout(Duration::from_secs(5), wait).await;
+    now.expect("the proxy never got there")
+}
+
+fn route(r: &Rig) -> TorrentRoute {
+    r.torrents.routes.lock().unwrap().last().unwrap().clone()
+}
+
+fn set_up() -> TorrentRoute {
+    TorrentRoute::Proxy(Proxy {
+        host: "proxy.example".into(),
+        port: 1080,
+        login: Some(("me".into(), "SECRET-word".into())),
+    })
+}
+
+#[tokio::test]
+async fn the_password_is_sealed_and_never_shown() {
+    let r = rig();
+    assert_eq!(route(&r), TorrentRoute::Direct);
+    r.ok(proxy(Some("SECRET-word"))).await;
+    let now = proxy_is(&r, TorrentProxyState::Works).await;
+    assert_eq!(now.proxy_host.as_deref(), Some("proxy.example"));
+    assert_eq!((now.proxy_port, now.has_password), (Some(1080), true));
+    assert_eq!(now.proxy_user.as_deref(), Some("me"));
+    assert_eq!(route(&r), set_up());
+    // Snapshots, replies and events are all checked for "SECRET" by the rig.
+    let told = r.events().into_iter().any(
+        |event| matches!(event, AppEvent::TorrentStateChanged { state } if state.has_password),
+    );
+    assert!(told);
+    // Without a new password, the old one stays.
+    r.ok(proxy(None)).await;
+    assert_eq!(route(&r), set_up());
+    r.ok(json!({"type": "exportLog"})).await;
+    for file in walk(r.dir.path()) {
+        let data = std::fs::read(&file).unwrap();
+        let text = String::from_utf8_lossy(&data);
+        assert!(!text.contains("SECRET-word"), "{file:?}");
+        assert!(!text.contains("proxy.example"), "{file:?}");
+    }
+    // The next start goes through it from the beginning, without asking it.
+    let r = rig_in(r.dir.clone());
+    assert_eq!(*r.torrents.routes.lock().unwrap(), [set_up()]);
+    assert_eq!(state(&r).await.proxy, TorrentProxyState::NotTested);
+    r.ok(json!({"type": "removeTorrentProxy"})).await;
+    assert_eq!(route(&r), TorrentRoute::Direct);
+    let r = rig_in(r.dir.clone());
+    assert_eq!(route(&r), TorrentRoute::Direct);
+    let error = r.error(json!({"type": "testTorrentProxy"})).await;
+    assert_eq!(error.code, ErrorCode::NotFound);
+}
+
+fn walk(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let entries = std::fs::read_dir(folder).unwrap().flatten();
+    let (folders, mut files): (Vec<_>, Vec<_>) = entries
+        .map(|entry| entry.path())
+        .partition(|path| path.is_dir());
+    files.extend(folders.iter().flat_map(|folder| walk(folder)));
+    files
+}
+
+#[tokio::test]
+async fn a_proxy_that_makes_no_sense_is_not_saved() {
+    let r = rig();
+    for (part, wrong) in [
+        ("host", json!("")),
+        ("host", json!("socks5://proxy.example")),
+        ("host", json!("me:SECRET@proxy.example")),
+        ("port", json!(0)),
+        ("password", json!(null)),
+        ("password", json!("x".repeat(256))),
+    ] {
+        let mut command = proxy(Some("word"));
+        command[part] = wrong;
+        let error = r.error(command).await;
+        assert_eq!(error.code, ErrorCode::InvalidValue);
+        assert!(!error.message.contains("SECRET"));
+    }
+    assert_eq!(state(&r).await.proxy, TorrentProxyState::Off);
+}
+
+#[tokio::test]
+async fn a_failing_proxy_can_be_tested_again() {
+    let r = rig();
+    r.torrents.proxy_fails.store(true, Ordering::Relaxed);
+    r.ok(proxy(Some("word"))).await;
+    proxy_is(&r, TorrentProxyState::Fails).await;
+    r.torrents.proxy_fails.store(false, Ordering::Relaxed);
+    r.ok(json!({"type": "testTorrentProxy"})).await;
+    assert_eq!(state(&r).await.proxy, TorrentProxyState::Works);
+}
+
+#[tokio::test]
+async fn a_proxy_that_cannot_be_read_blocks_torrents() {
+    for damaged in ["zz", "00", "abc", "€€"] {
+        let r = rig();
+        let database = Database::open(&r.dir.path().join("app.db")).unwrap();
+        database.set_setting("torrent_proxy", damaged).unwrap();
+        let r = rig_in(r.dir.clone());
+        assert_eq!(*r.torrents.routes.lock().unwrap(), [TorrentRoute::Blocked]);
+        let now = state(&r).await;
+        assert_eq!(
+            (now.proxy, now.proxy_host),
+            (TorrentProxyState::Fails, None)
+        );
+    }
+}
+
+#[tokio::test]
+async fn changing_the_proxy_stops_a_torrent_but_not_a_direct_link() {
+    let r = rig();
+    answer(&r, true).await;
+    let (_addon, id) = film(&r).await;
+    r.play(&id).await;
+    r.show().await;
+    player(&r, |p| p.phase == PlayerPhase::Playing).await;
+    r.ok(proxy(Some("word"))).await;
+    a_while().await;
+    assert_eq!(player(&r, |_| true).await.phase, PlayerPhase::Playing);
+
+    r.ok(json!({"type": "stop"})).await;
+    pick_torrent(&r, &id).await;
+    player(&r, |_| loaded(&r).len() == 2).await;
+    r.show().await;
+    player(&r, |p| p.phase == PlayerPhase::Playing).await;
+    r.ok(json!({"type": "removeTorrentProxy"})).await;
+    let failed = player(&r, |p| p.phase == PlayerPhase::Failed).await;
+    assert_eq!(
+        failed.failures[0].message,
+        "The proxy for torrents was changed."
+    );
+}
+
+#[tokio::test]
+async fn deleting_all_data_removes_the_proxy() {
+    let r = rig();
+    r.ok(proxy(Some("SECRET-word"))).await;
+    r.ok(json!({"type": "deleteAllData"})).await;
+    assert_eq!(route(&r), TorrentRoute::Direct);
+    assert_eq!(state(&r).await.proxy, TorrentProxyState::Off);
+    let r = rig_in(r.dir.clone());
+    assert_eq!(route(&r), TorrentRoute::Direct);
 }

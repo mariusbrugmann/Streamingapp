@@ -12,6 +12,7 @@ mod era;
 mod journal;
 mod library;
 mod links;
+mod lists;
 mod notices;
 mod player;
 mod privacy;
@@ -21,6 +22,7 @@ mod sessions;
 mod settings;
 mod subtitles;
 pub mod text;
+mod torrents;
 mod updates;
 
 use std::{
@@ -35,15 +37,20 @@ use media_core::{
     history::StartHistory,
     library::Library,
     playback::Engine,
-    player::{Player, PlayerEvent, TorrentSource},
+    player::{FailReason, Player, PlayerEvent, Proxy, TorrentRoute, TorrentSource, TorrentStatus},
     probe::Prober,
     registry::{Registry, SecretBox},
     router::StreamRouter,
     transport::http_client,
 };
-use tokio::sync::mpsc;
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+    time::timeout,
+};
 use url::Url;
 
+pub use crate::lists::ReadingPace;
 pub use crate::updates::{NewVersion, UpdateError, Updates};
 use crate::{
     activity::Activity,
@@ -53,10 +60,12 @@ use crate::{
     era::Era,
     journal::Journal,
     library::Shelf,
+    lists::Lists,
     player::Reporter,
     recorder::Recorder,
     sessions::{Sessions, Titles},
     subtitles::Subtitles,
+    torrents::Network,
     updates::Updater,
 };
 
@@ -80,6 +89,7 @@ pub struct Services {
     pub notices: PathBuf,
     pub links: Arc<dyn LinkRegistration>,
     pub updates: Arc<dyn Updates>,
+    pub reading: ReadingPace,
 }
 
 /// Decides whether `stremio://` links in the browser open this app.
@@ -97,15 +107,23 @@ pub struct LinkError;
 pub trait TorrentControl: TorrentSource {
     /// Applies at once. Without `upload_kb` (per second) there is no limit.
     fn set_limits(&self, upload_kb: Option<u32>, disk_gb: u32);
-    /// Deletes what was downloaded. What is open goes on.
-    async fn clear(&self);
+    /// Called before the first `open`. Ends everything that goes another way.
+    fn set_route(&self, route: TorrentRoute);
+    /// Asks the proxy for nothing but whether it would do its work.
+    async fn check_proxy(&self, proxy: &Proxy) -> Result<(), FailReason>;
+    fn status(&self) -> watch::Receiver<TorrentStatus>;
     /// Leaves the network as soon as no torrent is open, instead of staying for the next one.
     fn leave_when_unused(&self);
     /// Leaves the network, and deletes everything that was kept about it.
     async fn forget(&self);
     /// Ends all traffic for good, without waiting for anything.
     fn shut_down(&self);
+    /// Deletes what was downloaded. To be called after `shut_down`.
+    async fn delete_all(&self);
 }
+
+/// Closing must not take long. The next start deletes the rest.
+const DELETE_FOR: Duration = Duration::from_secs(1);
 
 type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
 
@@ -113,6 +131,9 @@ type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
 pub struct App {
     addons: Arc<Addons>,
     browser: Arc<Browser>,
+    lists: Arc<Lists>,
+    /// Ends with the app.
+    _reading: JoinSet<()>,
     shelf: Arc<Shelf>,
     sessions: Sessions,
     activity: Arc<Activity>,
@@ -129,6 +150,7 @@ pub struct App {
     journal: Arc<Journal>,
     database: Database,
     torrents: Arc<dyn TorrentControl>,
+    network: Network,
     open_in_browser: Arc<dyn Fn(&Url) + Send + Sync>,
     emit: Emit,
 }
@@ -142,13 +164,19 @@ impl App {
         let emit: Emit = Arc::new(emit);
         let settings = settings::load(&services.database)?;
         settings::limit(&*services.torrents, &settings);
+        let network = Network::new(
+            services.torrents.clone(),
+            services.database.clone(),
+            services.secrets.clone(),
+            emit.clone(),
+        )?;
         if settings.open_stremio_links {
             // The app may have moved. If this fails, the links still open the old one.
             let _ = services.links.set(true);
         }
         let registry = Registry::new(services.database.clone(), services.secrets.clone())?;
         let lost = registry.lost();
-        let library = Library::new(services.database.clone(), services.secrets);
+        let library = Library::new(services.database.clone(), services.secrets.clone());
         let client = http_client()?;
         let era = Arc::new(Era::default());
         let addons = Arc::new(Addons::new(
@@ -158,13 +186,26 @@ impl App {
             emit.clone(),
             era.clone(),
         ));
-        let browser = Arc::new(Browser::new(addons.clone(), emit.clone()));
+        let lists = Arc::new(Lists::new(
+            services.database.clone(),
+            services.secrets,
+            addons.clone(),
+            era.clone(),
+            emit.clone(),
+        ));
+        let browser = Arc::new(Browser::new(addons.clone(), lists.clone(), emit.clone()));
         let history = StartHistory::new(services.database.clone());
         let engine = Arc::new(Engine::new(
             services.player,
             services.player_events,
             Some(services.torrents.clone()),
             history.clone(),
+        ));
+        let mut reading = JoinSet::new();
+        reading.spawn(lists.clone().read_on(
+            services.reading,
+            addons.changes.clone(),
+            engine.updates(),
         ));
         let journal = Arc::new(Journal::new());
         if lost > 0 {
@@ -173,7 +214,7 @@ impl App {
         let titles = Arc::new(Titles::new(
             addons.clone(),
             StreamRouter::with_history(history),
-            services.prober,
+            (services.prober, services.torrents.clone()),
             services.display_height,
             library.clone(),
             journal.clone(),
@@ -220,6 +261,7 @@ impl App {
         sessions.apply_settings(&settings, None);
         let updater = Arc::new(Updater::new(
             services.updates,
+            services.about.version.clone(),
             services.database.clone(),
             journal.clone(),
             emit.clone(),
@@ -232,6 +274,8 @@ impl App {
             sessions,
             addons,
             browser,
+            lists,
+            _reading: reading,
             shelf,
             activity,
             settings: Mutex::new(settings),
@@ -245,6 +289,7 @@ impl App {
             journal,
             database: services.database.clone(),
             torrents: services.torrents,
+            network,
             open_in_browser: services.open_in_browser,
             emit,
         })
@@ -256,7 +301,9 @@ impl App {
         self.updater.close();
         self.torrents.shut_down();
         self.sessions.save();
-        self.activity.finish(limit).await;
+        // The next start deletes what is left.
+        let deleting = timeout(DELETE_FOR, self.torrents.delete_all());
+        let _ = tokio::join!(deleting, self.activity.finish(limit));
     }
 
     /// Saved first, so that nothing starts on an answer that would be asked for again.
@@ -294,6 +341,7 @@ impl App {
             about: self.about.clone(),
             received_link: lock(&self.received_link).clone(),
             update: self.updater.state(),
+            torrents: self.network.state(),
         })
     }
 
@@ -312,6 +360,22 @@ impl App {
                 snapshot: self.snapshot()?,
             }),
             Command::ClearHistory => self.clear_history().await,
+            Command::SetTorrentProxy {
+                host,
+                port,
+                user,
+                password,
+            } => {
+                self.network.set(&host, port, user, password)?;
+                self.sessions.torrent_route_changed();
+                Ok(Reply::Done)
+            }
+            Command::RemoveTorrentProxy => {
+                self.network.remove()?;
+                self.sessions.torrent_route_changed();
+                Ok(Reply::Done)
+            }
+            Command::TestTorrentProxy => self.network.test().await,
             Command::ClearTimings => self.clear_timings(),
             Command::GetRecentStarts => self.recent_starts(),
             Command::DeleteAllData => self.delete_all_data().await,
@@ -320,7 +384,14 @@ impl App {
                 *lock(&self.received_link) = None;
                 Ok(Reply::Done)
             }
-            Command::CheckForUpdate => self.check_for_update().await,
+            Command::CheckForUpdate => {
+                self.updater.check().await;
+                Ok(Reply::Done)
+            }
+            Command::DownloadUpdate => {
+                self.updater.download().await;
+                Ok(Reply::Done)
+            }
             Command::InstallUpdate => self.install_update().await,
             Command::DismissUpdate => {
                 self.updater.dismiss();
@@ -358,6 +429,7 @@ impl App {
                 self.browser.catalog(&install_id, page).await
             }
             Command::Search { request_id, text } => self.browser.search(request_id, &text),
+            Command::SearchLists { text } => self.lists.search(&text),
             Command::RetryRow { request_id, row_id } => self.browser.retry(&request_id, &row_id),
             Command::GetMeta { kind, id } => {
                 let reply = self.browser.meta(&kind, &id).await?;
@@ -409,10 +481,6 @@ impl App {
                     false => TorrentUse::Off,
                 };
             }),
-            Command::ClearTorrentData => {
-                self.torrents.clear().await;
-                Ok(Reply::Done)
-            }
             Command::InspectImport { text } => profiles::inspect(&text),
             command @ (Command::CreateProfile { .. }
             | Command::DuplicateProfile { .. }

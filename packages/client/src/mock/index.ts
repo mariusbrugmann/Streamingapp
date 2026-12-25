@@ -2,16 +2,17 @@ import type { Transport } from "../client.ts";
 import type {
   AddonItem, AddonTarget, AppError, AppEvent, AppSnapshot, CatalogRow, Command, ErrorCode,
   Filters, Inspection, ListedItem, MetaPreview, PlayerSnapshot, ProfileItem, Quality, Reply,
-  Settings, StreamSession, TorrentUse, Track, UpdateState, Warning,
+  ListsState, Settings, StreamSession, TorrentState, TorrentUse, Track, UpdateState, Warning,
 } from "../generated/api.ts";
-import { idlePlayer, newSettings, noFilters } from "../store.ts";
-import { ADDONS, EPISODES, SOURCES, addon, details, notices, series, title, titles } from "./data.ts";
+import { idlePlayer, newSettings, noFilters, noNetwork, noUpdate } from "../store.ts";
+import { ADDONS, ALL_TITLES, EPISODES, SOURCES, addon, details, fromList, notices, series, title, titles } from "./data.ts";
 import { Shelf } from "./shelf.ts";
 import {
   CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, REOPENING, scenarios, type MockProfile, type RowPlan, type ScenarioName,
   type SourcePlan,
 } from "./scenarios.ts";
 
+const VERSION = "0.1.0";
 const ALSO = "Also offered by another addon under a much longer name than usual";
 /** A start that worked. */
 const STARTED = { chosenMs: 200, loadSentMs: 210, openedMs: 450, firstFrameMs: 700, attempts: 1 };
@@ -166,25 +167,77 @@ export function mockTransport(name: ScenarioName): Transport {
   let receivedLink = scenario.receivedLink ?? null;
 
   const { newVersion } = scenario;
-  const available = (): UpdateState => newVersion
-    ? { type: "available", version: newVersion.version, notes: newVersion.notes } : { type: "none" };
-  let update = available();
+  const latest = (): Partial<UpdateState> => newVersion
+    ? { status: "available", latestVersion: newVersion.version, notes: newVersion.notes || null }
+    : { status: "upToDate", latestVersion: VERSION };
+  let update: UpdateState = {
+    ...noUpdate, currentVersion: VERSION, ...(newVersion && { ...latest(), lastCheckedMs: Date.now() }),
+    ...scenario.update,
+  };
   let refusal = newVersion?.fails;
-  function setUpdate(state: UpdateState) {
-    update = state;
-    emit({ type: "updateChanged", state });
+  function setUpdate(state: Partial<UpdateState>) {
+    update = { ...update, ...state };
+    emit({ type: "updateChanged", state: update });
   }
-  async function installUpdate() {
-    if (!newVersion || !["available", "failed"].includes(update.type)) return;
-    const { version } = newVersion;
-    for (const percent of [null, 20, 60, 100]) {
-      setUpdate({ type: "downloading", version, percent });
+  async function checkForUpdate() {
+    if (!["idle", "upToDate", "available", "error"].includes(update.status)) return;
+    setUpdate({ status: "checking", message: null });
+    await wait(300);
+    setUpdate({ ...latest(), lastCheckedMs: Date.now(), hidden: false });
+  }
+  async function downloadUpdate() {
+    const { latestVersion, status } = update;
+    if (!latestVersion || latestVersion === VERSION) return;
+    if (status !== "available" && status !== "error") return;
+    setUpdate({ status: "downloading", message: null, hidden: false });
+    for (const downloadPercent of [null, 20, 60, 100]) {
+      setUpdate({ downloadPercent });
       await wait(400);
     }
-    if (refusal) setUpdate({ type: "failed", version, message: refusal });
-    else setUpdate({ type: "ready", version });
+    setUpdate(refusal
+      ? { status: "error", message: refusal, downloadPercent: null }
+      : { status: "ready", downloadPercent: null });
     refusal = undefined;
   }
+
+  let network: TorrentState = { ...noNetwork, ...scenario.network };
+  function setNetwork(change: Partial<TorrentState>) {
+    network = { ...network, ...change };
+    emit({ type: "torrentStateChanged", state: network });
+  }
+  /** A proxy whose name begins with "dead" never answers. */
+  async function checkProxy() {
+    setNetwork({ proxy: "checking" });
+    await wait(300);
+    if (network.proxy !== "checking") return;
+    setNetwork({ proxy: network.proxyHost?.startsWith("dead") ? "fails" : "works" });
+  }
+
+  // The lists, as far as they were read
+
+  const readLists = scenario.lists ?? { titles: ALL_TITLES };
+  let listTitles = readLists.titles;
+  let listsState: ListsState = readLists.state ?? "ready";
+  if (readLists.later) {
+    const { afterMs, titles: all } = readLists.later;
+    void wait(afterMs).then(() => {
+      [listTitles, listsState] = [all, "ready"];
+      emit({ type: "listsChanged" });
+    });
+  }
+
+  function inLists(text: string): MetaPreview[] {
+    const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+    if (text.trim().length < 2) return [];
+    return listTitles.filter(({ name }) => {
+      const parts = name.toLowerCase().split(" ");
+      return words.every((word) => parts.some((part) => part.startsWith(word)));
+    });
+  }
+
+  let searchText = "";
+  const isShown = ({ kind, id }: MetaPreview) =>
+    inLists(searchText).some((other) => other.kind === kind && other.id === id);
 
   // Rows
 
@@ -209,8 +262,9 @@ export function mockTransport(name: ScenarioName): Transport {
   ) {
     await wait(plan.afterMs);
     if (current[page] !== requestId) return;
-    const items = plan.items ?? [];
-    const status = plan.error ? "error" : items.length ? "ready" : "empty";
+    const all = plan.items ?? [];
+    const items = page === "search" ? all.filter((item) => !isShown(item)) : all;
+    const status = plan.error ? "error" : all.length ? "ready" : "empty";
     const filled: CatalogRow = { ...row, status, items, message: plan.error ?? null };
     emit(page === "home"
       ? { type: "catalogRowChanged", requestId, row: filled }
@@ -289,6 +343,10 @@ export function mockTransport(name: ScenarioName): Transport {
       throw fail("notFound", "Details about this title were not found.", true);
     }
     noDetails = false;
+    if (scenario.meta === "fromList" || scenario.meta === "incomplete") {
+      const incomplete = scenario.meta === "incomplete";
+      return { type: "meta", meta: { ...fromList(preview(kind, id)), incomplete } };
+    }
     return { type: "meta", meta: { ...details(preview(kind, id)), ...scenario.more } };
   }
 
@@ -716,7 +774,8 @@ export function mockTransport(name: ScenarioName): Transport {
   const snapshot = (): AppSnapshot => ({
     addons, catalogs: catalogs(), player, library: shelf.library(),
     continueWatching: shelf.continueWatching(), filters, settings, profiles: profileItems(),
-    about: { version: "0.1.0", playerVersion: "preview" }, receivedLink, update,
+    about: { version: VERSION, playerVersion: "preview", torrentEngineVersion: "preview" }, receivedLink, update,
+    torrents: network,
   });
 
   async function handle(command: Command): Promise<Reply> {
@@ -727,7 +786,13 @@ export function mockTransport(name: ScenarioName): Transport {
         return { type: "snapshot", snapshot: snapshot() };
       case "getHome":
         return { type: "home", rows: rows("home", command.requestId) };
+      case "searchLists":
+        await wait(readLists.answersAfterMs?.(command.text) ?? 5);
+        return {
+          type: "searchLists", result: { state: listsState, items: inLists(command.text) },
+        };
       case "search":
+        searchText = command.text;
         return {
           type: "search",
           groups: command.text.trim() ? rows("search", command.requestId) : [],
@@ -825,9 +890,6 @@ export function mockTransport(name: ScenarioName): Transport {
         setPlayer({ torrentNotice: null });
         return player.phase === "choosing" ? handle({ type: "stop" }) : done;
       }
-      case "clearTorrentData":
-        await wait(200);
-        return done;
       case "clearHistory": {
         await handle({ type: "stop" });
         const known = [...shelf.keys()];
@@ -847,6 +909,7 @@ export function mockTransport(name: ScenarioName): Transport {
         sessions.clear();
         starts = [];
         settings = newSettings;
+        network = noNetwork;
         filters = noFilters;
         addons = [];
         active = { id: "1", name: "Default", addons, filters, missing: [] };
@@ -854,19 +917,39 @@ export function mockTransport(name: ScenarioName): Transport {
         setPlayer({ ...idlePlayer, revision: player.revision });
         emit({ type: "reset", snapshot: snapshot() });
         return done;
+      case "setTorrentProxy": {
+        const { host, port, user, password } = command;
+        if (/[^\w.-]/.test(host)) {
+          throw fail("invalidValue",
+            "Type the proxy's address without a port, such as proxy.example or 10.0.0.2.");
+        }
+        if (user && !password && !network.hasPassword) {
+          throw fail("invalidValue", "Type the password too.");
+        }
+        setNetwork({ proxyHost: host, proxyPort: port, proxyUser: user, hasPassword: !!user });
+        void checkProxy();
+        return done;
+      }
+      case "removeTorrentProxy":
+        setNetwork({ ...noNetwork, engine: network.engine });
+        return done;
+      case "testTorrentProxy":
+        await checkProxy();
+        return done;
       case "dismissLink":
         receivedLink = null;
         return done;
       case "checkForUpdate":
-        setUpdate({ type: "checking" });
-        await wait(200);
-        setUpdate(available());
+        await checkForUpdate();
+        return done;
+      case "downloadUpdate":
+        await downloadUpdate();
         return done;
       case "installUpdate":
-        await installUpdate();
+        if (update.status === "ready") setUpdate({ status: "installing", hidden: false });
         return done;
       case "dismissUpdate":
-        setUpdate({ type: "none" });
+        setUpdate({ hidden: true });
         return done;
       case "getNotices":
         if (scenario.noticesMissing) {
@@ -898,6 +981,20 @@ export function mockTransport(name: ScenarioName): Transport {
         if (player.sessionId === command.sessionId) void switchTo(command.streamId, player.quality);
         else void play(command.sessionId, command.streamId, settings.playback.quality);
         return done;
+      case "testSource": {
+        const { sessionId, streamId } = command;
+        const source = sessions.get(sessionId)?.streams.find((s) => s.streamId === streamId);
+        if (!source || source.status === "testing") return done;
+        const torrent = source.kind === "torrent";
+        if (torrent && use() !== "on") throw fail("invalidValue", "Torrents are turned off.");
+        const set = (found: Partial<Source>) => change(sessionId, ({ streams }) => ({
+          streams: streams.map((s) => (s.streamId === streamId ? { ...s, ...found } : s)),
+        }));
+        set({ status: "testing" });
+        void wait(300).then(() => set(torrent
+          ? { status: "fast", peers: 8, firstPieceMs: 700 } : { status: "fast" }));
+        return done;
+      }
       case "setQuality": {
         const source = choose(player.sessionId ?? "", command.quality, new Set());
         const fits = source && meets(source.resolution, command.quality);
@@ -1051,7 +1148,7 @@ function playable(source: Source): boolean {
 function rank(source: Source): number {
   const elsewhere = source.youtubeId || source.destination;
   const last = !playable(source) ? 10 : elsewhere ? 8 : 0;
-  return last + (source.probe === "failed" ? 5 : 0) - (source.resolution === 1080 ? 1 : 0);
+  return last + (source.status === "dead" ? 5 : 0) - (source.resolution === 1080 ? 1 : 0);
 }
 
 /** Only as strict as trying out the interface needs. */

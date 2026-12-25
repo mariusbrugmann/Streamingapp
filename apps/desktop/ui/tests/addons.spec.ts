@@ -138,8 +138,8 @@ test("switches change the addon", async ({ page }) => {
   await expect(slow.getByLabel("Longest wait")).toHaveValue("3000");
   await slow.getByLabel("Longest wait").selectOption("4 seconds");
   await expect(slow.getByLabel("Longest wait")).toHaveValue("4000");
-  await slow.getByLabel("Test links before Play").uncheck();
-  await expect(slow.getByLabel("Test links before Play")).not.toBeChecked();
+  await slow.getByLabel("Test links and torrents before Play").uncheck();
+  await expect(slow.getByLabel("Test links and torrents before Play")).not.toBeChecked();
   const library = cards(page).filter({ hasText: "Test Library" });
   await expect(library.getByLabel("Ask first for details")).toBeChecked();
   await library.getByLabel("Ask first for details").uncheck();

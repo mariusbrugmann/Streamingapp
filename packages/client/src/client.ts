@@ -22,13 +22,23 @@ type PageRequest = Omit<Extract<Command, { type: "getCatalog" }>, "type">;
 export type TitleName = { metaKind: string; metaId: string; name: string };
 
 /** Everything the interface can do. Every promise rejects with an `AppError`. */
+export type TorrentProxy = {
+  host: string; port: number; user: string | null; password: string | null;
+};
+
 export interface Client {
   state(): State;
   subscribe(listener: () => void): () => void;
   close(): void;
 
   getHome(): Promise<void>;
+  /** Asks the addons that can search. Results arrive in `state().rows.search`. */
   search(text: string): Promise<void>;
+  /**
+   * Searches what the app has read of the addons' lists, into `state().listSearch`. Asks nobody.
+   * To be called again when `state().listsVersion` changes.
+   */
+  searchLists(text: string): Promise<void>;
   retryRow(set: RowSet, rowId: string): Promise<void>;
   getCatalog(page: PageRequest): Promise<Page>;
   getMeta(kind: string, id: string): Promise<Meta>;
@@ -49,6 +59,8 @@ export interface Client {
   /** Goes on where the video was left, unless it should start from the beginning. */
   playBest(sessionId: string, quality: Quality | null, fromStart?: boolean): Promise<void>;
   playStream(sessionId: string, streamId: string): Promise<void>;
+  /** Ends at once. What comes of it is the source's `status`. */
+  testSource(sessionId: string, streamId: string): Promise<void>;
   tryNext(): Promise<void>;
   stop(): Promise<void>;
   playNext(): Promise<void>;
@@ -75,11 +87,14 @@ export interface Client {
   answerTorrentNotice(accept: boolean): Promise<void>;
   /** Closes the notice without an answer. */
   dismissTorrentNotice(): Promise<void>;
-  clearTorrentData(): Promise<void>;
 
   /** Forgets positions and watched marks. The library stays. */
   clearHistory(): Promise<void>;
   /** Forgets how long sources took to start. */
+  /** Without a password, the saved one is kept. `state().torrents` tells whether it works. */
+  setTorrentProxy(proxy: TorrentProxy): Promise<void>;
+  removeTorrentProxy(): Promise<void>;
+  testTorrentProxy(): Promise<void>;
   clearTimings(): Promise<void>;
   /** Newest first. */
   getRecentStarts(): Promise<RecentStart[]>;
@@ -89,10 +104,13 @@ export interface Client {
   exportLog(): Promise<string>;
   /** The user has seen the link that came from the browser. */
   dismissLink(): Promise<void>;
-  /** The answer is in the state once this resolves. */
+  /** The answer, also a failure, is in `state().update` once this resolves. */
   checkForUpdate(): Promise<void>;
-  /** Downloads it and closes the app. A failure is in the state. */
+  /** Installs nothing. A failure is in the state. */
+  downloadUpdate(): Promise<void>;
+  /** Stops what plays, saves its place, and closes the app, which starts again when it is new. */
   installUpdate(): Promise<void>;
+  /** Hides the bar. Settings still has everything. */
   dismissUpdate(): Promise<void>;
   /** The licences of everything the app contains. */
   getNotices(): Promise<Notice[]>;
@@ -156,6 +174,7 @@ export function createClient(transport: Transport): Client {
   const addon = async (command: Command) => (await send(command, "addon")).addon;
 
   let requests = 0;
+  let listSearches = 0;
   const nextRequest = (set: RowSet) => {
     const id = `${set}-${++requests}`;
     store.startRows(set, id);
@@ -176,6 +195,11 @@ export function createClient(transport: Transport): Client {
       const requestId = nextRequest("home");
       const { rows } = await send({ type: "getHome", requestId }, "home");
       store.takeRows("home", requestId, rows);
+    },
+    async searchLists(text) {
+      const asked = ++listSearches;
+      const { result } = await send({ type: "searchLists", text }, "searchLists");
+      if (asked === listSearches) store.takeListSearch({ text, ...result });
     },
     async search(text) {
       const requestId = nextRequest("search");
@@ -213,6 +237,7 @@ export function createClient(transport: Transport): Client {
     playBest: (sessionId, quality, fromStart = false) =>
       control({ type: "playBest", sessionId, quality, fromStart }),
     playStream: (sessionId, streamId) => control({ type: "playStream", sessionId, streamId }),
+    testSource: (sessionId, streamId) => done({ type: "testSource", sessionId, streamId }),
     tryNext: () => control({ type: "tryNext" }),
     stop: () => control({ type: "stop" }),
     playNext: () => control({ type: "playNext" }),
@@ -247,8 +272,10 @@ export function createClient(transport: Transport): Client {
     updateSettings: (settings) => done({ type: "updateSettings", settings }),
     answerTorrentNotice: (accept) => done({ type: "answerTorrentNotice", accept }),
     dismissTorrentNotice: () => done({ type: "dismissTorrentNotice" }),
-    clearTorrentData: () => done({ type: "clearTorrentData" }),
     clearHistory: () => done({ type: "clearHistory" }),
+    setTorrentProxy: (proxy) => done({ type: "setTorrentProxy", ...proxy }),
+    removeTorrentProxy: () => done({ type: "removeTorrentProxy" }),
+    testTorrentProxy: () => done({ type: "testTorrentProxy" }),
     clearTimings: () => done({ type: "clearTimings" }),
     getRecentStarts: async () => (await send({ type: "getRecentStarts" }, "recentStarts")).starts,
     deleteAllData: () => done({ type: "deleteAllData" }),
@@ -257,6 +284,7 @@ export function createClient(transport: Transport): Client {
       return done({ type: "dismissLink" });
     },
     checkForUpdate: () => done({ type: "checkForUpdate" }),
+    downloadUpdate: () => done({ type: "downloadUpdate" }),
     installUpdate: () => done({ type: "installUpdate" }),
     dismissUpdate: () => done({ type: "dismissUpdate" }),
     getNotices: async () => (await send({ type: "getNotices" }, "notices")).items,

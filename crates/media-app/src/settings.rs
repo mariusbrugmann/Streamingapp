@@ -6,11 +6,14 @@ use serde_json::Value;
 
 use crate::{
     TorrentControl,
-    api::{AppError, ErrorCode, LanguageSettings, Settings, TorrentSettings},
+    api::{AppError, ErrorCode, LanguageSettings, Settings, TorrentSettings, TorrentUse},
 };
 
 const NAME: &str = "settings";
 const MOST_LANGUAGES: usize = 10;
+/// Counts up when torrents do something that the user was not told before. An answer to an
+/// earlier notice is asked for again.
+const NOTICE: u64 = 2;
 
 /// A part that is unreadable counts as never set, so that nobody shares torrents by
 /// accident. The other parts are kept.
@@ -29,6 +32,15 @@ pub fn load(database: &Database) -> Result<Settings, AppError> {
         subtitle_style: part(&saved, "subtitleStyle").unwrap_or_default(),
         torrents: part(&saved, "torrents")
             .filter(|torrents| check_torrents(torrents).is_ok())
+            .map(|torrents| match torrents.use_torrents {
+                TorrentUse::On if saved["torrents"]["acceptedNotice"].as_u64() != Some(NOTICE) => {
+                    TorrentSettings {
+                        use_torrents: TorrentUse::Ask,
+                        ..torrents
+                    }
+                }
+                _ => torrents,
+            })
             .unwrap_or_default(),
         open_stremio_links: part(&saved, "openStremioLinks").unwrap_or_default(),
         look_for_updates: part(&saved, "lookForUpdates").unwrap_or(true),
@@ -55,9 +67,12 @@ fn remembered_languages(database: &Database) -> Result<LanguageSettings, AppErro
 
 /// They must have been checked.
 pub fn save(database: &Database, settings: &Settings) -> Result<(), AppError> {
-    let text = serde_json::to_string(settings)
+    let mut saved = serde_json::to_value(settings)
         .map_err(|_| AppError::new(ErrorCode::Internal, "The settings could not be saved."))?;
-    Ok(database.set_setting(NAME, &text)?)
+    if settings.torrents.use_torrents == TorrentUse::On {
+        saved["torrents"]["acceptedNotice"] = NOTICE.into();
+    }
+    Ok(database.set_setting(NAME, &saved.to_string())?)
 }
 
 /// Writes languages in one way, and refuses what cannot be.

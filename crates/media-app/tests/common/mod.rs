@@ -15,14 +15,16 @@ use std::{
 
 use async_trait::async_trait;
 use media_app::{
-    App, LinkError, LinkRegistration, NewVersion, Services, TorrentControl, UpdateError, Updates,
+    App, LinkError, LinkRegistration, NewVersion, ReadingPace, Services, TorrentControl,
+    UpdateError, Updates,
     api::{About, AddonItem, AppError, AppEvent, AppSnapshot, Command, Reply},
 };
 use media_core::{
     database::Database,
     player::{
-        FailReason, LoadRequest, OpenTorrent, Player, PlayerError, PlayerEvent, SubtitleFile,
-        SubtitleStyle, TorrentActivity, TorrentRequest, TorrentSource, TrackKind,
+        FailReason, LoadRequest, OpenTorrent, Player, PlayerError, PlayerEvent, Proxy, ProxyState,
+        SubtitleFile, SubtitleStyle, TorrentActivity, TorrentRequest, TorrentRoute, TorrentSource,
+        TorrentStatus, TrackKind,
     },
     probe::{ProbeOk, Prober},
     registry::{SecretBox, SecretError},
@@ -112,6 +114,9 @@ impl Player for FakePlayer {
 pub struct FakeTorrents {
     pub opened: Mutex<Vec<TorrentRequest>>,
     pub calls: Mutex<Vec<String>>,
+    pub routes: Mutex<Vec<TorrentRoute>>,
+    pub proxy_fails: AtomicBool,
+    pub status: watch::Sender<TorrentStatus>,
 }
 
 struct FakeTorrent;
@@ -126,6 +131,10 @@ impl OpenTorrent for FakeTorrent {
             upload_bps: 40_000,
         }
     }
+
+    fn is_alive(&self) -> bool {
+        true
+    }
 }
 
 #[async_trait]
@@ -133,6 +142,10 @@ impl TorrentSource for FakeTorrents {
     async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
         self.opened.lock().unwrap().push(request.clone());
         Ok(Arc::new(FakeTorrent))
+    }
+
+    fn progress(&self, _: &str) -> Option<TorrentActivity> {
+        None
     }
 }
 
@@ -142,8 +155,28 @@ impl TorrentControl for FakeTorrents {
         let call = format!("limits {upload_kb:?} {disk_gb}");
         self.calls.lock().unwrap().push(call);
     }
-    async fn clear(&self) {
-        self.calls.lock().unwrap().push("clear".into());
+    fn set_route(&self, route: TorrentRoute) {
+        let proxy = match route {
+            TorrentRoute::Direct => ProxyState::Off,
+            TorrentRoute::Proxy(_) => ProxyState::Unknown,
+            TorrentRoute::Blocked => ProxyState::Fails,
+        };
+        self.routes.lock().unwrap().push(route);
+        self.status.send_modify(|now| now.proxy = proxy);
+    }
+    async fn check_proxy(&self, _: &Proxy) -> Result<(), FailReason> {
+        self.status
+            .send_modify(|now| now.proxy = ProxyState::Checking);
+        let fails = self.proxy_fails.load(Ordering::Relaxed);
+        let (proxy, result) = match fails {
+            true => (ProxyState::Fails, Err(FailReason::ProxyFailed)),
+            false => (ProxyState::Works, Ok(())),
+        };
+        self.status.send_modify(|now| now.proxy = proxy);
+        result
+    }
+    fn status(&self) -> watch::Receiver<TorrentStatus> {
+        self.status.subscribe()
     }
     fn leave_when_unused(&self) {
         self.calls.lock().unwrap().push("leave".into());
@@ -153,6 +186,9 @@ impl TorrentControl for FakeTorrents {
     }
     fn shut_down(&self) {
         self.calls.lock().unwrap().push("shut down".into());
+    }
+    async fn delete_all(&self) {
+        self.calls.lock().unwrap().push("delete all".into());
     }
 }
 
@@ -200,10 +236,15 @@ pub struct FakeUpdates {
     /// Downloads get this far, and end at 100.
     pub percent: watch::Sender<u8>,
     pub asked: AtomicUsize,
+    /// As without the owner's key.
+    pub unsupported: bool,
 }
 
 #[async_trait]
 impl Updates for FakeUpdates {
+    fn is_supported(&self) -> bool {
+        !self.unsupported
+    }
     async fn find(&self) -> Result<Option<NewVersion>, UpdateError> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         match *self.fault.lock().unwrap() {
@@ -251,7 +292,16 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
     rig_with(dir, Arc::default())
 }
 
+/// Leaves the lists of addons alone, so that a test sees only its own requests.
 pub fn rig_with(dir: Arc<TempDir>, updates: Arc<FakeUpdates>) -> Rig {
+    let never = ReadingPace {
+        first: Duration::from_secs(3600),
+        ..ReadingPace::default()
+    };
+    rig_reading(dir, updates, never)
+}
+
+pub fn rig_reading(dir: Arc<TempDir>, updates: Arc<FakeUpdates>, reading: ReadingPace) -> Rig {
     let (player_events, player_events_out) = mpsc::unbounded_channel();
     let player = Arc::new(FakePlayer::default());
     let torrents = Arc::new(FakeTorrents::default());
@@ -262,6 +312,7 @@ pub fn rig_with(dir: Arc<TempDir>, updates: Arc<FakeUpdates>) -> Rig {
     let events = Arc::new(Mutex::new(Vec::new()));
     std::fs::create_dir_all(dir.path().join("downloads")).unwrap();
     let services = Services {
+        reading,
         database: Database::open(&Path::new(dir.path()).join("app.db")).unwrap(),
         secrets: Arc::new(FakeBox),
         player: player.clone(),
@@ -281,6 +332,7 @@ pub fn rig_with(dir: Arc<TempDir>, updates: Arc<FakeUpdates>) -> Rig {
         about: About {
             version: "9.8.7".into(),
             player_version: "test player 6.5".into(),
+            torrent_engine_version: "1.2.3".into(),
         },
     };
     let app = App::new(services, {

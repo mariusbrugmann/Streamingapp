@@ -12,7 +12,7 @@ Addons --> Install / Addon detail / Profiles
 Settings
 ```
 
-App-wide: active profile, offline notice, update notice, dialogs.
+App-wide: active profile, offline notice, update bar (not in the player), dialogs.
 
 **Shared rules**
 - Data arrives in pieces. New sources must not move the item under the pointer or keyboard focus.
@@ -42,9 +42,19 @@ App-wide: active profile, offline notice, update notice, dialogs.
 - **States:** no catalogs, loading, loading more, end, empty, error.
 
 ### Search
-- **Data:** query; result groups by addon catalog, each with status.
-- **Actions:** type (waits 300 ms), clear, open title, retry group.
-- **States:** before typing, no searchable addon, partial results, no results, some addons failed, all failed.
+- **Data:** query; **In your lists** (`ListResults`), titles from the addons' lists that the app keeps; result groups by addon catalog, each with status.
+- **Actions:** type, clear, open title, retry group.
+- Titles from the lists follow every letter, from two letters on, and work offline. Addons are asked when typing pauses for 400 ms. A title in the lists is not repeated in a group.
+
+| State | Show |
+|---|---|
+| Nothing or one letter typed | What to type |
+| No addon with lists or a search | Install Addon |
+| Lists being read for the first time | Results so far; more titles will appear |
+| Addons still answering | Titles from the lists; how many addons are awaited |
+| Some addons failed | Error and retry in that group only |
+| All failed, nothing in the lists | Say so; retry each |
+| No results | Name the text |
 
 ### Library
 - **Data:** `LibraryItem[]`, progress, next unwatched episode, counts.
@@ -59,6 +69,8 @@ App-wide: active profile, offline notice, update notice, dialogs.
 |---|---|
 | Loading details | Preview data already known from the poster |
 | Details failed | Retry; use preview data; sources may still work |
+| Known only from a list (`fromList`) | What the list says, and that no addon has details |
+| The same, but an addon could not be asked now (`incomplete`) | What the list says; details could not be loaded; retry |
 | Episode unreleased | Release date |
 | No date | "Date unknown" |
 | No episodes | Treat as a single video |
@@ -67,7 +79,7 @@ App-wide: active profile, offline notice, update notice, dialogs.
 
 #### Source list (part of detail; also opens in the player)
 - **Data:** ranked `StreamItem[]`, `AddonProgress[]`, `hiddenCount`, `pickedStreamId?`.
-- **Actions:** play this source, show hidden, load remaining sources, retry addon, sort (recommended, quality, size, addon), filter by addon, copy diagnostics without private links.
+- **Actions:** play this source, test this source, show hidden, load remaining sources, retry addon, sort (recommended, quality, size, addon), filter by addon, copy diagnostics without private links.
 
 | State | Show |
 |---|---|
@@ -80,6 +92,19 @@ App-wide: active profile, offline notice, update notice, dialogs.
 | All returned nothing | No sources found |
 | All failed | Reason per addon; retry |
 
+**Each source that is a link or torrent has one of six states**, tested in the same way. The app tests up to two links and two torrents by itself, and **Test** asks for any other.
+
+| `status` | Meaning | Test |
+|---|---|---|
+| `notTested` | Not tried. Torrents stay so until the user accepted them | Yes; for a torrent, the notice comes first |
+| `testing` | Runs, for at most 2 s (link) or 4 s (torrent) | Busy |
+| `fast` | Expected to start within 2.5 s | Again |
+| `slow` | Works, but takes longer, or fewer than 5 people have the torrent | Again |
+| `noAnswer` | Nothing came within the limit. It may still play | Again |
+| `dead` | Does not work | Again |
+
+A tested torrent also says how many people have it (`peers`). The result of a test asked for by hand is read out.
+
 ### Player overlay
 - **Data:** `PlayerSnapshot`; title/episode; tracks; quality options; next episode.
 - **Actions:** play/pause, seek, ±10 s, volume, mute, speed, fullscreen, choose audio/subtitle, subtitle delay/size, load subtitle file, choose quality, choose source, next/previous episode, show timing, stop.
@@ -90,9 +115,10 @@ App-wide: active profile, offline notice, update notice, dialogs.
 | Trying another | "Trying another source" (attempt n of 4) |
 | Torrent connecting | Peers, speed, buffered amount |
 | Playing | Controls hide after inactivity |
-| Buffering | Indicator with percent; keep the current frame |
+| Buffering | Indicator with percent, or without one while a jump waits for longer than half a second; keep the current frame |
 | Switching quality/source | Old video continues until the new link is checked |
-| Reconnecting | Position retained |
+| Reconnecting | Position retained. Also when nothing arrived for 15 s, except while paused |
+| Another source took over | Which one failed and why, in the source list; position retained |
 | Your chosen source failed | Try next, back to sources |
 | All failed | Reason per source; back to sources |
 | Next episode soon | Countdown, Play now, Cancel |
@@ -131,19 +157,52 @@ Dark, bright and moving video will all appear behind the overlay. Controls must 
 | Playback | Default quality, autoplay next, link testing, hardware decoding |
 | Languages | Audio order, subtitle order, subtitle size and style |
 | Source filters | Resolution, size, bitrate, language, HDR, codecs, release types, blocked words |
-| Torrents | On/off, upload limit, cache limit, clear cache |
+| Torrents | On/off, upload limit, disk limit, proxy, whether the app is connected |
 | Privacy | Clear history, clear timings, delete all data |
 | Diagnostics | Recent start timings, export redacted log |
-| About | Version, updates, licences |
+| Updates | Versions (app, player, torrent engine), last check, state, main button, notes, daily check on/off |
+| About | Licences, source code |
 
 Filters belong to the active profile; label them so.
 
+**Proxy for torrents** (`TorrentState`). Fields: address, port (1–65535, usually 1080), name?, password?. The saved password never reaches the interface; `hasPassword` says that there is one, and an empty field keeps it. Saving also tests.
+
+| `proxy` | Show | Actions |
+|---|---|---|
+| `off` | Torrents use the user's own connection | Set up |
+| `notTested` | Where it goes; not tested since the start | Change, Test, Remove |
+| `checking` | Testing | |
+| `works` | It works | Change, Test, Remove |
+| `fails` | No answer, or name and password refused. Torrents wait, and never go around it | Change, Test, Remove |
+| Set, but `proxyHost` is `null` | The saved one could not be read; torrents wait | Set up, Remove |
+
+`engine` is `off`, `starting` or `running`.
+
+**Updates** (`UpdateState`). One main button leads through it. The bar shows the same outside the player unless `hidden`. The app never restarts by itself.
+
+| `status` | Show | Main button |
+|---|---|---|
+| `idle` | Not looked since the start | Check for updates |
+| `checking` | Busy | |
+| `upToDate` | This is the newest version | Check for updates |
+| `available` | Version, notes?, What's new | Download |
+| `downloading` | Progress; `null` means unknown size | |
+| `ready` | Downloaded and verified | Restart and install. If something plays: it stops, and its place is saved |
+| `installing` | The app closes and starts again | |
+| `error` | `message` says what to do | Try again: the download if a newer version is known, else the check |
+| `unsupported` | This copy cannot update itself | None |
+
+**Later** hides the bar (`hidden`), not the section. A check by itself that fails is `hidden`.
+
 ### Dialogs
-- **First torrent play:** uploads to others, exposes IP address; Accept or Keep torrents off.
+- **First torrent, played or tested, and choosing On in Settings:** uploads to others, exposes IP address, also when a title is only opened; Accept or Keep torrents off.
+- **Proxy for torrents**, **What's new**: see Settings.
 - **External link:** shows destination before opening.
 - **Remove addon / delete profile / clear data:** says exactly what is lost.
 
 ## 3. Data
+
+`packages/client/src/generated/api.ts` has the exact types, made from the app itself. This is an overview.
 
 ```ts
 type LoadStatus = "idle" | "loading" | "ready" | "empty" | "error";
@@ -196,7 +255,8 @@ type StreamItem = {
   resolution?: 2160 | 1440 | 1080 | 720 | 576 | 480;
   hdr?: string; videoCodec?: string; audio?: string; languages: string[];
   sizeBytes?: number; bitrateMbps?: number; seeders?: number; labelledCached?: boolean;
-  probe: "none" | "running" | "ok" | "failed";
+  status: "notTested" | "testing" | "fast" | "slow" | "noAnswer" | "dead";
+  peers?: number; firstPieceMs?: number;                       // of a tested torrent
   reasons: string[]; hiddenBy?: string; unsupportedReason?: string; failure?: string;
 };
 
@@ -223,6 +283,23 @@ type PlayerSnapshot = {
   error?: AppError;
 };
 
+type ListResults = { state: "empty" | "reading" | "ready"; items: MetaPreview[] };
+
+type TorrentState = {
+  engine: "off" | "starting" | "running";
+  proxy: "off" | "notTested" | "checking" | "works" | "fails";
+  proxyHost?: string; proxyPort?: number; proxyUser?: string; hasPassword: boolean;
+};
+
+type UpdateState = {
+  status: "idle" | "checking" | "upToDate" | "available" | "downloading" | "ready"
+        | "installing" | "error" | "unsupported";
+  currentVersion: string; latestVersion?: string; downloadPercent?: number;
+  lastCheckedMs?: number; notes?: string; message?: string; hidden: boolean;
+};
+
+type About = { version: string; playerVersion: string; torrentEngineVersion: string };
+
 type Track = { id: string; label: string; language?: string; selected: boolean; source: string };
 type StartTiming = {
   chosenMs: number; loadSentMs: number; openedMs?: number; firstFrameMs?: number; attempts: number;
@@ -234,15 +311,15 @@ type AppError = { code: string; message: string; retryable: boolean };
 
 | Area | Commands |
 |---|---|
-| Browse | `getHome`, `getCatalog`, `search`, `getMeta`, `retryRequest` |
-| Sources | `openStreamSession`, `loadRemaining`, `retryAddon`, `closeStreamSession` |
+| Browse | `getHome`, `getCatalog`, `search`, `searchLists(text)`, `getMeta`, `retryRequest` |
+| Sources | `openStreamSession`, `loadRemaining`, `retryAddon`, `testSource(sessionId, streamId)`, `closeStreamSession` |
 | Playback | `playBest(sessionId, quality?)`, `playStream(sessionId, streamId)`, `setQuality`, `cancelStart`, `stop` |
 | Player | `setPaused`, `seek`, `setVolume`, `setMuted`, `setSpeed`, `setFullscreen`, `selectAudio`, `selectSubtitle`, `setSubtitleDelay`, `addSubtitleFile`, `playNext`, `playPrevious`, `cancelNext`, `getStartTiming` |
 | Addons | `inspectAddon`, `installAddon`, `updateAddon`, `reorderAddons`, `pinMetaAddon`, `openConfiguration`, `refreshAddon`, `removeAddon` |
 | Library | `getLibrary`, `setInLibrary`, `setWatched`, `removeFromContinue` |
 | Profiles | `listProfiles`, `createProfile`, `duplicateProfile`, `renameProfile`, `switchProfile`, `deleteProfile`, `exportProfile`, `inspectImport`, `importProfile` |
-| Settings | `getSettings`, `updateSettings`, `answerTorrentNotice`, `clearTorrentCache`, `clearHistory`, `clearTimings`, `deleteAllData`, `exportLog` |
-| App | `getSnapshot`, `openExternal`, `checkForUpdate`, `installUpdate` |
+| Settings | `getSettings`, `updateSettings`, `answerTorrentNotice`, `setTorrentProxy`, `testTorrentProxy`, `removeTorrentProxy`, `clearHistory`, `clearTimings`, `deleteAllData`, `exportLog` |
+| App | `getSnapshot`, `openExternal`, `checkForUpdate`, `downloadUpdate`, `installUpdate`, `dismissUpdate`, `openLink({type: "releasePage"})` |
 
 Commands return data or an `AppError`.
 
@@ -255,8 +332,11 @@ Commands return data or an `AppError`.
 | `streamSessionChanged` | `StreamSession` |
 | `playerChanged` | `PlayerSnapshot`; position at most four times a second |
 | `addonsChanged`, `libraryChanged`, `profilesChanged`, `settingsChanged` | Updated data |
+| `listsChanged` | Nothing: search the lists again, at most once a second |
 | `torrentNoticeRequired` | Waiting stream |
-| `updateAvailable`, `connectivityChanged` | Status |
+| `torrentStateChanged` | `TorrentState` |
+| `updateChanged` | `UpdateState` |
+| `connectivityChanged` | Status |
 
 ## 6. Design handoff
 

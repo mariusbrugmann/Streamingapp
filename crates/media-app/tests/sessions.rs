@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::{Addon, manifest, play::*, rig, rig_in};
 use media_app::api::{
-    AddonStatus, AppEvent, ErrorCode, PlayerPhase, ProbeState, Reply, StreamKind, StreamPhase,
+    AddonStatus, AppEvent, ErrorCode, PlayerPhase, Reply, SourceStatus, StreamKind, StreamPhase,
     StreamSessionView,
 };
 use media_core::player::{FailReason, PlayerEvent, Track, TrackKind};
@@ -27,7 +27,7 @@ async fn opening_a_title_streams_its_sources() {
         ("m", StreamPhase::Fetching)
     );
     assert_eq!(first.addons[0].status, AddonStatus::Waiting);
-    let tested = |s: &StreamSessionView| s.streams.iter().any(|s| s.probe == ProbeState::Ok);
+    let tested = |s: &StreamSessionView| s.streams.iter().any(|s| s.status == SourceStatus::Fast);
     let done = session(&r, &first.session_id, tested).await;
     assert_eq!(
         (done.phase, done.addons[0].count),
@@ -49,7 +49,7 @@ async fn opening_a_title_streams_its_sources() {
         (best.size_bytes, best.bitrate_mbps),
         (Some(9_000_000_000), Some(12.0))
     );
-    assert_eq!(best.reasons, ["1080p", "Link tested"]);
+    assert_eq!(best.reasons, ["1080p"]);
     assert_eq!(best.addon_names, ["Library"]);
     let revisions: Vec<u64> = r
         .events()

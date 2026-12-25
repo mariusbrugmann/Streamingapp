@@ -93,10 +93,10 @@ function offer(version, signature, file) {
 }
 
 const bar = (page) => page.getByRole("region", { name: "New version" });
-const about = (page) => page.getByRole("region", { name: "About" });
+const section = (page) => page.getByRole("region", { name: "Updates" });
 async function check(page) {
   await settingsPage(page);
-  await button(about(page), "Check now").click();
+  await button(section(page), "Check for updates").click();
 }
 
 try {
@@ -104,7 +104,7 @@ try {
   await step("the unzipped app leaves an addon and a place in a film", async () => {
     await installAddon(page, addon.address);
     await page.getByRole("searchbox", { name: "Search" }).fill("test film");
-    await page.getByRole("link", { name: /^Test film/ }).click({ timeout: 10_000 });
+    await page.getByRole("link", { name: /^Test film/ }).first().click({ timeout: 10_000 });
     await ready(button(page, "Play")).toBeEnabled();
     await button(page, "Play").click();
     await picture(page);
@@ -167,7 +167,7 @@ try {
     await step("an older version is not offered", async () => {
       offer("0.0.9", text("test.sig"), file("new.exe"));
       await started();
-      await ready(about(page).getByRole("status")).toHaveText("This is the newest version.");
+      await ready(section(page).getByRole("status")).toHaveText("This is the newest version.");
       await expect(bar(page)).toHaveCount(0);
     });
 
@@ -181,7 +181,7 @@ try {
       await step(`refuses a file ${what}`, async () => {
         offer(...offered);
         await check(page);
-        await button(bar(page), "Update").click();
+        await button(bar(page), "Download").click();
         await expect(bar(page).getByRole("status")).toHaveText(
           "The update could not be verified, so it was not installed.", { timeout: 20_000 });
         await button(bar(page), "Later").click();
@@ -189,14 +189,14 @@ try {
       });
     }
 
-    await step("updates during a film within a minute, and keeps everything", async () => {
+    await step("downloads during a film, installs within a minute, and keeps everything", async () => {
       offer("0.1.1", text("test.sig"), file("new.exe"));
       await check(page);
       await expect(bar(page).getByRole("status")).toHaveText("Version 0.1.1 is available");
       app.look("update");
       let send;
       latest.rest = new Promise((done) => (send = done));
-      await button(bar(page), "Update").click();
+      await button(bar(page), "Download").click();
       await page.getByRole("link", { name: "Home" }).click();
       await button(page, "Resume Test film").click();
       await picture(page);
@@ -205,8 +205,12 @@ try {
       await sleep(33_000);
       await wake(page);
       const place = await position(page);
-      const pressed = Date.now();
+      expect(app.child.exitCode).toBe(null);
       await page.keyboard.press("Escape");
+      await expect(bar(page).getByRole("status")).toHaveText("Version 0.1.1 is ready to install");
+      app.look("update-ready");
+      const pressed = Date.now();
+      await button(bar(page), "Restart and install").click();
       await app.child.ended;
       console.log(`closed after ${Date.now() - pressed} ms`);
       await app.browser.close();
@@ -218,7 +222,7 @@ try {
       expect(await position(page)).toBeGreaterThan(place - 3);
       await page.keyboard.press("Escape");
       await settingsPage(page);
-      await ready(about(page).getByText("0.1.1")).toBeVisible();
+      await ready(section(page).getByText("0.1.1", { exact: true })).toBeVisible();
       await expect(page.getByRole("region", { name: "Links" }).getByRole("checkbox")).toBeChecked();
       expect(linkCommand()).toContain(FOLDER);
       expect(menuEntries()).toHaveLength(1);

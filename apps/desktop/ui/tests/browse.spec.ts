@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import {
-  SIZES, accessible, control, fits, hasVisibleFocus, open, posters, shows, type ScenarioName, type Shown,
+  SIZES, accessible, control, fits, hasVisibleFocus, open, posters, sent, shows, type ScenarioName, type Shown,
 } from "./help.ts";
 
 const unreachable = "The addon could not be reached.";
@@ -23,8 +23,15 @@ const states: Partial<Record<ScenarioName, Shown>> = {
   "discover-end": { text: "That is everything in this list." },
   "discover-empty": { text: "This list is empty." },
   "discover-error": { text: "The addon replied with error 503.", action: "Try again" },
-  "search-before": { text: "Type a title to search your addons." },
-  "search-no-addon": { text: "None of your addons can search", action: "Install an addon" },
+  "search-before": { text: "Type a title to search your lists and addons." },
+  "search-no-addon": {
+    text: ["Nothing to search yet", "Install an addon that has lists or can search."],
+    action: "Install an addon",
+  },
+  "search-lists-only": { text: ["In your lists", "The Quiet Harbour"] },
+  "search-reading": {
+    text: ["The Quiet Harbour", "Your lists are being read for the first time."],
+  },
   "search-partial": { text: ["The Quiet Harbour", "Still searching 2 lists"] },
   "search-none": { text: "Nothing found for “harbour”" },
   "search-some-failed": { text: ["The Quiet Harbour", unreachable], action: "Try again" },
@@ -52,25 +59,129 @@ test("a failed row can be tried again without touching the others", async ({ pag
   await expect(posters(page.getByRole("region").first())).not.toHaveCount(0);
 });
 
-test("search waits 300 ms and shows only the last search", async ({ page }) => {
-  await page.clock.install();
+const box = (page: Page) => page.getByRole("searchbox", { name: "Search" });
+const inLists = (page: Page) => page.getByRole("region", { name: "In your lists" });
+
+test("finds titles while typing", async ({ page }) => {
   await open(page, "home");
-  const box = page.getByRole("searchbox", { name: "Search" });
-  await box.fill("har");
-  await page.clock.runFor(200);
-  await box.fill("harbour");
-  await page.clock.runFor(250);
+  await box(page).pressSequentially("s");
   await expect(page).toHaveURL(/#\/$/);
-  await page.clock.runFor(100);
-  await expect(page).toHaveURL(/#\/search\/harbour$/);
-  await expect(box).toBeFocused();
-  await page.clock.runFor(2000);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Results for “harbour”");
+  await box(page).pressSequentially("m");
+  await expect(posters(inLists(page)).first()).toContainText("Small Hours");
+  await expect(box(page)).toBeFocused();
+  await box(page).pressSequentially("all ho");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Results for “small ho”");
+  await expect(posters(inLists(page))).toHaveCount(3);
   // One step back leaves the search, however much was typed.
-  await box.fill("harbour lights");
-  await page.clock.runFor(400);
   await page.goBack();
   await expect(page).toHaveURL(/#\/$/);
+  await expect(box(page)).toHaveValue("");
+});
+
+test("one letter is too short", async ({ page }) => {
+  await open(page, "home", "/search/ha");
+  await expect(posters(inLists(page)).first()).toBeVisible();
+  await box(page).press("End");
+  await box(page).press("Backspace");
+  await expect(page.getByText("Type one more letter.")).toBeVisible();
+  await box(page).press("Backspace");
+  await expect(page.getByText("Type a title to search")).toBeVisible();
+});
+
+test("asks addons when typing pauses", async ({ page }) => {
+  await page.clock.install();
+  await open(page, "home");
+  for (const text of ["ha", "har", "harb", "harbour"]) {
+    await box(page).fill(text);
+    await page.clock.runFor(300);
+  }
+  await expect(posters(inLists(page)).first()).toBeVisible();
+  expect(await sent(page, "search")).toEqual([]);
+  await page.clock.runFor(110);
+  await expect.poll(async () => (await sent(page, "search")).map((s) => s.text)).toEqual(["harbour"]);
+  await page.clock.runFor(2000);
+  expect(await sent(page, "search")).toHaveLength(1);
+});
+
+test("a letter taken back in time changes nothing", async ({ page }) => {
+  await open(page, "home", "/search/the");
+  const fromAddons = page.getByRole("region").nth(1);
+  await expect(fromAddons).toBeVisible();
+  await box(page).press("End");
+  await box(page).pressSequentially("m");
+  await expect(fromAddons).toHaveCount(0);
+  await box(page).press("Backspace");
+  await expect(fromAddons).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await sent(page, "search")).toHaveLength(1);
+});
+
+test("an old answer never replaces a new one", async ({ page }) => {
+  await open(page, "search-slow-answer");
+  await box(page).fill("sm");
+  await expect(page).toHaveURL(/search\/sm$/);
+  await box(page).fill("paper");
+  await expect(posters(inLists(page)).first()).toContainText("Paper Lanterns");
+  await page.waitForTimeout(800);
+  await expect(posters(inLists(page)).first()).toContainText("Paper Lanterns");
+});
+
+test("titles appear once", async ({ page }) => {
+  await open(page, "search-partial");
+  await expect(page.getByText("Still searching 2 lists")).toBeVisible();
+  const links = page.locator('main a[href="#/title/movie/m0"]');
+  await expect(links).toHaveCount(1);
+  await expect(inLists(page).locator('a[href="#/title/movie/m0"]')).toHaveCount(1);
+  await expect(page.getByRole("region")).toHaveCount(2);
+});
+
+test("focus stays when more arrives", async ({ page }) => {
+  await open(page, "search-reading");
+  await expect(posters(inLists(page))).toHaveCount(1);
+  const first = posters(inLists(page)).first();
+  await first.focus();
+  await expect(page.getByText("Your lists are being read")).toBeVisible();
+  await expect(posters(inLists(page))).toHaveCount(3);
+  await expect(page.getByText("Your lists are being read")).toHaveCount(0);
+  await expect(first).toBeFocused();
+});
+
+test("a film from a list opens, and going back finds it again", async ({ page }) => {
+  await open(page, "home", "/search/quiet");
+  const second = posters(inLists(page)).nth(1);
+  await expect(second).toBeVisible();
+  await expect.poll(async () => (await sent(page, "search")).length).toBe(1);
+  await second.press("Enter");
+  await expect(page).toHaveURL(/title\/movie\/m24$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("The Quiet Harbour 2");
+  await page.goBack();
+  await expect(second).toBeFocused();
+  // The addons are not asked again.
+  await page.waitForTimeout(500);
+  expect(await sent(page, "search")).toHaveLength(1);
+});
+
+test("search works by keyboard at every size", async ({ page }) => {
+  for (const size of SIZES) {
+    await page.setViewportSize(size);
+    await open(page, "home");
+    await box(page).focus();
+    await page.keyboard.type("the");
+    const titles = posters(inLists(page));
+    await expect(titles.nth(3)).toBeVisible();
+    const below = posters(page.getByRole("region").nth(1));
+    await expect(below.first()).toBeVisible();
+    for (let n = 0; n < 8 && !(await titles.first().evaluate((a) => a === document.activeElement)); n++) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(titles.first()).toBeFocused();
+    await hasVisibleFocus(page);
+    await page.keyboard.press("ArrowRight");
+    await expect(titles.nth(1)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(below.and(page.locator(":focus"))).toHaveCount(1);
+    await fits(page);
+  }
 });
 
 test("the same search asks again after addons have changed", async ({ page }) => {

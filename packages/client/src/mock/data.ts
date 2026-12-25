@@ -54,6 +54,11 @@ export function series(number: number): MetaPreview {
   return { ...title(number), id: `s${number}`, kind: "series" };
 }
 
+/** What the app has read of the lists. */
+export const ALL_TITLES: MetaPreview[] = [
+  ...titles(0, 60), ...Array.from({ length: 12 }, (_, n) => series(60 + n)),
+];
+
 function episode(season: number, number: number, released: string | null): Video {
   const name = `${["Arrivals", "The Long Table", "Weather Permitting", "Undertow"][number % 4]}`;
   return {
@@ -87,6 +92,16 @@ export function details(preview: MetaPreview): Meta {
     videos: preview.kind === "series" ? EPISODES : [],
     defaultVideoId: null,
     sourceAddonId: "details",
+    fromList: false,
+    incomplete: false,
+  };
+}
+
+/** All that is known when no addon describes a title. */
+export function fromList(preview: MetaPreview): Meta {
+  return {
+    ...details(preview), background: null, runtime: null, cast: [], directors: [], country: null,
+    language: null, videos: [], fromList: true,
   };
 }
 
@@ -136,22 +151,23 @@ export function stream(name: string, change: Partial<StreamItem> = {}): StreamIt
     description: "WEB-DL · English\n5.1 · subtitles inside", filename: null, resolution: lines,
     hdr: null, videoCodec: "HEVC", audio: "E-AC3", languages: ["eng"],
     sizeBytes: (lines ?? 700) * 4_200_000, bitrateMbps: (lines ?? 700) / 200, seeders: null,
-    labelledCached: null, probe: "none", reasons: [quality], hiddenBy: null,
+    labelledCached: null, status: "notTested", peers: null, firstPieceMs: null,
+    reasons: [quality], hiddenBy: null,
     unsupportedReason: null, youtubeId: null, destination: null, ...change,
   };
 }
 
 export const SOURCES: Record<
-  "quick" | "slow" | "torrents" | "unplayable" | "youtube" | "links", () => StreamItem[]
+  "quick" | "slow" | "torrents" | "status" | "unplayable" | "youtube" | "links", () => StreamItem[]
 > = {
   quick: () => [
-    stream("1080p", { probe: "ok", reasons: ["1080p", "Link tested"], labelledCached: true }),
+    stream("1080p", { status: "fast", labelledCached: true }),
     stream("2160p HDR", { hdr: "HDR10", reasons: ["4K", "Too heavy for this connection"] }),
     stream("720p"),
   ],
   slow: () => [
     stream("1080p dead", {
-      addonNames: ["Slow Links"], probe: "failed", reasons: ["1080p", "Link did not respond"],
+      addonNames: ["Slow Links"], status: "dead",
     }),
     stream("480p", { addonNames: ["Slow Links"], videoCodec: "H.264" }),
     stream("2160p", {
@@ -161,6 +177,17 @@ export const SOURCES: Record<
   torrents: () => [
     stream("1080p", { kind: "torrent", seeders: 120, reasons: ["1080p", "Many seeders"] }),
     stream("720p", { kind: "torrent", seeders: 3 }),
+  ],
+  status: () => [
+    stream("1080p A", { status: "fast" }),
+    stream("1080p B", {
+      kind: "torrent", seeders: 40, status: "fast", peers: 12, firstPieceMs: 900,
+    }),
+    stream("1080p C", { kind: "torrent", status: "slow", peers: 1, firstPieceMs: 3100 }),
+    stream("1080p D", { status: "testing" }),
+    stream("720p"),
+    stream("1080p E", { kind: "torrent", status: "noAnswer", peers: 0 }),
+    stream("1080p F", { status: "dead" }),
   ],
   unplayable: () => [
     stream("1080p", { kind: "unsupported", unsupportedReason: "Usenet sources are not supported." }),

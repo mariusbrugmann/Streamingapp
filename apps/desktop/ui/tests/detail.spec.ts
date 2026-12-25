@@ -4,11 +4,11 @@ import {
 } from "./help.ts";
 
 const states: Partial<Record<ScenarioName, Shown>> = {
-  detail: { text: ["Paper Lanterns", "1h 52min", "Link tested"], action: /^Play/ },
+  detail: { text: ["Paper Lanterns", "1h 52min", /^Fast/], action: /^Play/ },
   "detail-series": { text: ["The Long Table", /March 1\d, 2021/], action: /^Play/ },
   "detail-loading": { text: "Loading details" },
   "detail-failed": {
-    text: ["Details about this title were not found.", "Link tested"], action: "Try again",
+    text: ["Details about this title were not found.", /^Fast/], action: "Try again",
   },
   "detail-unreleased": { text: [/Not released until .*2999/, "No sources found"] },
   "detail-no-date": { text: "Date unknown", action: /^Play/ },
@@ -26,6 +26,10 @@ const states: Partial<Record<ScenarioName, Shown>> = {
   "sources-none": { text: "No sources found" },
   "sources-all-failed": {
     text: ["No addon could be asked", "The addon replied with error 500."], action: /^Retry/,
+  },
+  "sources-status": {
+    text: ["Fast", "Fast, 12 people have it", "Slow, 1 person has it", "Testing", "Not tested",
+      "No answer yet, 0 people have it", "Does not work"],
   },
   "sources-unplayable": { text: "Usenet sources are not supported." },
 };
@@ -168,7 +172,7 @@ test("Play says why it cannot start", async ({ page }) => {
 test("a chosen source or quality starts playing", async ({ page }) => {
   await open(page, "detail");
   await expect(sources(page)).toHaveCount(6);
-  await sources(page).filter({ hasText: "720p" }).getByRole("button").click();
+  await sources(page).filter({ hasText: "720p" }).getByRole("button").first().click();
   await expect(page).toHaveURL(/#\/player$/);
   await page.goBack();
   // The same sources are still there.
@@ -268,4 +272,21 @@ test("the filters fit every window", async ({ page }) => {
     await expect(filters(page).getByRole("button", { name: "Done" })).toBeInViewport({ ratio: 1 });
     await page.goto("about:blank");
   }
+});
+
+test("a film that only a list knows can be played", async ({ page }) => {
+  await open(page, "detail-from-list");
+  await expect(page.getByText("Only its list knows this title, so there are no details.")).toBeVisible();
+  await expect(control(page, /^Play/)).toBeEnabled();
+  await accessible(page);
+});
+
+test("details that could not be loaded can be asked for again", async ({ page }) => {
+  await open(page, "detail-incomplete");
+  await expect(page.getByText("The details could not be loaded now.")).toBeVisible();
+  await expect(page.getByText("Only its list knows", { exact: false })).toHaveCount(0);
+  await expect(control(page, /^Play/)).toBeEnabled();
+  await accessible(page);
+  await control(page, "Try again").click();
+  await expect.poll(async () => (await sent(page, "getMeta")).length).toBe(2);
 });

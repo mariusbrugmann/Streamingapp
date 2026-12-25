@@ -207,7 +207,12 @@ pub enum Command {
         /// `nextSkip` of the page before, or 0.
         skip: u32,
     },
-    /// Replaces the search before it. Empty text only stops that one.
+    /// Searches what the app has read of the addons' lists. Asks nobody.
+    SearchLists {
+        text: String,
+    },
+    /// Asks the addons that can search. Leaves out what `SearchLists` finds. Replaces the search
+    /// before it. Empty text only stops that one.
     Search {
         request_id: String,
         text: String,
@@ -260,10 +265,19 @@ pub enum Command {
     },
     /// Closes the notice without an answer. A video that plays goes on; a start is cancelled.
     DismissTorrentNotice,
-    /// Deletes what was downloaded. A torrent that plays goes on.
-    ClearTorrentData,
     /// Stops playback, then forgets positions and watched marks. The library stays.
     ClearHistory,
+    /// Sends all torrent traffic through this SOCKS5 server from now on, and asks it at once.
+    SetTorrentProxy {
+        host: String,
+        port: u16,
+        user: Option<String>,
+        /// `null` keeps the saved one.
+        password: Option<String>,
+    },
+    RemoveTorrentProxy,
+    /// Asks the proxy again. [`AppEvent::TorrentStateChanged`] tells what comes of it.
+    TestTorrentProxy,
     /// Forgets how long sources took to start.
     ClearTimings,
     /// The latest, newest first.
@@ -277,7 +291,10 @@ pub enum Command {
     DismissLink,
     /// Asks for a newer version of the app. The answer is in the state when this is done.
     CheckForUpdate,
-    /// Downloads the version that is available, stops playback, and then the app restarts.
+    /// Downloads and verifies the version that is available. Nothing is installed.
+    DownloadUpdate,
+    /// Stops playback, saves the place and closes the app, which then installs what is ready and
+    /// starts again.
     InstallUpdate,
     /// The user does not want it now.
     DismissUpdate,
@@ -314,6 +331,11 @@ pub enum Command {
     },
     /// Changes the source when this title is already playing.
     PlayStream {
+        session_id: String,
+        stream_id: String,
+    },
+    /// Tests a source now. The session tells what comes of it.
+    TestSource {
         session_id: String,
         stream_id: String,
     },
@@ -419,6 +441,8 @@ pub enum LinkTarget {
     },
     /// Where this app is made.
     SourceCode,
+    /// The newest version of the app on GitHub.
+    ReleasePage,
 }
 
 /// Anything left out stays as it is.
@@ -465,6 +489,9 @@ pub enum Reply {
     },
     Search {
         groups: Vec<CatalogRow>,
+    },
+    SearchLists {
+        result: ListResults,
     },
     Meta {
         meta: Box<Meta>,
@@ -600,6 +627,8 @@ pub enum AppEvent {
         request_id: String,
         group: CatalogRow,
     },
+    /// `SearchLists` can find something else now.
+    ListsChanged,
     /// Not sent for every saved position, only when a video is left or something is marked.
     LibraryChanged {
         library: Vec<LibraryItem>,
@@ -617,38 +646,84 @@ pub enum AppEvent {
     UpdateChanged {
         state: UpdateState,
     },
+    TorrentStateChanged {
+        state: TorrentState,
+    },
 }
 
-/// What is known about a newer version of the app.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+/// How the app takes part in torrents now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
 #[ts(export_to = "api.ts")]
-pub enum UpdateState {
-    #[default]
-    None,
+pub struct TorrentState {
+    pub engine: TorrentEngineState,
+    pub proxy: TorrentProxyState,
+    /// `null` without a proxy, and when the saved one cannot be read. Torrents then wait.
+    pub proxy_host: Option<String>,
+    pub proxy_port: Option<u16>,
+    pub proxy_user: Option<String>,
+    pub has_password: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum TorrentEngineState {
+    Off,
+    Starting,
+    Running,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum TorrentProxyState {
+    Off,
+    /// Set, but not asked since the app started.
+    NotTested,
     Checking,
-    /// The notes are plain text.
-    Available {
-        version: String,
-        notes: String,
-    },
-    Downloading {
-        version: String,
-        /// `null` while the size is unknown.
-        percent: Option<u8>,
-    },
-    /// The app is about to close and install it.
-    Ready {
-        version: String,
-    },
-    Failed {
-        version: String,
-        message: String,
-    },
+    Works,
+    /// Torrents wait. They never go around it.
+    Fails,
+}
+
+/// What is known about new versions of the app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct UpdateState {
+    pub status: UpdateStatus,
+    pub current_version: String,
+    /// Known once the app got an answer.
+    pub latest_version: Option<String>,
+    /// `null` while the size is unknown.
+    pub download_percent: Option<u8>,
+    /// Milliseconds since 1970. Failed attempts do not count.
+    pub last_checked_ms: Option<i64>,
+    /// What is new, as plain text.
+    pub notes: Option<String>,
+    /// What went wrong, and what to do about it.
+    pub message: Option<String>,
+    /// Only Settings should show this: the user put it off, or it is a check that failed.
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum UpdateStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    /// Downloaded and verified. Waits for `InstallUpdate`.
+    Ready,
+    /// The app is about to close.
+    Installing,
+    Error,
+    /// This copy has no key to verify updates with, so it never asks.
+    Unsupported,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -669,6 +744,7 @@ pub struct AppSnapshot {
     /// A link to an addon that was opened in the browser, until it is dismissed.
     pub received_link: Option<String>,
     pub update: UpdateState,
+    pub torrents: TorrentState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -677,6 +753,7 @@ pub struct AppSnapshot {
 pub struct About {
     pub version: String,
     pub player_version: String,
+    pub torrent_engine_version: String,
 }
 
 /// One part of the app that others made.
@@ -788,7 +865,7 @@ pub struct TorrentSettings {
     pub use_torrents: TorrentUse,
     /// In kB per second, from 64 to 100000. `null` sets no limit.
     pub upload_limit_kb: Option<u32>,
-    /// From 1 to 500.
+    /// How much a torrent that plays may take, from 1 to 500. It is deleted afterwards.
     pub disk_limit_gb: u32,
 }
 
@@ -1469,6 +1546,30 @@ pub struct Meta {
     pub videos: Vec<Video>,
     pub default_video_id: Option<String>,
     pub source_addon_id: String,
+    /// No addon has details about this title. This is what a list says about it.
+    pub from_list: bool,
+    /// With `from_list`: an addon that may have details could not be asked now.
+    pub incomplete: bool,
+}
+
+/// What the lists of the enabled addons have for a search, best first.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct ListResults {
+    pub state: ListsState,
+    pub items: Vec<MetaPreview>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum ListsState {
+    /// No addon has a list or can search.
+    Empty,
+    /// Some lists were never read to the end, so more may be found.
+    Reading,
+    Ready,
 }
 
 /// Without its address, which can contain the full address of an addon.
@@ -1633,11 +1734,15 @@ pub enum StreamKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "api.ts")]
-pub enum ProbeState {
-    None,
-    Running,
-    Ok,
-    Failed,
+pub enum SourceStatus {
+    NotTested,
+    Testing,
+    /// Expected to start within 2.5 s.
+    Fast,
+    Slow,
+    /// Nothing came in time. It may still play.
+    NoAnswer,
+    Dead,
 }
 
 /// One source. Links in addon text are replaced, because they can be private.
@@ -1664,7 +1769,11 @@ pub struct StreamItem {
     pub seeders: Option<u32>,
     /// Whether the addon says a debrid service already has it.
     pub labelled_cached: Option<bool>,
-    pub probe: ProbeState,
+    pub status: SourceStatus,
+    /// How many people a test of the torrent found.
+    pub peers: Option<u32>,
+    /// How long a test of the torrent took until the video began to arrive.
+    pub first_piece_ms: Option<u32>,
     /// Why it stands where it stands.
     pub reasons: Vec<String>,
     /// The filter that hides it.

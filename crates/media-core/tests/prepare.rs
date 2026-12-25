@@ -11,7 +11,7 @@ use common::*;
 use media_core::{
     database::Database,
     history::{self, StartHistory, StartRecord, StartTiming},
-    player::FailReason,
+    player::{FailReason, OpenTorrent, TorrentRequest},
     prepare::Preparer,
     probe::ProbeOk,
     ranking::{Follow, Probe, RankContext},
@@ -41,6 +41,10 @@ fn title_with(addons: Vec<RouterAddon>, prober: FakeProber, enabled: bool) -> Ti
 fn title(delay_ms: u64, names: &[&str]) -> Title {
     let addons = vec![addon("p", Tier::Primary, &fake(delay_ms, streams(names)))];
     title_with(addons, FakeProber::default(), true)
+}
+
+async fn settle() {
+    wait_ms(5).await;
 }
 
 async fn wait_ms(ms: u64) {
@@ -130,9 +134,20 @@ async fn the_only_link_can_be_played_although_its_test_failed() {
     let addons = vec![addon("p", Tier::Primary, &fake(10, streams(&["1080p"])))];
     let t = title_with(addons, prober, true);
     wait_ms(10_000).await;
-    assert_eq!(now(&t.session).streams[0].candidate.probe, Probe::Failed);
+    let probe = now(&t.session).streams[0].candidate.probe;
+    assert_eq!(probe, Probe::NoAnswer);
     assert_eq!(picked_name(&t.session), "1080p");
     assert_eq!(t.prober.calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_that_is_refused_is_dead() {
+    let prober = FakeProber::default();
+    prober.answer("1080p", 10, Err(FailReason::HttpStatus(404)));
+    let addons = vec![addon("p", Tier::Primary, &fake(10, streams(&["1080p"])))];
+    let t = title_with(addons, prober, true);
+    wait_ms(1000).await;
+    assert_eq!(now(&t.session).streams[0].candidate.probe, Probe::Failed);
 }
 
 #[tokio::test(start_paused = true)]
@@ -347,4 +362,261 @@ async fn a_waiting_preparer_tests_only_after_it_begins() {
     preparer.begin();
     wait_ms(1000).await;
     assert_eq!(prober.calls().len(), 1);
+}
+
+struct Swarmed {
+    title: Title,
+    swarm: Arc<Swarm>,
+    context: RankContext,
+}
+
+/// A title with torrents, which are accepted or not.
+fn swarmed(addons: Vec<RouterAddon>, swarm: Swarm, on: bool) -> Swarmed {
+    let mut context = context();
+    context.plays.torrents = on;
+    context.filters.allow_torrents = true;
+    let session = Arc::new(StreamRouter::new().open("movie", "tt1", addons, context.clone()));
+    let (prober, swarm) = (Arc::<FakeProber>::default(), Arc::new(swarm));
+    let mut preparer =
+        Preparer::new(session.clone(), prober.clone(), true).with_torrents(swarm.clone());
+    preparer.begin();
+    let title = Title {
+        session,
+        prober,
+        preparer,
+    };
+    Swarmed {
+        title,
+        swarm,
+        context,
+    }
+}
+
+fn one(names: &[&str]) -> Vec<RouterAddon> {
+    vec![addon("p", Tier::Primary, &fake(10, mixed_streams(names)))]
+}
+
+impl Swarmed {
+    fn found(&self, name: &str) -> (Probe, Option<u32>) {
+        let id = id_of(&self.title.session, name);
+        let now = now(&self.title.session);
+        let mut streams = now.streams.iter().map(|r| &r.candidate);
+        let c = streams.find(|c| c.stream_id == id).unwrap();
+        (c.probe, c.peers)
+    }
+
+    /// As playback does.
+    async fn open(&self, name: &str) -> Result<Arc<dyn OpenTorrent>, FailReason> {
+        let id = id_of(&self.title.session, name);
+        let request = TorrentRequest {
+            info_hash: format!("{:040}", name[1..].parse::<u32>().unwrap()),
+            file_idx: None,
+            filename: None,
+            trackers: vec![],
+        };
+        let torrents = self.swarm.clone();
+        self.title
+            .preparer
+            .open_torrent(&id, request, torrents)
+            .await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn tests_two_torrents_once_all_addons_answered() {
+    let addons = vec![
+        addon(
+            "p",
+            Tier::Primary,
+            &fake(10, mixed_streams(&["t4", "t5", "1080p"])),
+        ),
+        addon(
+            "q",
+            Tier::Primary,
+            &fake(1200, mixed_streams(&["t3", "t1", "t2"])),
+        ),
+    ];
+    let t = swarmed(addons, Swarm::default(), true);
+    wait_ms(1190).await;
+    assert!(t.swarm.asked().is_empty());
+    assert_eq!(t.title.prober.calls(), ["1080p"], "links do not wait");
+    wait_ms(20).await;
+    assert_eq!(t.swarm.asked(), [1, 2]);
+    assert_eq!(t.found("t1").0, Probe::Running);
+    wait_ms(5000).await;
+    assert_eq!(t.found("t1"), (Probe::Ok { ms: 600 }, Some(7)));
+    assert_eq!(t.found("t3").0, Probe::None);
+    assert_eq!(t.swarm.asked(), [1, 2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn waits_1500_ms_for_slow_addons() {
+    let addons = vec![
+        addon("p", Tier::Primary, &fake(10, mixed_streams(&["t4"]))),
+        addon(
+            "q",
+            Tier::Primary,
+            &fake(3000, mixed_streams(&["t1", "t2"])),
+        ),
+    ];
+    let t = swarmed(addons, Swarm::default(), true);
+    wait_ms(1890).await;
+    assert!(t.swarm.asked().is_empty());
+    wait_ms(20).await;
+    assert_eq!(t.swarm.asked(), [4]);
+    wait_ms(2000).await;
+    assert_eq!(t.swarm.asked(), [4, 1], "two in all");
+}
+
+#[tokio::test(start_paused = true)]
+async fn torrents_that_are_off_are_never_opened() {
+    let t = swarmed(one(&["t1", "1080p"]), Swarm::default(), false);
+    wait_ms(3000).await;
+    let id = id_of(&t.title.session, "t1");
+    let tester = t.title.preparer.tester();
+    assert_eq!(tester.test(&id), Some(Err(FailReason::TorrentsOff)));
+    assert_eq!(t.title.preparer.test(&id).await, Ok(()));
+    assert!(t.swarm.asked().is_empty());
+
+    // Accepted while the page is open.
+    let mut context = t.context.clone();
+    context.plays.torrents = true;
+    t.title.session.set_context(context.clone());
+    wait_ms(700).await;
+    assert_eq!(t.swarm.asked(), [1]);
+    assert_eq!(t.swarm.closed(), 0);
+    // And turned off again.
+    context.plays.torrents = false;
+    t.title.session.set_context(context);
+    wait_ms(10).await;
+    assert_eq!(t.swarm.closed(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_swarm_has_no_answer_after_4_s() {
+    let swarm = Swarm::default();
+    swarm.plan(1, 60_000, None);
+    let t = swarmed(one(&["t1"]), swarm, true);
+    wait_ms(4390).await;
+    assert_eq!(t.found("t1"), (Probe::Running, Some(2)));
+    assert_eq!(t.swarm.closed(), 0);
+    wait_ms(50).await;
+    assert_eq!(t.found("t1"), (Probe::NoAnswer, Some(2)));
+    assert_eq!(t.swarm.closed(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_is_no_video_is_dead() {
+    let swarm = Swarm::default();
+    swarm.plan(1, 100, Some(FailReason::NotVideo));
+    let t = swarmed(one(&["t1"]), swarm, true);
+    wait_ms(1000).await;
+    assert_eq!(t.found("t1").0, Probe::Failed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn play_takes_over_a_finished_test() {
+    let t = swarmed(one(&["t1"]), Swarm::default(), true);
+    wait_ms(1100).await;
+    let before = tokio::time::Instant::now();
+    let opened = t.open("t1").await.unwrap();
+    assert_eq!(before.elapsed(), Duration::ZERO);
+    wait_ms(200_000).await;
+    assert_eq!((t.swarm.asked(), t.swarm.closed()), (vec![1], 0));
+    drop(opened);
+    assert_eq!(t.swarm.closed(), 1);
+    // Another go starts afresh.
+    t.open("t1").await.unwrap();
+    assert_eq!(t.swarm.asked(), [1, 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn play_takes_over_a_running_test() {
+    let swarm = Swarm::default();
+    swarm.plan(1, 6000, None);
+    let t = swarmed(one(&["t1"]), swarm, true);
+    wait_ms(3000).await;
+    let started = tokio::time::Instant::now();
+    let _opened = t.open("t1").await.unwrap();
+    assert!((3300..3500).contains(&started.elapsed().as_millis()));
+    settle().await;
+    assert_eq!(t.found("t1"), (Probe::Ok { ms: 6000 }, Some(7)));
+    assert_eq!((t.swarm.asked(), t.swarm.closed()), (vec![1], 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn giving_up_a_taken_test_leaves_nothing_running() {
+    let swarm = Swarm::default();
+    swarm.plan(1, 60_000, None);
+    let t = swarmed(one(&["t1"]), swarm, true);
+    wait_ms(1000).await;
+    let opened = tokio::time::timeout(Duration::from_secs(10), t.open("t1")).await;
+    assert!(opened.is_err());
+    settle().await;
+    assert_eq!(t.swarm.closed(), 1);
+    assert_eq!(t.found("t1").0, Probe::NoAnswer);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unused_test_is_dropped_after_2_min_and_on_leaving() {
+    let t = swarmed(one(&["t1"]), Swarm::default(), true);
+    wait_ms(120_900).await;
+    assert_eq!(t.swarm.closed(), 0);
+    wait_ms(200).await;
+    assert_eq!(t.swarm.closed(), 1);
+    assert_eq!(t.found("t1").0, Probe::Ok { ms: 600 });
+
+    let t = swarmed(one(&["t1"]), Swarm::default(), true);
+    wait_ms(1100).await;
+    drop(t.title);
+    settle().await;
+    assert_eq!(t.swarm.closed(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn any_source_can_be_tested_by_hand() {
+    let mut p = addon(
+        "p",
+        Tier::Primary,
+        &fake(10, mixed_streams(&["t1", "t2", "t3", "720p"])),
+    );
+    // Not by itself, but someone asked for this one.
+    p.addon.allow_probe = false;
+    let t = swarmed(vec![p], Swarm::default(), true);
+    wait_ms(5000).await;
+    assert!(t.swarm.asked().is_empty() && t.title.prober.calls().is_empty());
+    let (torrent, link) = (
+        id_of(&t.title.session, "t3"),
+        id_of(&t.title.session, "720p"),
+    );
+    let tester = t.title.preparer.tester();
+    for _ in 0..2 {
+        assert_eq!(tester.test(&torrent), Some(Ok(())));
+        settle().await;
+    }
+    assert_eq!(t.swarm.asked(), [3], "one test at a time");
+    for _ in 0..2 {
+        assert_eq!(tester.test(&link), Some(Ok(())));
+        wait_ms(700).await;
+    }
+    assert_eq!(t.title.prober.calls(), ["720p", "720p"], "asked anew");
+    assert_eq!(t.found("t3").0, Probe::Ok { ms: 600 });
+    drop(t.title);
+    settle().await;
+    assert_eq!(tester.test(&link), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_torrent_is_tested_anew_when_someone_asks() {
+    let p = addon("p", Tier::Primary, &fake(10, mixed_streams(&["t1"])));
+    let t = swarmed(vec![p], Swarm::default(), true);
+    wait_ms(5000).await;
+    assert_eq!(t.swarm.asked(), [1]);
+    let torrent = id_of(&t.title.session, "t1");
+    assert_eq!(t.title.preparer.tester().test(&torrent), Some(Ok(())));
+    settle().await;
+    assert_eq!(t.found("t1").0, Probe::Running);
+    wait_ms(1000).await;
+    assert_eq!(t.swarm.asked(), [1, 1]);
+    assert_eq!(t.found("t1").0, Probe::Ok { ms: 600 });
 }

@@ -15,7 +15,7 @@ use std::{
 
 use common::Seeder;
 use librqbit::{AddTorrent, AddTorrentOptions, Session, SessionOptions};
-use media_core::player::{FailReason, TorrentRequest};
+use media_core::player::{FailReason, TorrentRequest, TorrentSource};
 use reqwest::{Method, Response, StatusCode, header::RANGE};
 use tempfile::TempDir;
 use tokio::{
@@ -59,6 +59,7 @@ fn options(folder: PathBuf) -> Options {
         public_network: false,
         idle_after: Duration::from_secs(600),
         keep_free: 0,
+        keep_unused: Duration::from_secs(3600),
     }
 }
 
@@ -650,28 +651,65 @@ async fn keeps_to_the_upload_limit() {
     assert!(opened.activity().upload_bps > 0);
 }
 
+async fn soon_deleted() -> Setup {
+    let mut setup = film_setup().await;
+    setup.engine = TorrentEngine::new(Options {
+        keep_unused: Duration::from_secs(1),
+        ..options(setup.stored())
+    });
+    setup
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn clearing_does_not_interrupt() {
-    let big = film(120);
-    let setup = setup(&[("film.mkv", &big)]).await;
+async fn stopping_deletes_the_data() {
+    let setup = soon_deleted().await;
     let opened = setup.open().await;
-    let mut response = get(&opened, None).await;
-    let mut all = Vec::new();
-    let mut cleared = false;
-    while let Some(piece) = within(10, response.chunk()).await.unwrap() {
-        all.extend_from_slice(&piece);
-        if all.len() > 50 * MB && !cleared {
-            cleared = true;
-            within(5, setup.engine.clear()).await;
-            assert!(!setup.stored().join("1").exists());
-        }
-    }
-    assert!(all == big);
+    bytes(&opened, "bytes=0-").await;
+    sleep(Duration::from_millis(1500)).await;
+    assert!(size_of(&setup.stored()) > 0, "deleted during the film");
+    drop(opened);
+    eventually("data is left", || size_of(&setup.stored()) == 0).await;
+    assert!(setup.engine.is_running(), "the next one starts sooner");
+    let opened = setup.open().await;
+    assert!(bytes(&opened, "bytes=0-99").await == FILM[..100]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_again_in_time_keeps_the_data() {
+    let setup = soon_deleted().await;
+    let opened = setup.open().await;
+    bytes(&opened, "bytes=0-1048575").await;
+    drop(opened);
+    setup.seeder.stop().await;
+    let opened = setup.open().await;
+    sleep(Duration::from_millis(1500)).await;
+    assert!(bytes(&opened, "bytes=0-1048575").await == FILM[..MB]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_open_files_keep_the_torrent() {
+    let setup = soon_deleted().await;
+    let (first, second) = (setup.open().await, setup.open().await);
+    bytes(&first, "bytes=0-1048575").await;
+    setup.seeder.stop().await;
+    drop(first);
+    sleep(Duration::from_millis(1500)).await;
+    assert!(bytes(&second, "bytes=0-1048575").await == FILM[..MB]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_deletes_the_data() {
+    let setup = film_setup().await;
+    let opened = setup.open().await;
+    bytes(&opened, "bytes=0-").await;
+    setup.engine.shut_down();
+    within(1, setup.engine.delete_all()).await;
+    assert!(!setup.stored().exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disk_that_cannot_be_written_has_a_reason() {
-    let setup = film_setup().await;
+    let setup = soon_deleted().await;
     let opened = setup.open().await;
     let mut response = get(&opened, None).await;
     within(10, response.chunk()).await.unwrap();
@@ -688,7 +726,7 @@ async fn a_disk_that_cannot_be_written_has_a_reason() {
 
     std::fs::remove_dir_all(setup.stored()).unwrap();
     std::fs::write(setup.stored(), "").unwrap();
-    setup.engine.clear().await;
+    sleep(Duration::from_millis(1500)).await;
     let result = within(10, setup.engine.open(&setup.request())).await;
     assert_eq!(result.err(), Some(FailReason::DiskFault));
 }
@@ -790,4 +828,19 @@ async fn shutting_down_is_quick() {
     assert_eq!(setup.seeder.asked(), asked);
     let refused = within(1, setup.engine.open(&setup.request())).await;
     assert_eq!(refused.err(), Some(FailReason::TorrentUnavailable));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_starts_with_the_file_list() {
+    let setup = film_setup().await;
+    let hash = &setup.seeder.info_hash;
+    assert!(setup.engine.progress(hash).is_none());
+    let opened = setup.open().await;
+    eventually("nobody is counted", || {
+        let now = setup.engine.progress(hash);
+        now.is_some_and(|now| now.peers == 1)
+    })
+    .await;
+    assert!(setup.engine.progress("0").is_none());
+    drop(opened);
 }

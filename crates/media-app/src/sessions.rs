@@ -15,9 +15,10 @@ use media_core::{
         TrackPreference,
         choose::{first_video, previous_video, video_label},
     },
-    prepare::Preparer,
+    player::{FailReason, TorrentSource},
+    prepare::{Preparer, Tester},
     probe::Prober,
-    ranking::{self, Filters, Plays, Probe, RankContext, Ranked},
+    ranking::{self, Filters, Health, Plays, Probe, RankContext, Ranked, health},
     registry::InstalledAddon,
     router::{Phase, RouterAddon, SessionSnapshot, StreamRouter, StreamSession},
     watching::{resume_ms, video_to_open},
@@ -30,7 +31,7 @@ use crate::{
     addons::Addons,
     api::{
         AddonProgress, AppError, AppEvent, Command, ErrorCode, NextEpisode, PlaybackSettings,
-        PlayerSnapshot, PlayingTitle, ProbeState, Reply, Settings, StreamItem, StreamKind,
+        PlayerSnapshot, PlayingTitle, Reply, Settings, SourceStatus, StreamItem, StreamKind,
         StreamSessionView,
     },
     browse::Browser,
@@ -58,6 +59,7 @@ pub struct Titles {
     addons: Arc<Addons>,
     router: StreamRouter,
     prober: Arc<dyn Prober>,
+    torrents: Arc<dyn TorrentSource>,
     display_height: u16,
     library: Library,
     /// For every title. Always changed while `open` is locked.
@@ -82,6 +84,8 @@ struct Entry {
     session: Arc<StreamSession>,
     /// Given to the engine with the title, so a second start needs a new one.
     preparer: Option<Preparer>,
+    /// Of the newest preparer.
+    tester: Tester,
     context: RankContext,
     page_open: bool,
     /// Set for a next episode: the session that was playing when it was opened.
@@ -157,7 +161,7 @@ impl Titles {
     pub fn new(
         addons: Arc<Addons>,
         router: StreamRouter,
-        prober: Arc<dyn Prober>,
+        (prober, torrents): (Arc<dyn Prober>, Arc<dyn TorrentSource>),
         display_height: u16,
         library: Library,
         journal: Arc<Journal>,
@@ -168,6 +172,7 @@ impl Titles {
             addons,
             router,
             prober,
+            torrents,
             display_height,
             library,
             filters: Mutex::new(filters),
@@ -281,8 +286,11 @@ impl Titles {
         lock(&self.playback).quality.0
     }
 
-    fn tests_links(&self) -> bool {
-        lock(&self.playback).test_links
+    /// Tests nothing by itself until it is told to begin.
+    fn preparer(&self, session: &Arc<StreamSession>) -> Preparer {
+        let tests = lock(&self.playback).test_links;
+        Preparer::new(session.clone(), self.prober.clone(), tests)
+            .with_torrents(self.torrents.clone())
     }
 
     /// Hands new rules to the titles that are open.
@@ -364,11 +372,13 @@ impl Titles {
         context.runtime = show.runtime();
         let session = self.session(show, video_id, context.clone());
         let id = session.updates().borrow().session_id.clone();
+        let preparer = self.preparer(&session);
         let entry = Entry {
             show: show.clone(),
             video_id: video_id.to_owned(),
             session: session.clone(),
             preparer: None,
+            tester: preparer.tester(),
             context: context.clone(),
             page_open: false,
             after,
@@ -383,7 +393,7 @@ impl Titles {
         });
         open.entries.insert(id, entry);
         OpenTitle {
-            preparer: Preparer::new(session.clone(), self.prober.clone(), self.tests_links()),
+            preparer,
             session,
             runtime: context.runtime,
             context,
@@ -396,13 +406,10 @@ impl Titles {
         entry.context.quality = quality;
         // The last time it played, another quality may have been chosen.
         entry.session.set_context(entry.context.clone());
-        let preparer = entry.preparer.take().unwrap_or_else(|| {
-            Preparer::start(
-                entry.session.clone(),
-                self.prober.clone(),
-                self.tests_links(),
-            )
-        });
+        let preparer = entry.preparer.take();
+        let mut preparer = preparer.unwrap_or_else(|| self.preparer(&entry.session));
+        preparer.begin();
+        entry.tester = preparer.tester();
         OpenTitle {
             session: entry.session.clone(),
             preparer,
@@ -481,6 +488,10 @@ impl Sessions {
                     engine.play_best(title, start);
                 })?;
             }
+            Command::TestSource {
+                session_id,
+                stream_id,
+            } => self.test(&session_id, &stream_id)?,
             Command::PlayStream {
                 session_id,
                 stream_id,
@@ -568,13 +579,6 @@ impl Sessions {
         let _ = timeout(Duration::from_secs(2), idle).await;
     }
 
-    /// Until nothing plays, however long the user takes.
-    pub async fn wait_until_left(&self) {
-        let mut updates = self.engine.updates();
-        // It fails when the player is gone, and then nothing plays either.
-        let _ = updates.wait_for(|now| now.session_id.is_none()).await;
-    }
-
     /// As at the first start.
     pub fn reset(&self, settings: &Settings) {
         self.engine.set_volume(100);
@@ -642,6 +646,11 @@ impl Sessions {
         self.set_torrent_use(now.torrents.use_torrents.into());
     }
 
+    /// What plays went the old way, so it cannot go on. The next start goes the new one.
+    pub fn torrent_route_changed(&self) {
+        self.engine.end_torrent(FailReason::ProxyChanged);
+    }
+
     /// Applies to every open title at once, and to what plays.
     fn set_torrent_use(&self, torrents: TorrentUse) {
         let mut open = lock(&self.titles.open);
@@ -685,12 +694,13 @@ impl Sessions {
         });
         let context = self.titles.context(&show);
         let session = self.titles.session(&show, &video_id, context.clone());
-        let prober = self.titles.prober.clone();
-        let tests_links = self.titles.tests_links();
+        let mut preparer = self.titles.preparer(&session);
+        preparer.begin();
         let entry = Entry {
             show,
             video_id,
-            preparer: Some(Preparer::start(session.clone(), prober, tests_links)),
+            tester: preparer.tester(),
+            preparer: Some(preparer),
             session: session.clone(),
             context,
             page_open: true,
@@ -718,6 +728,19 @@ impl Sessions {
         let open = lock(&self.titles.open);
         act(open.entries.get(session_id).ok_or_else(not_open)?);
         Ok(())
+    }
+
+    fn test(&self, session_id: &str, stream_id: &str) -> Result<(), AppError> {
+        let mut open = lock(&self.titles.open);
+        let entry = open.entries.get_mut(session_id).ok_or_else(not_open)?;
+        let result = entry.tester.test(stream_id).unwrap_or_else(|| {
+            // It was played, and what tested its sources ended with that.
+            let preparer = self.titles.preparer(&entry.session);
+            entry.tester = preparer.tester();
+            entry.preparer = Some(preparer);
+            entry.tester.test(stream_id).unwrap_or(Ok(()))
+        });
+        result.map_err(|reason| AppError::new(ErrorCode::InvalidValue, reason.to_string()))
     }
 
     fn play(
@@ -852,11 +875,18 @@ fn item(r: &Ranked) -> StreamItem {
         bitrate_mbps: r.bitrate_mbps,
         seeders: c.facts.seeders,
         labelled_cached: c.facts.cached,
-        probe: match c.probe {
-            Probe::None => ProbeState::None,
-            Probe::Running => ProbeState::Running,
-            Probe::Ok { .. } => ProbeState::Ok,
-            Probe::Failed => ProbeState::Failed,
+        status: match health(c) {
+            Health::NotTested => SourceStatus::NotTested,
+            Health::Testing => SourceStatus::Testing,
+            Health::Fast => SourceStatus::Fast,
+            Health::Slow => SourceStatus::Slow,
+            Health::NoAnswer => SourceStatus::NoAnswer,
+            Health::Dead => SourceStatus::Dead,
+        },
+        peers: c.peers,
+        first_piece_ms: match c.probe {
+            Probe::Ok { ms } if kind == StreamKind::Torrent => Some(ms),
+            _ => None,
         },
         reasons: r.reasons.clone(),
         hidden_by: r.hidden_by.clone(),

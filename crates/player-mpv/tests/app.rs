@@ -7,12 +7,16 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use media_app::{
-    App, LinkError, LinkRegistration, NewVersion, Services, TorrentControl, UpdateError, Updates,
+    App, LinkError, LinkRegistration, NewVersion, ReadingPace, Services, TorrentControl,
+    UpdateError, Updates,
     api::{About, AppEvent, Command, LoadStatus, PlayerPhase, Reply},
 };
 use media_core::{
     database::Database,
-    player::{FailReason, OpenTorrent, TorrentRequest, TorrentSource},
+    player::{
+        FailReason, OpenTorrent, Proxy, TorrentActivity, TorrentRequest, TorrentRoute,
+        TorrentSource, TorrentStatus,
+    },
     probe::HttpProber,
     registry::{SecretBox, SecretError},
 };
@@ -20,7 +24,7 @@ use player_mpv::{MpvPlayer, PlayerConfig};
 use serde_json::{Value, json};
 use site::{Link, Route, Site, clip};
 use tempfile::TempDir;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 struct Plain;
 impl SecretBox for Plain {
@@ -56,12 +60,19 @@ impl TorrentSource for NoTorrents {
     async fn open(&self, _: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
         Err(FailReason::TorrentUnavailable)
     }
+
+    fn progress(&self, _: &str) -> Option<TorrentActivity> {
+        None
+    }
 }
 
 struct NoUpdates;
 
 #[async_trait]
 impl Updates for NoUpdates {
+    fn is_supported(&self) -> bool {
+        false
+    }
     async fn find(&self) -> Result<Option<NewVersion>, UpdateError> {
         Ok(None)
     }
@@ -84,10 +95,17 @@ impl LinkRegistration for NoLinks {
 #[async_trait]
 impl TorrentControl for NoTorrents {
     fn set_limits(&self, _: Option<u32>, _: u32) {}
-    async fn clear(&self) {}
+    async fn delete_all(&self) {}
     async fn forget(&self) {}
     fn leave_when_unused(&self) {}
     fn shut_down(&self) {}
+    fn set_route(&self, _: TorrentRoute) {}
+    async fn check_proxy(&self, _: &Proxy) -> Result<(), FailReason> {
+        Err(FailReason::ProxyFailed)
+    }
+    fn status(&self) -> watch::Receiver<TorrentStatus> {
+        watch::Sender::new(TorrentStatus::default()).subscribe()
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -120,6 +138,7 @@ async fn search_to_first_frame() {
     })
     .unwrap();
     let services = Services {
+        reading: ReadingPace::default(),
         database: Database::open(&dir.path().join("app.db")).unwrap(),
         secrets: Arc::new(Plain),
         player: Arc::new(player),
@@ -136,6 +155,7 @@ async fn search_to_first_frame() {
         about: About {
             version: String::new(),
             player_version: String::new(),
+            torrent_engine_version: String::new(),
         },
     };
     let (events, mut events_out) = mpsc::unbounded_channel();

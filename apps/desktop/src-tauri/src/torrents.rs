@@ -4,7 +4,11 @@ use std::{num::NonZeroU32, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use media_app::TorrentControl;
-use media_core::player::{FailReason, OpenTorrent, TorrentRequest, TorrentSource};
+use media_core::player::{
+    FailReason, OpenTorrent, Proxy, TorrentActivity, TorrentRequest, TorrentRoute, TorrentSource,
+    TorrentStatus,
+};
+use tokio::sync::watch;
 use torrent_engine::{Limits, Options, TorrentEngine};
 
 /// Long enough to look for something else to watch without starting over.
@@ -12,6 +16,9 @@ const IDLE_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// For Windows, other programs and the app's own database.
 const KEEP_FREE: u64 = 1_000_000_000;
+
+/// A lost connection or another file of the same torrent must not start over.
+const KEEP_UNUSED: Duration = Duration::from_secs(5);
 
 pub struct Torrents(Arc<TorrentEngine>);
 
@@ -26,6 +33,7 @@ impl Torrents {
             public_network: true,
             idle_after: IDLE_AFTER,
             keep_free: KEEP_FREE,
+            keep_unused: KEEP_UNUSED,
         }))
     }
 }
@@ -42,6 +50,10 @@ impl TorrentSource for Torrents {
     async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
         TorrentSource::open(&*self.0, request).await
     }
+
+    fn progress(&self, info_hash: &str) -> Option<TorrentActivity> {
+        self.0.progress(info_hash)
+    }
 }
 
 #[async_trait]
@@ -50,8 +62,16 @@ impl TorrentControl for Torrents {
         self.0.set_limits(limits(upload_kb, disk_gb));
     }
 
-    async fn clear(&self) {
-        self.0.clear().await;
+    fn set_route(&self, route: TorrentRoute) {
+        self.0.set_route(route);
+    }
+
+    async fn check_proxy(&self, proxy: &Proxy) -> Result<(), FailReason> {
+        self.0.check_proxy(proxy).await
+    }
+
+    fn status(&self) -> watch::Receiver<TorrentStatus> {
+        self.0.status()
     }
 
     fn leave_when_unused(&self) {
@@ -64,6 +84,10 @@ impl TorrentControl for Torrents {
 
     fn shut_down(&self) {
         self.0.shut_down();
+    }
+
+    async fn delete_all(&self) {
+        self.0.delete_all().await;
     }
 }
 
@@ -92,7 +116,6 @@ mod tests {
         fs::write(cache.path().join("other"), "kept").unwrap();
         let torrents = Torrents::new(cache.path());
         torrents.set_limits(Some(1000), 10);
-        torrents.clear().await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!torrents.0.is_running());
         let left: Vec<_> = fs::read_dir(cache.path()).unwrap().flatten().collect();

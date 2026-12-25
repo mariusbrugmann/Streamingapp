@@ -4,7 +4,9 @@ import { Choice } from "../parts/Choice.tsx";
 import { Confirm } from "../parts/Confirm.tsx";
 import { FilterFields } from "../parts/FilterFields.tsx";
 import { LanguageList } from "../parts/LanguageList.tsx";
+import { Switch } from "../parts/Switch.tsx";
 import { TorrentSettings } from "../parts/TorrentSettings.tsx";
+import { UpdateSettings } from "../parts/UpdateSettings.tsx";
 import { qualityName } from "../format.ts";
 import { go } from "../router.ts";
 import {
@@ -33,6 +35,7 @@ export function Settings() {
     ["Links", <Links />],
     ["Privacy", <Privacy clearedStarts={() => setCleared((n) => n + 1)} />],
     ["Diagnostics", <Diagnostics key={cleared} />],
+    ["Updates", <UpdateSettings />],
     ["About", <About />],
   ];
   const show = (index: number) => {
@@ -76,30 +79,6 @@ function usePart<K extends "playback" | "languages" | "subtitleStyle">(
     change((now) => ({ ...now, [name]: { ...now[name], ...part } }))];
 }
 
-function Switch({ label, on, change, children }: {
-  label: string;
-  on: boolean;
-  change: (on: boolean) => void;
-  /** What it means. */
-  children?: ReactNode;
-}) {
-  const about = useId();
-  return (
-    <div>
-      <label className="toggle">
-        <input
-          type="checkbox"
-          checked={on}
-          aria-describedby={children ? about : undefined}
-          onChange={(event) => change(event.target.checked)}
-        />
-        {label}
-      </label>
-      {children && <p id={about} className="dim">{children}</p>}
-    </div>
-  );
-}
-
 function Playback() {
   const [playback, change] = usePart("playback");
   return (
@@ -117,12 +96,12 @@ function Playback() {
         change={(autoplayNext) => change({ autoplayNext })}
       />
       <Switch
-        label="Test links before playing"
+        label="Test links and torrents before playing"
         on={playback.testLinks}
         change={(testLinks) => change({ testLinks })}
       >
-        Makes playing start faster and skips broken sources. The best links are contacted as soon as
-        a title is open.
+        Makes playing start faster and skips broken sources. The best links and torrents are
+        contacted as soon as a title is open.
       </Switch>
       <Switch
         label="Use the graphics card to decode video"
@@ -335,22 +314,9 @@ function Diagnostics() {
 
 function About() {
   const client = useClient();
-  const [settings, change] = useSettings();
-  const update = useApp((s) => s.update);
-  const [said, setSaid] = useState("");
-  const checkNow = async () => {
-    setSaid("");
-    if (!(await attempt(client.checkForUpdate()))) return;
-    const now = client.state().update;
-    if (now.type === "none") setSaid("This is the newest version.");
-    if (now.type === "available") setSaid(`Version ${now.version} is available.`);
-  };
-  const { version, playerVersion } = useApp((s) => s.about);
   return (
     <>
       <dl>
-        <div><dt>Version</dt><dd>{version}</dd></div>
-        <div><dt>Player</dt><dd>{playerVersion}</dd></div>
         <div><dt>Licence</dt><dd>GPL-3.0-or-later. You may use, study, share and change the app.</dd></div>
       </dl>
       <p><a href="#/notices">Licences of everything inside</a></p>
@@ -360,22 +326,6 @@ function About() {
       >
         Source code
       </button>
-      <Switch
-        label="Look for new versions"
-        on={settings.lookForUpdates}
-        change={(lookForUpdates) => change((now) => ({ ...now, lookForUpdates }))}
-      >
-        The app asks GitHub once a day, and at every start while a new version waits. GitHub sees
-        your IP address.
-      </Switch>
-      <button
-        type="button"
-        disabled={update.type === "checking"}
-        onClick={() => void checkNow()}
-      >
-        Check now
-      </button>
-      <p role="status">{said}</p>
     </>
   );
 }

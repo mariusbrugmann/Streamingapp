@@ -17,6 +17,7 @@ use media_core::{
     registry::{AddonPatch, InstalledAddon, Registry, RegistryError},
     transport::{HttpTransport, Request, SnippetTransport, Transport, TransportError},
 };
+use tokio::sync::Notify;
 use url::Url;
 
 use crate::{
@@ -47,6 +48,8 @@ pub struct Addons {
     open_in_browser: Arc<dyn Fn(&Url) + Send + Sync>,
     emit: Emit,
     era: Arc<Era>,
+    /// Wakes whoever reads their lists.
+    pub changes: Arc<Notify>,
     /// What the last refresh found. Addons that are not listed are fine.
     health: Mutex<HashMap<String, Health>>,
     /// Held while reading and sending the list, so that an older one never comes last.
@@ -70,6 +73,7 @@ impl Addons {
             open_in_browser,
             emit,
             era,
+            changes: Arc::default(),
             health: Mutex::default(),
             sending: Mutex::default(),
             lists: Mutex::default(),
@@ -354,6 +358,7 @@ impl Addons {
             addons: self.items()?,
             catalogs: self.catalogs()?,
         });
+        self.changes.notify_one();
         Ok(())
     }
 
