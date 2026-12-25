@@ -4,7 +4,7 @@ import type {
   Filters, Inspection, ListedItem, MetaPreview, PlayerSnapshot, ProfileItem, Quality, Reply,
   ListsState, Settings, StreamSession, TorrentState, TorrentUse, Track, UpdateState, Warning,
 } from "../generated/api.ts";
-import { idlePlayer, newSettings, noFilters, noNetwork } from "../store.ts";
+import { idlePlayer, newSettings, noFilters, noNetwork, noUpdate } from "../store.ts";
 import { ADDONS, ALL_TITLES, EPISODES, SOURCES, addon, details, fromList, notices, series, title, titles } from "./data.ts";
 import { Shelf } from "./shelf.ts";
 import {
@@ -12,6 +12,7 @@ import {
   type SourcePlan,
 } from "./scenarios.ts";
 
+const VERSION = "0.1.0";
 const ALSO = "Also offered by another addon under a much longer name than usual";
 /** A start that worked. */
 const STARTED = { chosenMs: 200, loadSentMs: 210, openedMs: 450, firstFrameMs: 700, attempts: 1 };
@@ -166,23 +167,36 @@ export function mockTransport(name: ScenarioName): Transport {
   let receivedLink = scenario.receivedLink ?? null;
 
   const { newVersion } = scenario;
-  const available = (): UpdateState => newVersion
-    ? { type: "available", version: newVersion.version, notes: newVersion.notes } : { type: "none" };
-  let update = available();
+  const latest = (): Partial<UpdateState> => newVersion
+    ? { status: "available", latestVersion: newVersion.version, notes: newVersion.notes || null }
+    : { status: "upToDate", latestVersion: VERSION };
+  let update: UpdateState = {
+    ...noUpdate, currentVersion: VERSION, ...(newVersion && { ...latest(), lastCheckedMs: Date.now() }),
+    ...scenario.update,
+  };
   let refusal = newVersion?.fails;
-  function setUpdate(state: UpdateState) {
-    update = state;
-    emit({ type: "updateChanged", state });
+  function setUpdate(state: Partial<UpdateState>) {
+    update = { ...update, ...state };
+    emit({ type: "updateChanged", state: update });
   }
-  async function installUpdate() {
-    if (!newVersion || !["available", "failed"].includes(update.type)) return;
-    const { version } = newVersion;
-    for (const percent of [null, 20, 60, 100]) {
-      setUpdate({ type: "downloading", version, percent });
+  async function checkForUpdate() {
+    if (!["idle", "upToDate", "available", "error"].includes(update.status)) return;
+    setUpdate({ status: "checking", message: null });
+    await wait(300);
+    setUpdate({ ...latest(), lastCheckedMs: Date.now(), hidden: false });
+  }
+  async function downloadUpdate() {
+    const { latestVersion, status } = update;
+    if (!latestVersion || latestVersion === VERSION) return;
+    if (status !== "available" && status !== "error") return;
+    setUpdate({ status: "downloading", message: null, hidden: false });
+    for (const downloadPercent of [null, 20, 60, 100]) {
+      setUpdate({ downloadPercent });
       await wait(400);
     }
-    if (refusal) setUpdate({ type: "failed", version, message: refusal });
-    else setUpdate({ type: "ready", version });
+    setUpdate(refusal
+      ? { status: "error", message: refusal, downloadPercent: null }
+      : { status: "ready", downloadPercent: null });
     refusal = undefined;
   }
 
@@ -759,7 +773,7 @@ export function mockTransport(name: ScenarioName): Transport {
   const snapshot = (): AppSnapshot => ({
     addons, catalogs: catalogs(), player, library: shelf.library(),
     continueWatching: shelf.continueWatching(), filters, settings, profiles: profileItems(),
-    about: { version: "0.1.0", playerVersion: "preview" }, receivedLink, update,
+    about: { version: VERSION, playerVersion: "preview", torrentEngineVersion: "preview" }, receivedLink, update,
     torrents: network,
   });
 
@@ -925,15 +939,16 @@ export function mockTransport(name: ScenarioName): Transport {
         receivedLink = null;
         return done;
       case "checkForUpdate":
-        setUpdate({ type: "checking" });
-        await wait(200);
-        setUpdate(available());
+        await checkForUpdate();
+        return done;
+      case "downloadUpdate":
+        await downloadUpdate();
         return done;
       case "installUpdate":
-        await installUpdate();
+        if (update.status === "ready") setUpdate({ status: "installing", hidden: false });
         return done;
       case "dismissUpdate":
-        setUpdate({ type: "none" });
+        setUpdate({ hidden: true });
         return done;
       case "getNotices":
         if (scenario.noticesMissing) {

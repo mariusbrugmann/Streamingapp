@@ -579,13 +579,6 @@ impl Sessions {
         let _ = timeout(Duration::from_secs(2), idle).await;
     }
 
-    /// Until nothing plays, however long the user takes.
-    pub async fn wait_until_left(&self) {
-        let mut updates = self.engine.updates();
-        // It fails when the player is gone, and then nothing plays either.
-        let _ = updates.wait_for(|now| now.session_id.is_none()).await;
-    }
-
     /// As at the first start.
     pub fn reset(&self, settings: &Settings) {
         self.engine.set_volume(100);

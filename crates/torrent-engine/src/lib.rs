@@ -6,6 +6,9 @@ mod proxy;
 mod server;
 mod torrent;
 
+/// Of the library that speaks with the others.
+pub const VERSION: &str = "9.1.0";
+
 use std::{
     collections::HashMap,
     io,
@@ -687,4 +690,14 @@ fn magnet(request: &TorrentRequest) -> String {
 /// A panic while holding a lock leaves nothing half-changed here.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_version_shown_is_the_one_inside() {
+        let manifest = include_str!("../Cargo.toml");
+        let wanted = format!("librqbit = {{ version = \"={}\"", super::VERSION);
+        assert!(manifest.contains(&wanted));
+    }
 }

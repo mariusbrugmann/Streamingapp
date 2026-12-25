@@ -196,7 +196,7 @@ test("the log is saved for the user", async ({ page }) => {
 test("about names the version, the licence and the source", async ({ page }) => {
   await open(page, "settings");
   const about = section(page, "About");
-  await expect(about).toContainText("0.1.0");
+  await expect(section(page, "Updates")).toContainText("0.1.0");
   await expect(about).toContainText("GPL-3.0-or-later");
   await about.getByRole("button", { name: "Source code" }).click();
   expect((await sent(page, "openLink")).map((c) => c.target)).toEqual([{ type: "sourceCode" }]);

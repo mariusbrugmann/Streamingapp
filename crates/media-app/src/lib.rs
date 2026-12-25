@@ -261,6 +261,7 @@ impl App {
         sessions.apply_settings(&settings, None);
         let updater = Arc::new(Updater::new(
             services.updates,
+            services.about.version.clone(),
             services.database.clone(),
             journal.clone(),
             emit.clone(),
@@ -383,7 +384,14 @@ impl App {
                 *lock(&self.received_link) = None;
                 Ok(Reply::Done)
             }
-            Command::CheckForUpdate => self.check_for_update().await,
+            Command::CheckForUpdate => {
+                self.updater.check().await;
+                Ok(Reply::Done)
+            }
+            Command::DownloadUpdate => {
+                self.updater.download().await;
+                Ok(Reply::Done)
+            }
             Command::InstallUpdate => self.install_update().await,
             Command::DismissUpdate => {
                 self.updater.dismiss();

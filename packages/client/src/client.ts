@@ -104,10 +104,13 @@ export interface Client {
   exportLog(): Promise<string>;
   /** The user has seen the link that came from the browser. */
   dismissLink(): Promise<void>;
-  /** The answer is in the state once this resolves. */
+  /** The answer, also a failure, is in `state().update` once this resolves. */
   checkForUpdate(): Promise<void>;
-  /** Downloads it and closes the app. A failure is in the state. */
+  /** Installs nothing. A failure is in the state. */
+  downloadUpdate(): Promise<void>;
+  /** Stops what plays, saves its place, and closes the app, which starts again when it is new. */
   installUpdate(): Promise<void>;
+  /** Hides the bar. Settings still has everything. */
   dismissUpdate(): Promise<void>;
   /** The licences of everything the app contains. */
   getNotices(): Promise<Notice[]>;
@@ -281,6 +284,7 @@ export function createClient(transport: Transport): Client {
       return done({ type: "dismissLink" });
     },
     checkForUpdate: () => done({ type: "checkForUpdate" }),
+    downloadUpdate: () => done({ type: "downloadUpdate" }),
     installUpdate: () => done({ type: "installUpdate" }),
     dismissUpdate: () => done({ type: "dismissUpdate" }),
     getNotices: async () => (await send({ type: "getNotices" }, "notices")).items,

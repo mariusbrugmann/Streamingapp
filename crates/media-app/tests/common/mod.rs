@@ -236,10 +236,15 @@ pub struct FakeUpdates {
     /// Downloads get this far, and end at 100.
     pub percent: watch::Sender<u8>,
     pub asked: AtomicUsize,
+    /// As without the owner's key.
+    pub unsupported: bool,
 }
 
 #[async_trait]
 impl Updates for FakeUpdates {
+    fn is_supported(&self) -> bool {
+        !self.unsupported
+    }
     async fn find(&self) -> Result<Option<NewVersion>, UpdateError> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         match *self.fault.lock().unwrap() {
@@ -327,6 +332,7 @@ pub fn rig_reading(dir: Arc<TempDir>, updates: Arc<FakeUpdates>, reading: Readin
         about: About {
             version: "9.8.7".into(),
             player_version: "test player 6.5".into(),
+            torrent_engine_version: "1.2.3".into(),
         },
     };
     let app = App::new(services, {

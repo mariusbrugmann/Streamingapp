@@ -70,6 +70,7 @@ impl App {
         }
         self.browser.forget();
         self.lists.forget();
+        self.updater.forget();
         self.addons.forget_lists();
         self.torrents.forget().await;
         self.journal.clear();

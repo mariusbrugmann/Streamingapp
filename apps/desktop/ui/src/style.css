@@ -512,7 +512,7 @@ th { font-weight: 400; color: var(--dim); }
 .missing ul { display: grid; gap: 0.3rem; }
 .missing li { display: flex; align-items: center; gap: 0.4rem; }
 .missing li span { flex: 0 1 18rem; }
-dialog dt { flex-basis: 7rem; }
+dialog dt, .settings-page dt { flex-basis: 7rem; }
 /* The menu in the top bar opens downwards. */
 .top .menu { margin-left: auto; }
 .top .menu + select { margin-left: 0; }

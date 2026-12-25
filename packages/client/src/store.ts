@@ -62,6 +62,11 @@ export const newSettings: Settings = {
   openStremioLinks: false, lookForUpdates: true,
 };
 
+export const noUpdate: UpdateState = {
+  status: "idle", currentVersion: "", latestVersion: null, downloadPercent: null,
+  lastCheckedMs: null, notes: null, message: null, hidden: false,
+};
+
 export const noNetwork: TorrentState = {
   engine: "off", proxy: "off", proxyHost: null, proxyPort: null, proxyUser: null,
   hasPassword: false,
@@ -76,7 +81,8 @@ export class Store {
   #state: State = {
     ready: false, startError: null, addons: [], catalogs: [], player: idlePlayer, rows: {}, sessions: {},
     listSearch: null, listsVersion: 0, library: [], continueWatching: [], filters: noFilters, settings: newSettings, profiles: [],
-    about: { version: "", playerVersion: "" }, receivedLink: null, update: { type: "none" },
+    about: { version: "", playerVersion: "", torrentEngineVersion: "" }, receivedLink: null,
+    update: noUpdate,
     torrents: noNetwork, titles: {}, fullscreen: false,
   };
   #listeners = new Set<() => void>();

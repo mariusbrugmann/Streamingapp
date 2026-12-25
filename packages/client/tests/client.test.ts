@@ -3,7 +3,7 @@ import { createClient, type Transport } from "../src/index.ts";
 import type {
   AppEvent, CatalogRow, Command, PlayerSnapshot, Reply, StreamSession,
 } from "../src/index.ts";
-import { idlePlayer, newSettings, noFilters, noNetwork } from "../src/store.ts";
+import { idlePlayer, newSettings, noFilters, noNetwork, noUpdate } from "../src/store.ts";
 
 type Answer = (command: Command) => Reply | Promise<Reply>;
 
@@ -18,7 +18,7 @@ function wire(answer: Answer) {
         return { type: "snapshot", snapshot: {
           addons: [], catalogs: [], player: idlePlayer, library: [], continueWatching: [],
           filters: noFilters, settings: newSettings, profiles: [],
-          about: { version: "1", playerVersion: "2" }, receivedLink: null, update: { type: "none" },
+          about: { version: "1", playerVersion: "2", torrentEngineVersion: "3" }, receivedLink: null, update: noUpdate,
           torrents: noNetwork,
         } };
       }
@@ -191,11 +191,11 @@ test("a reset forgets everything, whatever the first answer says", async () => {
   say({ type: "streamSessionChanged", session: session("s", 1) });
   say({ type: "titleStateChanged", state: { metaKind: "movie", metaId: "m", inLibrary: true, videos: {} } });
   say({ type: "playerChanged", player: player("s", 7) });
-  const about = { version: "3", playerVersion: "4" };
+  const about = { version: "3", playerVersion: "4", torrentEngineVersion: "5" };
   say({ type: "reset", snapshot: {
     addons: [], catalogs: [], player: player(null, 8), library: [], continueWatching: [],
     filters: noFilters, settings: newSettings, profiles: [], about,
-    receivedLink: null, update: { type: "none" }, torrents: noNetwork,
+    receivedLink: null, update: noUpdate, torrents: noNetwork,
   } });
   await new Promise((done) => setTimeout(done));
   const state = client.state();

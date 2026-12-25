@@ -70,6 +70,9 @@ struct NoUpdates;
 
 #[async_trait]
 impl Updates for NoUpdates {
+    fn is_supported(&self) -> bool {
+        false
+    }
     async fn find(&self) -> Result<Option<NewVersion>, UpdateError> {
         Ok(None)
     }
@@ -152,6 +155,7 @@ async fn search_to_first_frame() {
         about: About {
             version: String::new(),
             player_version: String::new(),
+            torrent_engine_version: String::new(),
         },
     };
     let (events, mut events_out) = mpsc::unbounded_channel();

@@ -1,6 +1,6 @@
 import type {
   RecentStart, Settings, AddonItem, AddonStatus, CatalogInfo, ListsState, LoadStatus, Meta, MissingItem, MetaPreview, PlayerPhase, PlayerSnapshot,
-  Filters, StreamItem, StreamPhase, TorrentSettings, TorrentState, Track,
+  Filters, StreamItem, StreamPhase, TorrentSettings, TorrentState, Track, UpdateState,
 } from "../generated/api.ts";
 import { ADDONS, ALL_TITLES, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
 import type { Saved } from "./shelf.ts";
@@ -76,6 +76,8 @@ export type Scenario = {
   noticesMissing?: true;
   /** The newest version of the app. `fails` is said to the first download. */
   newVersion?: { version: string; notes: string; fails?: string };
+  /** What is known about new versions at the start. */
+  update?: Partial<UpdateState>;
   /** Said to every change of the settings. */
   refuse?: string;
 
@@ -93,6 +95,10 @@ const shown = (from: number, afterMs = 100): RowPlan => ({ afterMs, items: title
 const failed: RowPlan = { afterMs: 300, error: "The addon could not be reached." };
 const empty: RowPlan = { afterMs: 100, items: [] };
 const never: RowPlan = { afterMs: Infinity };
+
+const NEW_VERSION = {
+  version: "0.2.0", notes: "Films start faster.\n\n<b>Fixed</b>: subtitles stay after a jump.",
+};
 
 export const NORMAL_ROWS: RowPlan[] = [
   shown(0),
@@ -542,9 +548,7 @@ const all = {
   },
   update: {
     about: "A new version of the app", route: "/", plans: NORMAL_ROWS, saved: SAVED,
-    newVersion: {
-      version: "0.2.0", notes: "Films start faster.\n\n<b>Fixed</b>: subtitles stay after a jump.",
-    },
+    newVersion: NEW_VERSION,
   },
   "addon-lists": {
     about: "An addon that lists other addons", route: "/addons", plans: NORMAL_ROWS,
@@ -566,6 +570,31 @@ const all = {
       version: "0.2.0", notes: "",
       fails: "The update could not be verified, so it was not installed.",
     },
+  },
+  "update-checking": {
+    about: "Looking for a new version", route: "/settings", update: { status: "checking" },
+  },
+  "update-up-to-date": {
+    about: "The newest version", route: "/settings",
+    update: { status: "upToDate", latestVersion: "0.1.0", lastCheckedMs: Date.UTC(2026, 10, 2, 20, 5) },
+  },
+  "update-downloading": {
+    about: "A new version on its way", route: "/settings", newVersion: NEW_VERSION,
+    update: { status: "downloading", downloadPercent: 40 },
+  },
+  "update-ready": {
+    about: "A new version waits to be installed", route: "/settings", newVersion: NEW_VERSION,
+    saved: SAVED, update: { status: "ready" },
+  },
+  "update-offline": {
+    about: "New versions could not be asked for", route: "/settings",
+    update: {
+      status: "error", hidden: true,
+      message: "The app could not ask for new versions. Check your internet connection.",
+    },
+  },
+  "update-unsupported": {
+    about: "A copy that cannot update", route: "/settings", update: { status: "unsupported" },
   },
   "settings-refused": {
     about: "Windows refuses a change", route: "/settings",

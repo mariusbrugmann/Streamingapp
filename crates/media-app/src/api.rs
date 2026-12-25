@@ -291,7 +291,10 @@ pub enum Command {
     DismissLink,
     /// Asks for a newer version of the app. The answer is in the state when this is done.
     CheckForUpdate,
-    /// Downloads the version that is available, stops playback, and then the app restarts.
+    /// Downloads and verifies the version that is available. Nothing is installed.
+    DownloadUpdate,
+    /// Stops playback, saves the place and closes the app, which then installs what is ready and
+    /// starts again.
     InstallUpdate,
     /// The user does not want it now.
     DismissUpdate,
@@ -438,6 +441,8 @@ pub enum LinkTarget {
     },
     /// Where this app is made.
     SourceCode,
+    /// The newest version of the app on GitHub.
+    ReleasePage,
 }
 
 /// Anything left out stays as it is.
@@ -682,36 +687,43 @@ pub enum TorrentProxyState {
     Fails,
 }
 
-/// What is known about a newer version of the app.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+/// What is known about new versions of the app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
 #[ts(export_to = "api.ts")]
-pub enum UpdateState {
-    #[default]
-    None,
+pub struct UpdateState {
+    pub status: UpdateStatus,
+    pub current_version: String,
+    /// Known once the app got an answer.
+    pub latest_version: Option<String>,
+    /// `null` while the size is unknown.
+    pub download_percent: Option<u8>,
+    /// Milliseconds since 1970. Failed attempts do not count.
+    pub last_checked_ms: Option<i64>,
+    /// What is new, as plain text.
+    pub notes: Option<String>,
+    /// What went wrong, and what to do about it.
+    pub message: Option<String>,
+    /// Only Settings should show this: the user put it off, or it is a check that failed.
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum UpdateStatus {
+    Idle,
     Checking,
-    /// The notes are plain text.
-    Available {
-        version: String,
-        notes: String,
-    },
-    Downloading {
-        version: String,
-        /// `null` while the size is unknown.
-        percent: Option<u8>,
-    },
-    /// The app is about to close and install it.
-    Ready {
-        version: String,
-    },
-    Failed {
-        version: String,
-        message: String,
-    },
+    UpToDate,
+    Available,
+    Downloading,
+    /// Downloaded and verified. Waits for `InstallUpdate`.
+    Ready,
+    /// The app is about to close.
+    Installing,
+    Error,
+    /// This copy has no key to verify updates with, so it never asks.
+    Unsupported,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -741,6 +753,7 @@ pub struct AppSnapshot {
 pub struct About {
     pub version: String,
     pub player_version: String,
+    pub torrent_engine_version: String,
 }
 
 /// One part of the app that others made.
