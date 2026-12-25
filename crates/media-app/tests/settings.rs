@@ -2,12 +2,16 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{Rig, play::*, rig, rig_in};
 use media_app::api::{
     AppEvent, Command, ErrorCode, PlayerPhase, ProbeState, Settings, StreamSessionView,
+    TorrentSettings, TorrentUse,
 };
-use media_core::player::PlayerEvent;
+use media_core::{database::Database, player::PlayerEvent};
 use serde_json::json;
+use tempfile::TempDir;
 
 async fn settings(r: &Rig) -> Settings {
     r.snapshot().await.settings
@@ -152,4 +156,65 @@ async fn settings_apply_in_the_order_they_were_sent() {
     assert_eq!(calls(&r).last(), Some(&told));
     let r = rig_in(r.dir.clone());
     assert_eq!(settings(&r).await, now);
+}
+
+/// Starts the app with what an earlier version or a damaged file left behind.
+fn left_behind(saved: &[(&str, &str)]) -> Rig {
+    let dir = Arc::new(TempDir::new().unwrap());
+    let database = Database::open(&dir.path().join("app.db")).unwrap();
+    for (name, value) in saved {
+        database.set_setting(name, value).unwrap();
+    }
+    rig_in(dir)
+}
+
+#[tokio::test]
+async fn settings_of_stage_6_are_kept() {
+    let stage_6 = r#"{"torrents":{"useTorrents":"on","uploadLimitKb":500,"diskLimitGb":20}}"#;
+    let r = left_behind(&[("settings", stage_6), ("audio_language", "jpn")]);
+    let now = settings(&r).await;
+    let torrents = TorrentSettings {
+        use_torrents: TorrentUse::On,
+        upload_limit_kb: Some(500),
+        disk_limit_gb: 20,
+    };
+    assert_eq!(now.torrents, torrents);
+    assert_eq!(now.playback, Settings::default().playback);
+    assert_eq!(now.languages.audio, ["jpn"]);
+}
+
+#[tokio::test]
+async fn one_unreadable_part_does_not_lose_the_others() {
+    let good = r#""torrents":{"useTorrents":"on","uploadLimitKb":500,"diskLimitGb":20}"#;
+    for bad in [r#"{"audio":7}"#, r#"{"subtitles":["xx1"]}"#, "null"] {
+        let r = left_behind(&[("settings", &format!(r#"{{"languages":{bad},{good}}}"#))]);
+        let now = settings(&r).await;
+        assert_eq!(now.torrents.use_torrents, TorrentUse::On, "{bad}");
+        assert_eq!(now.languages, Settings::default().languages);
+    }
+    let bad = r#"{"torrents":{"useTorrents":"on"},"playback":{"quality":720,"new":1}}"#;
+    let now = settings(&left_behind(&[("settings", bad)])).await;
+    assert_eq!(now.torrents.use_torrents, TorrentUse::Ask);
+    assert_eq!(serde_json::to_value(now.playback.quality).unwrap(), 720);
+}
+
+#[tokio::test]
+async fn remembered_languages_become_settings() {
+    let r = left_behind(&[("audio_language", "jpn"), ("subtitle_language", "eng")]);
+    let now = settings(&r).await.languages;
+    assert_eq!(
+        (now.audio, now.subtitles),
+        (vec!["jpn".into()], vec!["eng".into()])
+    );
+    assert!(now.show_subtitles);
+    // Once they are saved, what was remembered no longer counts.
+    r.set(json!({"languages": {"audio": [], "subtitles": ["dan"]}}))
+        .await
+        .unwrap();
+    let now = settings(&rig_in(r.dir.clone())).await.languages;
+    assert_eq!((now.audio, now.subtitles), (vec![], vec!["dan".into()]));
+
+    let r = left_behind(&[("subtitle_language", "off")]);
+    let now = settings(&r).await.languages;
+    assert!(!now.show_subtitles && now.subtitles.is_empty());
 }

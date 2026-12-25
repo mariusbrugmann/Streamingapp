@@ -8,7 +8,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 /// Each entry moves the database up one version. Released entries never change.
-const VERSIONS: [&str; 3] = [
+const VERSIONS: [&str; 4] = [
     "
 CREATE TABLE settings (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
 CREATE TABLE addons (
@@ -74,6 +74,7 @@ CREATE TABLE watch_state (
     FOREIGN KEY (kind, meta_id) REFERENCES titles (kind, meta_id) ON DELETE CASCADE
 ) STRICT;
 ALTER TABLE profiles ADD COLUMN filters_json TEXT NOT NULL DEFAULT '{}';",
+    "ALTER TABLE profiles ADD COLUMN missing_json TEXT NOT NULL DEFAULT '[]';",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -92,6 +93,8 @@ impl Database {
     pub fn open(path: &Path) -> Result<Database, DatabaseError> {
         let mut db = Connection::open(path)?;
         db.pragma_update(None, "foreign_keys", true)?;
+        // Removed links and history must not stay readable in the file.
+        db.pragma_update(None, "secure_delete", true)?;
         // Immediate, so a second copy starting now waits instead of upgrading as well.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -190,6 +193,52 @@ mod tests {
         assert_eq!((count("addons"), count("start_timings")), (1, 1));
         assert_eq!((count("titles"), count("watch_state")), (0, 0));
         assert_eq!(count("profiles WHERE filters_json = '{}'"), 1);
+    }
+
+    #[test]
+    fn upgrades_version_3_keeping_data() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("app.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&VERSIONS[..3].concat()).unwrap();
+        old.execute_batch(
+            r#"PRAGMA user_version = 3;
+             UPDATE profiles SET filters_json = '{"hdr":"never"}';
+             INSERT INTO titles VALUES ('movie', 'm', 'M', NULL, 'poster', NULL, '[]', 1, NULL);
+             INSERT INTO watch_state VALUES ('movie', 'm', 'm', 5000, 9000, 0, 1);"#,
+        )
+        .unwrap();
+        drop(old);
+        let db = Database::open(&path).unwrap();
+        let text = |sql: &str| -> String {
+            let db = db.lock();
+            db.query_row(sql, [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(
+            text("SELECT filters_json FROM profiles"),
+            r#"{"hdr":"never"}"#
+        );
+        assert_eq!(text("SELECT missing_json FROM profiles"), "[]");
+        assert_eq!(text("SELECT name FROM titles WHERE added_at = 1"), "M");
+        assert_eq!(
+            text("SELECT CAST(position_ms AS TEXT) FROM watch_state"),
+            "5000"
+        );
+    }
+
+    #[test]
+    fn deleted_data_is_overwritten() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("app.db");
+        let db = Database::open(&path).unwrap();
+        db.set_setting("a", "PRIVATE-TEXT").unwrap();
+        let holds = || {
+            let data = std::fs::read(&path).unwrap();
+            data.windows(12).any(|part| part == b"PRIVATE-TEXT")
+        };
+        assert!(holds());
+        db.lock().execute("DELETE FROM settings", []).unwrap();
+        assert!(!holds());
     }
 
     #[test]
