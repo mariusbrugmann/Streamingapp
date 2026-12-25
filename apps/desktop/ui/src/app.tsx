@@ -11,6 +11,7 @@ import { Home } from "./screens/Home.tsx";
 import { Library } from "./screens/Library.tsx";
 import { Player } from "./screens/Player.tsx";
 import { Search } from "./screens/Search.tsx";
+import { Settings } from "./screens/Settings.tsx";
 import { YouTube } from "./screens/YouTube.tsx";
 import { attempt, closeTitle, setProblem, useApp, useClient, useProblem } from "./state.ts";
 
@@ -51,6 +52,7 @@ export function App({ extra }: {
             <Link to="/discover" now={route.page === "discover"}>Discover</Link>
             <Link to="/library" now={route.page === "library"}>Library</Link>
             <Link to="/addons" now={route.page === "addons"}>Addons</Link>
+            <Link to="/settings" now={route.page === "settings"}>Settings</Link>
           </nav>
           <SearchBox route={route} />
           {extra}
@@ -73,6 +75,7 @@ function Screen({ route }: { route: Route }) {
     case "title": return <Detail {...route} />;
     case "library": return <Library />;
     case "addons": return <Addons />;
+    case "settings": return <Settings />;
     case "player": return <Player />;
     case "youtube": return <YouTube {...route} />;
   }

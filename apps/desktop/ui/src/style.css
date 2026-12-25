@@ -282,6 +282,7 @@ legend { padding: 0 0 0.3rem; }
 .fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.9rem 1.2rem; }
 .field { display: grid; gap: 0.3rem; align-content: start; }
 .field :is(input, select) { width: 100%; min-width: 0; }
+.fields .choice select { max-width: none; }
 .fields .choice { display: grid; align-content: start; gap: 0.3rem; }
 .fields .choice > span { color: inherit; }
 [aria-invalid="true"] { border-color: var(--bad); }
@@ -441,3 +442,33 @@ input[type="range"] { accent-color: var(--accent); padding: 0; min-height: 0; wi
   background: var(--panel);
   border-radius: 0.35rem;
 }
+
+/* Settings */
+
+.settings-page {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 52rem);
+  gap: 1.2rem 2.5rem;
+  align-items: start;
+}
+.settings-page > h1 { grid-column: 1 / -1; }
+.settings-page > nav { position: sticky; top: 0; display: grid; gap: 0.15rem; }
+.settings-page > nav button { text-align: left; background: none; }
+.settings-page > nav button:hover { background: var(--raised); }
+.settings-page section { display: grid; gap: 0.9rem; justify-items: start; padding-bottom: 2.4rem; }
+.settings-page section > :is(.fields, fieldset, .field, .scroller) { width: 100%; }
+.settings-page section > h2 { font-size: 1.4rem; scroll-margin-top: 0.5rem; }
+.settings-page section > h2:focus { outline: none; }
+.settings-page [role="status"]:empty { display: none; }
+.settings-page .toggle + p { margin: 0.15rem 0 0 1.7rem; max-width: 38rem; }
+.settings-page section > p { max-width: 40rem; }
+.settings-page .scroller { margin: 0; padding: 0; }
+.languages { display: grid; gap: 0.5rem; justify-items: start; }
+.languages h3 { font-size: 1rem; font-weight: 400; }
+ol { list-style: none; margin: 0; padding: 0; }
+.languages ol { display: grid; gap: 0.3rem; }
+.languages li { display: grid; grid-template-columns: 12rem auto auto auto; gap: 0.3rem; align-items: center; }
+table { border-collapse: collapse; width: 100%; }
+caption { text-align: left; padding-bottom: 0.4rem; }
+th, td { text-align: left; padding: 0.35rem 1rem 0.35rem 0; border-bottom: 1px solid var(--line); }
+th { font-weight: 400; color: var(--dim); }

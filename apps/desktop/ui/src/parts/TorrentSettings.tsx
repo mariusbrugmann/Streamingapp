@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { TorrentSettings as Saved, TorrentUse } from "@app/client";
-import { attempt, useApp, useClient } from "../state.ts";
+import { attempt, useClient, useSettings } from "../state.ts";
 import { Choice } from "./Choice.tsx";
 import { Field } from "./Field.tsx";
 
@@ -23,15 +23,14 @@ function read({ upload, disk }: Draft) {
  */
 export function TorrentSettings() {
   const client = useClient();
-  const saved = useApp((s) => s.settings.torrents);
+  const [{ torrents: saved }, changeSettings] = useSettings();
   const [draft, setDraft] = useState<Draft>(() => ({
     upload: String(saved.uploadLimitKb ?? ""), disk: String(saved.diskLimitGb),
   }));
   const { uploadIsWrong, diskLimitGb } = read(draft);
 
   const save = (change: Partial<Saved>) => {
-    const { torrents, ...others } = client.state().settings;
-    void attempt(client.updateSettings({ ...others, torrents: { ...torrents, ...change } }));
+    changeSettings((now) => ({ ...now, torrents: { ...now.torrents, ...change } }));
   };
   const unsent = useRef<Draft | null>(null);
   const send = () => {
@@ -63,8 +62,7 @@ export function TorrentSettings() {
     { value: "ask", name: "Ask first" }, { value: "on", name: "On" }, { value: "off", name: "Off" },
   ];
   return (
-    <fieldset>
-      <legend>Torrents</legend>
+    <>
       <div className="fields">
         <Choice
           label="Use torrents"
@@ -104,6 +102,6 @@ export function TorrentSettings() {
       <button type="button" onClick={() => void clear()}>
         {cleared ? "Torrent data cleared" : "Clear torrent data"}
       </button>
-    </fieldset>
+    </>
   );
 }

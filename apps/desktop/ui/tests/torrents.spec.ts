@@ -102,28 +102,25 @@ test("activity is shown with the sources", async ({ page }) => {
   await accessible(page);
 });
 
-const settings = (page: Page) => page.getByRole("dialog", { name: "Filters" });
+const settings = (page: Page) => page.getByRole("region", { name: "Torrents" });
 const lastSettings = async (page: Page) =>
   (await sent(page, "updateSettings")).at(-1)?.settings.torrents;
 
-test("torrents can be set up beside the filters", async ({ page }) => {
-  await open(page, "detail");
-  await expect(page.getByText("6 found")).toBeVisible();
-  await control(page, "Filters").click();
+test("torrents can be set up in the settings", async ({ page }) => {
+  await open(page, "settings");
   const dialog = settings(page);
   await expect(dialog.getByLabel("Use torrents")).toHaveValue("ask");
   await dialog.getByLabel("Use torrents").selectOption("Off");
-  await expect(dialog.getByText("1 of 6 sources is hidden.")).toBeVisible();
   await dialog.getByLabel("Upload limit").fill("");
   await dialog.getByLabel("Disk space").fill("25");
   await dialog.getByLabel("Disk space").press("Tab");
   await expect.poll(() => lastSettings(page)).toEqual({
     useTorrents: "off", uploadLimitKb: null, diskLimitGb: 25,
   });
-  await dialog.getByRole("button", { name: "Clear all" }).click();
-  await dialog.getByRole("button", { name: "Done" }).click();
 
-  await control(page, "Filters").click();
+  await page.evaluate(() => void (location.hash = "/title/movie/m1"));
+  await expect(control(page, "Show 1 hidden")).toBeVisible();
+  await page.goBack();
   await expect(dialog.getByLabel("Use torrents")).toHaveValue("off");
   await expect(dialog.getByLabel("Upload limit")).toHaveValue("");
   await expect(dialog.getByLabel("Disk space")).toHaveValue("25");
@@ -136,8 +133,7 @@ test("torrents can be set up beside the filters", async ({ page }) => {
 });
 
 test("wrong torrent limits are explained and not sent", async ({ page }) => {
-  await open(page, "detail");
-  await control(page, "Filters").click();
+  await open(page, "settings");
   const dialog = settings(page);
   for (const wrong of ["0", "501", "", "much"]) {
     await dialog.getByLabel("Disk space").fill(wrong);
@@ -149,13 +145,13 @@ test("wrong torrent limits are explained and not sent", async ({ page }) => {
     await expect(dialog.getByLabel("Upload limit")).toHaveAccessibleDescription(
       "Type a number from 64 to 100000, or nothing.");
   }
-  await dialog.getByRole("button", { name: "Done" }).click();
+  await page.evaluate(() => void (location.hash = "/"));
+  await expect(dialog).toHaveCount(0);
   expect(await sent(page, "updateSettings")).toEqual([]);
 });
 
 test("a torrent limit applies once it is typed, and not halfway", async ({ page }) => {
-  await open(page, "detail");
-  await control(page, "Filters").click();
+  await open(page, "settings");
   const upload = settings(page).getByLabel("Upload limit");
   // Taking the old number away is not a wish for no limit.
   await upload.fill("");
@@ -189,8 +185,7 @@ test("the notice and the settings fit every window", async ({ page }) => {
       await expect(notice(page).getByRole("button", { name })).toBeInViewport({ ratio: 1 });
     }
     await fits(page);
-    await open(page, "torrents-off");
-    await control(page, "Filters").click();
+    await open(page, "settings");
     await settings(page).getByLabel("Disk space").scrollIntoViewIfNeeded();
     await fits(page);
     await open(page, "player-torrent");

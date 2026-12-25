@@ -178,7 +178,7 @@ test("a chosen source or quality starts playing", async ({ page }) => {
   await expect(page).toHaveURL(/#\/player$/);
 });
 
-const filters = (page: Page) => page.getByRole("dialog", { name: "Filters" });
+const filters = (page: Page) => page.getByRole("dialog", { name: "Source filters for Default" });
 const lastFilters = async (page: Page) => (await sent(page, "setFilters")).at(-1)?.filters;
 
 test("filters apply without closing the page", async ({ page }) => {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AddonItem } from "@app/client";
 import { Choice } from "../parts/Choice.tsx";
+import { Confirm } from "../parts/Confirm.tsx";
 import { Dialog } from "../parts/Dialog.tsx";
 import { InstallDialog } from "../parts/InstallDialog.tsx";
 import { Notice } from "../parts/Notice.tsx";
@@ -90,18 +91,18 @@ export function Addons() {
         />
       )}
       {open && open !== "install" && (
-        <Dialog title={`Remove ${open.remove.name}?`} close={() => setOpen(null)}>
+        <Confirm
+          title={`Remove ${open.remove.name}?`}
+          action="Remove"
+          keep="Keep it"
+          confirm={() => void remove(open.remove)}
+          close={() => setOpen(null)}
+        >
           <p>
-            Its titles and sources disappear from the app, and its address and settings are deleted
-            from this PC. To use it again you need its link.
+            Its titles and sources disappear from this profile. Unless another profile uses it, its
+            address and settings are deleted from this PC, and you need its link to use it again.
           </p>
-          <div className="actions">
-            <button type="button" onClick={() => setOpen(null)}>Keep it</button>
-            <button type="button" className="danger" onClick={() => void remove(open.remove)}>
-              Remove
-            </button>
-          </div>
-        </Dialog>
+        </Confirm>
       )}
     </>
   );

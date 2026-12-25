@@ -55,7 +55,7 @@ export function mockTransport(name: ScenarioName): Transport {
   const shelf = new Shelf(scenario.saved?.() ?? []);
   let filters: Filters = { ...noFilters, ...scenario.filters };
   let settings: Settings = {
-    ...newSettings, torrents: { ...newSettings.torrents, ...scenario.torrents },
+    ...newSettings, ...scenario.settings, torrents: { ...newSettings.torrents, ...scenario.torrents },
   };
   let addons: AddonItem[] = scenario.addons ?? ADDONS;
   const plans = scenario.plans ?? NORMAL_ROWS;
@@ -767,6 +767,7 @@ export function mockTransport(name: ScenarioName): Transport {
         profilesChanged();
         return done;
       case "updateSettings":
+        if (scenario.refuse) throw fail("internal", scenario.refuse);
         changeSettings(command.settings);
         return done;
       case "answerTorrentNotice":

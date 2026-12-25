@@ -1,5 +1,5 @@
 import type {
-  RecentStart, AddonItem, AddonStatus, CatalogInfo, LoadStatus, Meta, MissingItem, MetaPreview, PlayerPhase, PlayerSnapshot,
+  RecentStart, Settings, AddonItem, AddonStatus, CatalogInfo, LoadStatus, Meta, MissingItem, MetaPreview, PlayerPhase, PlayerSnapshot,
   Filters, StreamItem, StreamPhase, TorrentSettings, Track,
 } from "../generated/api.ts";
 import { ADDONS, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
@@ -62,6 +62,9 @@ export type Scenario = {
   starts?: RecentStart[];
   /** Opened in the browser. */
   receivedLink?: string;
+  settings?: Partial<Settings>;
+  /** Said to every change of the settings. */
+  refuse?: string;
 
   /** What the state must become, for tests. */
   rows?: { page: "home" | "search"; statuses: LoadStatus[] };
@@ -463,6 +466,30 @@ const all = {
   "link-while-watching": {
     about: "The same during a film", route: "/player", phase: "playing",
     receivedLink: "stremio://new.example/manifest.json",
+  },
+
+  settings: {
+    about: "Everything the app decides", route: "/settings",
+    settings: {
+      playback: { quality: 1080, autoplayNext: false, testLinks: true, hardwareDecoding: true },
+      languages: { audio: ["jpn", "eng"], showSubtitles: true, subtitles: ["eng", "deu", "fra"] },
+      subtitleStyle: { yellow: true, boxed: false },
+    },
+    starts: [
+      {
+        addonName: "Quick Streams", host: "cdn.example", atMs: Date.UTC(2026, 10, 3, 19, 30),
+        firstFrameMs: 812, attempts: 1,
+      },
+      {
+        addonName: "Slow Streams", host: "far-away-server.example",
+        atMs: Date.UTC(2026, 10, 2, 20, 5), firstFrameMs: null, attempts: 4,
+      },
+    ],
+    saved: SAVED,
+  },
+  "settings-refused": {
+    about: "Windows refuses a change", route: "/settings",
+    refuse: "Windows did not let the app open these links.",
   },
 
   addons: { about: "Some addons", route: "/addons" },
