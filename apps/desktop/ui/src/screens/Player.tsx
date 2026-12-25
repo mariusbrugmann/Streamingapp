@@ -8,7 +8,8 @@ import { QualityMenu } from "../parts/QualityMenu.tsx";
 import { Scrubber, useSeek } from "../parts/Scrubber.tsx";
 import { SourceList } from "../parts/SourceList.tsx";
 import { SubtitleMenu } from "../parts/SubtitleMenu.tsx";
-import { delayName, trackName } from "../format.ts";
+import { TorrentNotice } from "../parts/TorrentNotice.tsx";
+import { activityName, delayName, peersName, trackName } from "../format.ts";
 import { currentPlace, goBackTo, paths } from "../router.ts";
 import { attempt, useApp, useClient } from "../state.ts";
 
@@ -61,6 +62,12 @@ export function Player() {
     <div className="player">
       {video ? <Playing player={player} leave={leave} /> : <Before player={player} leave={leave} />}
       <Countdown player={player} />
+      {player.torrentNotice && (
+        // Without a picture there is nothing to stay for.
+        <TorrentNotice
+          cancel={video ? () => void attempt(client.dismissTorrentNotice()) : leave}
+        />
+      )}
     </div>
   );
 }
@@ -162,7 +169,9 @@ function Before({ player, leave }: { player: PlayerSnapshot; leave: () => void }
               : phase === "choosing" ? "Finding the best source" : "Opening the video"}
           </h2>
           {again && <p>Attempt {player.attempt} of {player.maxAttempts}</p>}
+          {player.torrent && player.torrent.peers > 0 && <p className="hidden">Peers found</p>}
         </div>
+        {player.torrent && <p className="dim">{peersName(player.torrent)}</p>}
         <div className="actions">{cancel}</div>
       </>
     );
@@ -293,6 +302,7 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
                 Started in {(player.timing.firstFrameMs / 1000).toFixed(1)} s
               </span>
             )}
+            {player.torrent && <span className="dim">{activityName(player.torrent)}</span>}
             <button type="button" onClick={() => setSourcesOpen(false)}>Close</button>
           </div>
           <SourceList

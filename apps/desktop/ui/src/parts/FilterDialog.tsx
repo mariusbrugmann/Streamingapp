@@ -1,9 +1,11 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Filters, HdrRule, ReleaseType, StreamSession } from "@app/client";
 import { LANGUAGE_CODES, languageName, linesName } from "../format.ts";
 import { attempt, useApp, useClient } from "../state.ts";
 import { Choice } from "./Choice.tsx";
 import { Dialog } from "./Dialog.tsx";
+import { Field } from "./Field.tsx";
+import { TorrentSettings } from "./TorrentSettings.tsx";
 
 /** Typing is over when this much time has passed. */
 const TYPING_MS = 300;
@@ -192,6 +194,7 @@ export function FilterDialog({ session, close }: { session: StreamSession; close
           />
         )}
       </Field>
+      <TorrentSettings />
       <div className="actions foot">
         <span role="status">{hiddenText(hiddenCount, streams.length)}</span>
         <button
@@ -214,25 +217,6 @@ function hiddenText(hidden: number, all: number): string {
   if (!hidden) return `None of the ${all} sources is hidden.`;
   if (hidden === all) return `All ${all} sources are hidden.`;
   return `${hidden} of ${all} sources ${hidden === 1 ? "is" : "are"} hidden.`;
-}
-
-type About = { id: string; "aria-invalid": boolean; "aria-describedby": string | undefined };
-
-function Field({ label, unit, problem, children }: {
-  label: string;
-  unit?: string;
-  problem?: string;
-  children: (about: About) => ReactNode;
-}) {
-  const id = useId();
-  const describedBy = problem ? `${id}-problem` : undefined;
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}{unit && <span className="dim"> in {unit}</span>}</label>
-      {children({ id, "aria-invalid": !!problem, "aria-describedby": describedBy })}
-      {problem && <p id={describedBy} className="bad">{problem}</p>}
-    </div>
-  );
 }
 
 function Hide({ name, on, flip }: { name: string; on: boolean; flip: () => void }) {

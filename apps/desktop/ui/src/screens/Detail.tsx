@@ -210,18 +210,23 @@ function Play({ session, video, resumeMs, play }: {
   const [quality, setQuality] = useKept<Quality>("quality", "auto");
   const [starting, setStarting] = useState(false);
   const picked = session?.streams.find((s) => s.streamId === session.pickedStreamId);
+  const useTorrents = useApp((s) => s.settings.torrents.useTorrents);
+  /** Then pressing Play asks whether they may be used. */
+  const mayAsk = useTorrents === "ask" && !!session?.streams.some(
+    (s) => s.kind === "torrent" && !s.hiddenBy && !s.unsupportedReason);
   const finding = !session || session.phase === "fetching";
   const day = releaseDay(video?.released ?? null);
 
   let note = "Finding sources";
   if (picked) note = picked.reasons.join(", ");
+  else if (!finding && mayAsk) note = "Only torrents were found.";
   else if (!finding) {
     const { streams, hiddenCount } = session;
     note = !streams.length ? "There is nothing to play."
       : hiddenCount === streams.length ? "Every source is hidden."
       : "None of these sources can be played.";
   }
-  const disabled = !session || (!finding && !picked);
+  const disabled = !session || (!finding && !picked && !mayAsk);
   const start = (fromStart: boolean) => {
     setStarting(true);
     setTimeout(() => setStarting(false), 1000);

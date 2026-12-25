@@ -1,4 +1,4 @@
-import type { Quality, StreamItem, Track, Warning } from "@app/client";
+import type { Quality, StreamItem, TorrentActivity, Track, Warning } from "@app/client";
 
 const KINDS: Record<string, string> = {
   movie: "Movies", series: "Series", channel: "Channels", tv: "TV", anime: "Anime",
@@ -121,4 +121,19 @@ export function clock(ms: number): string {
   const hours = Math.floor(seconds / 3600);
   const rest = `${Math.floor(seconds / 60) % 60}:${two(seconds % 60)}`;
   return hours ? `${hours}:${rest.padStart(5, "0")}` : rest;
+}
+
+/** In bytes per second. */
+function speed(bps: number): string {
+  return bps >= 1e6 ? `${(bps / 1e6).toFixed(1)} MB/s` : `${Math.round(bps / 1000)} kB/s`;
+}
+
+export function peersName({ peers, downloadBps }: TorrentActivity): string {
+  if (!peers) return "Looking for peers";
+  return `${peers} ${peers === 1 ? "peer" : "peers"}, ${speed(downloadBps)}`;
+}
+
+export function activityName(activity: TorrentActivity): string {
+  if (!activity.peers) return peersName(activity);
+  return `${peersName(activity)} down, ${speed(activity.uploadBps)} up`;
 }
