@@ -201,8 +201,9 @@ try {
       await button(page, "Resume Test film").click();
       await picture(page);
       send();
-      await sleep(5000);
-      await moves(page, 2000);
+      // Shorter viewings do not change the place that is kept.
+      await sleep(33_000);
+      await wake(page);
       const place = await position(page);
       const pressed = Date.now();
       await page.keyboard.press("Escape");
@@ -214,7 +215,7 @@ try {
       console.log(`back after ${Date.now() - pressed} ms`);
       expect(Date.now() - pressed).toBeLessThan(60_000);
       await hasEverything(page);
-      expect(await position(page)).toBeGreaterThan(place - 5);
+      expect(await position(page)).toBeGreaterThan(place - 3);
       await page.keyboard.press("Escape");
       await settingsPage(page);
       await ready(about(page).getByText("0.1.1")).toBeVisible();
@@ -223,7 +224,8 @@ try {
       expect(menuEntries()).toHaveLength(1);
       powershell("-Command", `Start-Process '${addon.address.replace("http:", "stremio:")}'`);
       await ready(page.getByRole("dialog")).toBeVisible();
-      expect(app.running()).toBe(1);
+      // The second one ends a moment after it has passed the link on.
+      await ready.poll(() => app.running()).toBe(1);
       app.look("updated");
     });
   } else install(setup);

@@ -45,7 +45,9 @@ async function start(page, addon, n) {
   await watchFor(page, `Source of ${id}`);
   await goTo(page, `/title/movie/${id}`);
   await ready(button(page, "Play")).toBeEnabled();
-  const shown = await page.evaluate(() => window.seenAt) - addon.answered[id];
+  const [seen, answered] = [await page.evaluate(() => window.seenAt), addon.answered[id]];
+  if (!seen || !answered) throw new Error(`${id}: seen at ${seen}, answered at ${answered}`);
+  const shown = seen - answered;
   await sleep(PAGE_OPEN_MS);
   await button(page, "Play").click();
   await picture(page);
@@ -91,7 +93,6 @@ export async function comparisonAgrees(page, program, out) {
     const link = () => said.find((line) => line.includes("/manifest.json"));
     await ready.poll(link).toBeTruthy();
     await ready.poll(() => clicks.length, { timeout: 20_000 }).toBe(1);
-    await page.getByRole("link", { name: "Addons", exact: true }).click();
     await installAddon(page, link().trim(), "Start times");
     compare.stdin.write("This app\n1.0\n");
 

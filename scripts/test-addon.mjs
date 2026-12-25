@@ -256,7 +256,7 @@ export async function startAddon(port = 7123, seed) {
     hangs: false,
     /** To the films that measure, in milliseconds. */
     latency: 100,
-    /** When the sources of each of them had been sent, by `Date.now()`. */
+    /** When it began to send the sources of each of them, by `Date.now()`. */
     answered: {},
     /** The best-looking source is a version of one minute. */
     offersShort: false,
@@ -275,7 +275,8 @@ export async function startAddon(port = 7123, seed) {
     if (film) {
       await sleep(addon.latency);
       if (part === "video") return sendFromAfar(request, response, videos["1080.mkv"]);
-      if (part === "stream") response.once("finish", () => (addon.answered[film] = Date.now()));
+      // Not when it is done: the app can hang up before Windows says so.
+      if (part === "stream") addon.answered[film] = Date.now();
       const url = `${origin}/${KEY}/video/${film}.mkv`;
       response.writeHead(200, { "Content-Type": "application/json" });
       return response.end(JSON.stringify(part === "meta"

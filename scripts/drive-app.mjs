@@ -61,7 +61,7 @@ export async function settingsPage(page) {
 }
 
 export async function installAddon(page, address, name = "Test addon") {
-  await page.getByRole("link", { name: "Install an addon" }).click();
+  await page.getByRole("link", { name: "Addons", exact: true }).click();
   await button(page, "Install an addon").click();
   await page.getByRole("textbox", { name: /link/ }).fill(address);
   await button(page, "Check").click();
