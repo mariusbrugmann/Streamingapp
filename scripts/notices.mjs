@@ -5,7 +5,10 @@
 // Needs cargo-about. Anything without a licence text stops it.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const BETWEEN = "\n\n----\n\n";
@@ -86,10 +89,15 @@ if (process.argv[1] === import.meta.filename) {
   const root = join(import.meta.dirname, "..");
   const run = (command, args) =>
     execFileSync(command, args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 });
-  const about = JSON.parse(run("cargo", [
-    "about", "generate", "--format", "json", "--locked", "--fail",
+  // A file, because in PowerShell it refuses to write anywhere else.
+  const folder = mkdtempSync(join(tmpdir(), "notices-"));
+  const file = join(folder, "about.json");
+  run("cargo", [
+    "about", "generate", "--format", "json", "--locked", "--fail", "--output-file", file,
     "--manifest-path", "apps/desktop/src-tauri/Cargo.toml",
-  ]));
+  ]);
+  const about = JSON.parse(read(file));
+  rmSync(folder, { recursive: true });
   const { packages: own } = JSON.parse(
     run("cargo", ["metadata", "--format-version", "1", "--no-deps", "--locked"]));
   const notices = [
