@@ -23,6 +23,8 @@ const DIRECT_MS: u32 = 2400;
 const HEALTHY_TORRENT_MS: u32 = 8000;
 const OTHER_TORRENT_MS: u32 = 20_000;
 const HEALTHY_SEEDERS: u32 = 20;
+/// A tested torrent with fewer than this counts as slow, however soon it answered.
+const FEW_PEERS: u32 = 5;
 /// Lowest believable bitrate for each resolution, in Mbps.
 const LOWEST_MBPS: [(u16, f64); 6] = [
     (2160, 8.0),
@@ -138,7 +140,37 @@ pub enum Probe {
     Ok {
         ms: u32,
     },
+    /// Nothing within the limit. It may still play, only later.
+    NoAnswer,
     Failed,
+}
+
+/// What a test says about a source, the same for links and torrents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    NotTested,
+    Testing,
+    Fast,
+    Slow,
+    NoAnswer,
+    Dead,
+}
+
+pub fn health(c: &Candidate) -> Health {
+    match c.probe {
+        Probe::None => Health::NotTested,
+        Probe::Running => Health::Testing,
+        Probe::Ok { .. } if starts_fast(c) => Health::Fast,
+        Probe::Ok { .. } => Health::Slow,
+        Probe::NoAnswer => Health::NoAnswer,
+        Probe::Failed => Health::Dead,
+    }
+}
+
+fn starts_fast(c: &Candidate) -> bool {
+    // A few people can leave at any time.
+    let is_thin = matches!(c.probe, Probe::Ok { .. }) && c.peers.is_some_and(|n| n < FEW_PEERS);
+    c.probe != Probe::NoAnswer && !is_thin && estimate_start_ms(c).is_some_and(|ms| ms <= FAST_MS)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -154,6 +186,8 @@ pub struct Candidate {
     /// Whether at least one of the addons lets the app test its links.
     pub allow_probe: bool,
     pub probe: Probe,
+    /// How many people a test of the torrent found.
+    pub peers: Option<u32>,
     /// Recent time to first frame for this addon and host.
     pub history_ms: Option<u32>,
 }
@@ -171,7 +205,7 @@ pub struct Ranked {
 
 impl Ranked {
     pub fn is_fast(&self) -> bool {
-        self.start_ms.is_some_and(|ms| ms <= FAST_MS)
+        starts_fast(&self.candidate)
     }
 
     /// Whether the app may start it without the user choosing it.
@@ -372,8 +406,6 @@ fn reasons(r: &Ranked, ctx: &RankContext) -> Vec<String> {
     let quality = quality_name(r.candidate.facts.resolution);
     let mut reasons = Vec::new();
     match r.candidate.probe {
-        Probe::Ok { .. } => reasons.push("Link tested".to_owned()),
-        Probe::Failed => reasons.push("Link did not respond".to_owned()),
         Probe::None | Probe::Running if r.candidate.history_ms.is_some() => {
             reasons.push(if r.is_fast() {
                 "Usually starts fast".to_owned()
@@ -381,7 +413,7 @@ fn reasons(r: &Ranked, ctx: &RankContext) -> Vec<String> {
                 "Usually starts slowly".to_owned()
             });
         }
-        Probe::None | Probe::Running => {}
+        _ => {}
     }
     if looks_low_quality(r) {
         reasons.push(format!("{quality} looked low quality"));
@@ -418,7 +450,11 @@ fn sort_key(r: &Ranked, ctx: &RankContext) -> impl Ord + use<> {
         (
             r.hidden_by.is_some(),
             !r.playable,
-            c.probe == Probe::Failed,
+            match c.probe {
+                Probe::Failed => 2,
+                Probe::NoAnswer => 1,
+                _ => 0,
+            },
             matches!(c.stream.source, StreamSource::YouTube { .. }),
             misses_chosen_quality,
             !r.is_fast(),
@@ -488,6 +524,7 @@ mod tests {
             addon_order: 1,
             allow_probe: true,
             probe: Probe::None,
+            peers: None,
             history_ms: Some(history_ms),
         }
     }
@@ -744,6 +781,56 @@ mod tests {
         let mut ctx = context();
         ctx.filters.allow_torrents = true;
         assert_eq!(playable(&rank(all, &ctx)), 3);
+    }
+
+    fn tested(mut c: Candidate, probe: Probe, peers: Option<u32>) -> Candidate {
+        c.probe = probe;
+        c.peers = peers;
+        c
+    }
+
+    #[test]
+    fn health_follows_the_expected_start() {
+        let link = |probe| health(&tested(source("hd", 1080, 800), probe, None));
+        assert_eq!(link(Probe::None), Health::NotTested);
+        assert_eq!(link(Probe::Running), Health::Testing);
+        assert_eq!(link(Probe::Ok { ms: 2000 }), Health::Fast);
+        assert_eq!(link(Probe::Ok { ms: 2001 }), Health::Slow);
+        assert_eq!(link(Probe::NoAnswer), Health::NoAnswer);
+        assert_eq!(link(Probe::Failed), Health::Dead);
+        let swarm = |peers| health(&tested(torrent(None), Probe::Ok { ms: 900 }, Some(peers)));
+        assert_eq!(swarm(5), Health::Fast);
+        assert_eq!(swarm(4), Health::Slow);
+    }
+
+    #[test]
+    fn no_answer_ranks_between_untested_and_dead() {
+        let r = rank(
+            vec![
+                tested(source("dead", 1080, 100), Probe::Failed, None),
+                tested(source("silent", 1080, 100), Probe::NoAnswer, None),
+                source("untested", 480, 9000),
+            ],
+            &context(),
+        );
+        assert_eq!(order(&r), ["untested", "silent", "dead"]);
+        let may_start: Vec<_> = r.iter().map(Ranked::is_candidate).collect();
+        assert_eq!(may_start, [true, true, false]);
+        assert!(!r[1].is_fast(), "what it did before does not count now");
+    }
+
+    #[test]
+    fn a_tested_torrent_beats_a_slower_direct_link() {
+        let mut ctx = context();
+        ctx.filters.allow_torrents = true;
+        let all = |peers| {
+            vec![
+                tested(source("link", 1080, 800), Probe::Ok { ms: 1900 }, None),
+                tested(torrent(None), Probe::Ok { ms: 600 }, Some(peers)),
+            ]
+        };
+        assert_eq!(order(&rank(all(9), &ctx)), ["torrent", "link"]);
+        assert_eq!(order(&rank(all(2), &ctx)), ["link", "torrent"]);
     }
 
     #[test]

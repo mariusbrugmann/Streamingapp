@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import type { AddonProgress, StreamItem, StreamSession } from "@app/client";
-import { facts } from "../format.ts";
+import { facts, statusName } from "../format.ts";
 import { currentPlace, go, paths, replace } from "../router.ts";
 import { attempt, useApp, useClient } from "../state.ts";
 import { Choice } from "./Choice.tsx";
@@ -226,6 +226,8 @@ function Progress({ addon, retry }: { addon: AddonProgress; retry: () => void })
   );
 }
 
+const TONE: Partial<Record<StreamItem["status"], string>> = { fast: "good", dead: "bad" };
+
 function Source({ item, failure, picked, playing, choose }: {
   item: StreamItem;
   failure?: string;
@@ -244,11 +246,14 @@ function Source({ item, failure, picked, playing, choose }: {
       {!item.description && item.filename && <span className="text">{item.filename}</span>}
       <span className="why dim">
         {failure && <span className="bad">Did not play: {failure}</span>}
+        {(item.kind === "direct" || item.kind === "torrent") && (
+          <span className={TONE[item.status]}>{statusName(item)}</span>
+        )}
         {item.labelledCached && <span className="good">Ready at its host</span>}
         {[playing ? "Playing now" : picked && "Best pick",
           item.youtubeId && "Plays on YouTube",
           item.destination && `Opens ${item.destination} in your browser`, ...item.reasons.slice(1),
-          item.probe === "running" && "Testing the link", `From ${item.addonNames.join(", ")}`]
+          `From ${item.addonNames.join(", ")}`]
           .filter(Boolean).map((text, n) => <span key={n}>{text}</span>)}
       </span>
       {item.hiddenBy && <span className="bad">Hidden by: {item.hiddenBy}</span>}

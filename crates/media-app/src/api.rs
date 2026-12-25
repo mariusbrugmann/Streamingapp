@@ -1633,11 +1633,15 @@ pub enum StreamKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "api.ts")]
-pub enum ProbeState {
-    None,
-    Running,
-    Ok,
-    Failed,
+pub enum SourceStatus {
+    NotTested,
+    Testing,
+    /// Expected to start within 2.5 s.
+    Fast,
+    Slow,
+    /// Nothing came in time. It may still play.
+    NoAnswer,
+    Dead,
 }
 
 /// One source. Links in addon text are replaced, because they can be private.
@@ -1664,7 +1668,11 @@ pub struct StreamItem {
     pub seeders: Option<u32>,
     /// Whether the addon says a debrid service already has it.
     pub labelled_cached: Option<bool>,
-    pub probe: ProbeState,
+    pub status: SourceStatus,
+    /// How many people a test of the torrent found.
+    pub peers: Option<u32>,
+    /// How long a test of the torrent took until the video began to arrive.
+    pub first_piece_ms: Option<u32>,
     /// Why it stands where it stands.
     pub reasons: Vec<String>,
     /// The filter that hides it.

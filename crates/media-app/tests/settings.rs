@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use common::{Rig, play::*, rig, rig_in};
 use media_app::api::{
-    AppEvent, Command, ErrorCode, PlayerPhase, ProbeState, Settings, StreamSessionView,
+    AppEvent, Command, ErrorCode, PlayerPhase, Settings, SourceStatus, StreamSessionView,
     TorrentSettings, TorrentUse,
 };
 use media_core::{database::Database, player::PlayerEvent};
@@ -27,7 +27,7 @@ async fn play_uses_the_default_quality() {
     let _addon = library(&r).await;
     r.set(json!({"playback": {"quality": 720}})).await.unwrap();
     let id = open(&r, "movie", "m", None).await.session_id;
-    let tested = |s: &StreamSessionView| s.streams.iter().any(|s| s.probe == ProbeState::Ok);
+    let tested = |s: &StreamSessionView| s.streams.iter().any(|s| s.status == SourceStatus::Fast);
     session(&r, &id, tested).await;
     assert_eq!(*r.tested.lock().unwrap(), ["720p"]);
     r.play(&id).await;

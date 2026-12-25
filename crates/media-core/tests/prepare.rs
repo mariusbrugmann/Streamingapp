@@ -130,9 +130,20 @@ async fn the_only_link_can_be_played_although_its_test_failed() {
     let addons = vec![addon("p", Tier::Primary, &fake(10, streams(&["1080p"])))];
     let t = title_with(addons, prober, true);
     wait_ms(10_000).await;
-    assert_eq!(now(&t.session).streams[0].candidate.probe, Probe::Failed);
+    let probe = now(&t.session).streams[0].candidate.probe;
+    assert_eq!(probe, Probe::NoAnswer);
     assert_eq!(picked_name(&t.session), "1080p");
     assert_eq!(t.prober.calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_that_is_refused_is_dead() {
+    let prober = FakeProber::default();
+    prober.answer("1080p", 10, Err(FailReason::HttpStatus(404)));
+    let addons = vec![addon("p", Tier::Primary, &fake(10, streams(&["1080p"])))];
+    let t = title_with(addons, prober, true);
+    wait_ms(1000).await;
+    assert_eq!(now(&t.session).streams[0].candidate.probe, Probe::Failed);
 }
 
 #[tokio::test(start_paused = true)]

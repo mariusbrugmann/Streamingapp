@@ -307,8 +307,6 @@ label: string | null, artwork: string | null, };
 
 export type PosterShape = "poster" | "square" | "landscape";
 
-export type ProbeState = "none" | "running" | "ok" | "failed";
-
 /**
  * One addon setup.
  */
@@ -370,6 +368,8 @@ openStremioLinks: boolean,
  */
 lookForUpdates: boolean, };
 
+export type SourceStatus = "notTested" | "testing" | "fast" | "slow" | "noAnswer" | "dead";
+
 /**
  * Milliseconds since Play was pressed.
  */
@@ -396,7 +396,15 @@ languages: Array<string>, sizeBytes: number | null, bitrateMbps: number | null, 
 /**
  * Whether the addon says a debrid service already has it.
  */
-labelledCached: boolean | null, probe: ProbeState, 
+labelledCached: boolean | null, status: SourceStatus, 
+/**
+ * How many people a test of the torrent found.
+ */
+peers: number | null, 
+/**
+ * How long a test of the torrent took until the video began to arrive.
+ */
+firstPieceMs: number | null, 
 /**
  * Why it stands where it stands.
  */

@@ -1051,7 +1051,7 @@ function playable(source: Source): boolean {
 function rank(source: Source): number {
   const elsewhere = source.youtubeId || source.destination;
   const last = !playable(source) ? 10 : elsewhere ? 8 : 0;
-  return last + (source.probe === "failed" ? 5 : 0) - (source.resolution === 1080 ? 1 : 0);
+  return last + (source.status === "dead" ? 5 : 0) - (source.resolution === 1080 ? 1 : 0);
 }
 
 /** Only as strict as trying out the interface needs. */

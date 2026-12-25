@@ -387,6 +387,11 @@ const all = {
     asked: [ask("quick", "done", SOURCES.torrents())],
     sources: { phase: "complete", addons: ["done"] },
   },
+  "sources-status": {
+    about: "One source for every result of a test", route: MOVIE, torrents: { useTorrents: "on" },
+    asked: [ask("quick", "done", SOURCES.status())],
+    sources: { phase: "complete", addons: ["done"] },
+  },
   "torrents-off": {
     about: "Torrents are turned off", route: MOVIE, torrents: { useTorrents: "off" },
     sources: { phase: "complete", addons: ["done", "done"] },

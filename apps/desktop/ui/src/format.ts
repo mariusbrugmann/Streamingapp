@@ -77,6 +77,18 @@ export function facts(item: StreamItem): string[] {
   return list.filter((fact): fact is string => !!fact);
 }
 
+/** What a test of a source found, in words. */
+export function statusName({ status, peers }: StreamItem): string {
+  const name = STATUS[status];
+  if (peers === null || status === "testing") return name;
+  return `${name}, ${peers} ${peers === 1 ? "person has" : "people have"} it`;
+}
+
+const STATUS: Record<StreamItem["status"], string> = {
+  notTested: "Not tested", testing: "Testing", fast: "Fast", slow: "Slow",
+  noAnswer: "No answer yet", dead: "Does not work",
+};
+
 const RESOURCES: Record<string, string> = {
   catalog: "Lists of titles", meta: "Details", stream: "Sources", subtitles: "Subtitles",
   addon_catalog: "Lists of other addons",

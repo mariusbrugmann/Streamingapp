@@ -4,11 +4,11 @@ import {
 } from "./help.ts";
 
 const states: Partial<Record<ScenarioName, Shown>> = {
-  detail: { text: ["Paper Lanterns", "1h 52min", "Link tested"], action: /^Play/ },
+  detail: { text: ["Paper Lanterns", "1h 52min", /^Fast/], action: /^Play/ },
   "detail-series": { text: ["The Long Table", /March 1\d, 2021/], action: /^Play/ },
   "detail-loading": { text: "Loading details" },
   "detail-failed": {
-    text: ["Details about this title were not found.", "Link tested"], action: "Try again",
+    text: ["Details about this title were not found.", /^Fast/], action: "Try again",
   },
   "detail-unreleased": { text: [/Not released until .*2999/, "No sources found"] },
   "detail-no-date": { text: "Date unknown", action: /^Play/ },
@@ -26,6 +26,10 @@ const states: Partial<Record<ScenarioName, Shown>> = {
   "sources-none": { text: "No sources found" },
   "sources-all-failed": {
     text: ["No addon could be asked", "The addon replied with error 500."], action: /^Retry/,
+  },
+  "sources-status": {
+    text: ["Fast", "Fast, 12 people have it", "Slow, 1 person has it", "Testing", "Not tested",
+      "No answer yet, 0 people have it", "Does not work"],
   },
   "sources-unplayable": { text: "Usenet sources are not supported." },
 };

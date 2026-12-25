@@ -188,15 +188,16 @@ impl Shared {
         }
         let (done, running) = watch::channel(None);
         tests.insert(stream_id.to_owned(), Test::Running(running.clone()));
-        self.session.set_probe(stream_id, Probe::Running);
+        self.session.set_probe(stream_id, Probe::Running, None);
         let (shared, stream_id) = (self.clone(), stream_id.to_owned());
         self.tasks().spawn(async move {
             let result = shared.prober.probe(&url, &headers).await;
             let probe = match &result {
                 Ok(ok) => Probe::Ok { ms: ok.ms },
+                Err(FailReason::TimedOut) => Probe::NoAnswer,
                 Err(_) => Probe::Failed,
             };
-            shared.session.set_probe(&stream_id, probe);
+            shared.session.set_probe(&stream_id, probe, None);
             let outcome = result.as_ref().map(|_| ()).map_err(|reason| *reason);
             match result {
                 Ok(ok) => {
