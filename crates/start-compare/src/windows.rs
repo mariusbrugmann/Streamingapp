@@ -129,12 +129,12 @@ fn windows_version() -> String {
 fn measure(count: usize) -> (Vec<u32>, f32) {
     let screen = Screen::new();
     let (mut watch, mut starts) = (Watch::default(), Vec::new());
-    let (began, mut pressed, mut looks) = (Instant::now(), true, 0_u16);
+    let (began, mut pressed, mut looks) = (Instant::now(), false, 0_u16);
     let mut pace = 0.0;
     while starts.len() < count {
-        // Only the moment it goes down.
+        // The moment it is let go, which is when buttons act.
         let down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
-        let clicked = down && !pressed;
+        let clicked = pressed && !down;
         pressed = down;
         let now = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
         if let Some(start) = watch.sample(now, clicked, &screen.colours()) {
