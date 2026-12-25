@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import type { AddonItem } from "@app/client";
+import { useEffect, useId, useRef, useState } from "react";
+import type { AddonItem, MissingItem } from "@app/client";
 import { Choice } from "../parts/Choice.tsx";
 import { Confirm } from "../parts/Confirm.tsx";
 import { Dialog } from "../parts/Dialog.tsx";
@@ -11,6 +11,7 @@ import { attempt, useApp, useClient } from "../state.ts";
 export function Addons() {
   const client = useClient();
   const addons = useApp((s) => s.addons);
+  const missing = useApp((s) => s.profiles.find((p) => p.active)?.missing) ?? [];
   const [open, setOpen] = useState<"install" | { remove: AddonItem } | null>(null);
   const list = useRef<HTMLUListElement>(null);
   const [shown, setShown] = useState<string | null>(null);
@@ -48,19 +49,32 @@ export function Addons() {
   };
 
   const install = (
-    <button type="button" className="primary" onClick={() => setOpen("install")}>
-      Install an addon
-    </button>
+    <div className="actions">
+      <a className="button" href="#/profiles">Profiles</a>
+      <button type="button" className="primary" onClick={() => setOpen("install")}>
+        Install an addon
+      </button>
+    </div>
+  );
+  const empty = (below: boolean) => (
+    <Notice below={below} title="Nothing is installed yet" action={below ? null : install}>
+      Addons supply lists, details and videos. The app comes without any, so add the ones you
+      use by their link.
+    </Notice>
   );
   return (
     <>
-      {addons.length ? (
+      {addons.length || missing.length ? (
         <>
           <div className="heading">
             <h1>Addons</h1>
             {install}
           </div>
-          <p className="dim">Sources come from the main addons first, in this order.</p>
+          {addons.length > 0 && (
+            <p className="dim">Sources come from the main addons first, in this order.</p>
+          )}
+          {missing.length > 0 && <Missing items={missing} add={() => setOpen("install")} />}
+          {!addons.length && empty(true)}
           <ul className="addon-list" aria-label="Installed" ref={list}>
             {addons.map((addon, index) => (
               <li key={addon.installId} data-addon={addon.installId} tabIndex={-1}>
@@ -76,10 +90,7 @@ export function Addons() {
           </ul>
         </>
       ) : (
-        <Notice title="Nothing is installed yet" action={install}>
-          Addons supply lists, details and videos. The app comes without any, so add the ones you
-          use by their link.
-        </Notice>
+        empty(false)
       )}
       {open === "install" && (
         <InstallDialog
@@ -105,6 +116,44 @@ export function Addons() {
         </Confirm>
       )}
     </>
+  );
+}
+
+/** Addons whose links did not come with an imported profile. */
+function Missing({ items, add }: { items: MissingItem[]; add: () => void }) {
+  const client = useClient();
+  const dismiss = async ({ addonId }: MissingItem) => {
+    const at = items.findIndex((item) => item.addonId === addonId);
+    if (!(await attempt(client.forgetMissing(addonId)))) return;
+    // The button that was pressed is gone.
+    const left = document.querySelectorAll<HTMLElement>("[data-dismiss]");
+    (left[Math.min(at, left.length - 1)] ?? document.querySelector("main"))?.focus();
+  };
+  const id = useId();
+  return (
+    <section className="missing">
+      <h2 id={id}>To add again</h2>
+      <p className="dim">
+        The links of these addons did not come with the profile. Their settings return once you add
+        them.
+      </p>
+      <ul aria-labelledby={id}>
+        {items.map((item) => (
+          <li key={item.addonId}>
+            <span>{item.name}</span>
+            <button type="button" aria-label={`Add ${item.name}`} onClick={add}>Add</button>
+            <button
+              type="button"
+              data-dismiss
+              aria-label={`Dismiss ${item.name}`}
+              onClick={() => void dismiss(item)}
+            >
+              Dismiss
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

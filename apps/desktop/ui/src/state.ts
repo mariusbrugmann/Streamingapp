@@ -122,11 +122,12 @@ export function closeTitle(client: Client) {
   opened = null;
 }
 
-/** Sources that are already there are used again, for example after the player. */
+/** Sources of this profile that are already there are used again, for example after the player. */
 export function openTitle(
   client: Client, kind: string, id: string, videoId: string | null, name: string,
 ): Promise<string> {
-  const path = JSON.stringify([kind, id, videoId]);
+  const profile = client.state().profiles.find((p) => p.active)?.id;
+  const path = JSON.stringify([kind, id, videoId, profile]);
   if (opened?.path === path) return opened.session;
   closeTitle(client);
   const session = client.openStreamSession(kind, id, videoId, name).then((s) => s.sessionId);

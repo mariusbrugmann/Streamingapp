@@ -472,3 +472,28 @@ table { border-collapse: collapse; width: 100%; }
 caption { text-align: left; padding-bottom: 0.4rem; }
 th, td { text-align: left; padding: 0.35rem 1rem 0.35rem 0; border-bottom: 1px solid var(--line); }
 th { font-weight: 400; color: var(--dim); }
+
+/* Profiles */
+
+.profile-list { display: grid; gap: 0.6rem; max-width: 80rem; }
+.profile-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1.5rem;
+  padding: 0.9rem 1.2rem;
+  border-radius: 0.35rem;
+  background: var(--panel);
+}
+.profile-list > li:focus { outline: 3px solid var(--accent); }
+.missing { max-width: 80rem; margin: 1.2rem 0 1.6rem; display: grid; gap: 0.6rem; }
+.missing ul { display: grid; gap: 0.3rem; }
+.missing li { display: flex; align-items: center; gap: 0.4rem; }
+.missing li span { flex: 0 1 18rem; }
+dialog dt { flex-basis: 7rem; }
+/* The menu in the top bar opens downwards. */
+.top .menu { margin-left: auto; }
+.top .menu + select { margin-left: 0; }
+.top .menu > button { white-space: nowrap; }
+.top [role="menu"] { bottom: auto; top: calc(100% + 0.6rem); z-index: 5; width: max-content; }

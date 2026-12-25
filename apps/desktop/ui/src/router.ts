@@ -1,11 +1,13 @@
 import { useSyncExternalStore } from "react";
 
 export type Route =
-  | { page: "home" | "library" | "addons" | "settings" | "player" }
+  | { page: "home" | "library" | "addons" | "profiles" | "settings" | "player" }
   | { page: "discover"; installId?: string; kind?: string; id?: string }
   | { page: "search"; text: string }
   | { page: "title"; kind: string; id: string; videoId: string | null }
   | { page: "youtube"; id: string; name: string };
+
+const PLAIN = ["library", "addons", "profiles", "settings", "player"] as const;
 
 /** One step in the browser's history. Replacing the address keeps the key. */
 export type Place = {
@@ -45,10 +47,7 @@ function parse(path: string): Route {
   if (page === "title" && a && b) return { page, kind: a, id: b, videoId: c || null };
   // It becomes part of an address.
   if (page === "youtube" && /^[\w-]{11}$/.test(a ?? "")) return { page, id: a!, name: b ?? "" };
-  if (page === "library" || page === "addons" || page === "settings" || page === "player") {
-    return { page };
-  }
-  return { page: "home" };
+  return { page: PLAIN.find((plain) => plain === page) ?? "home" };
 }
 
 const currentPath = () => location.hash.slice(1) || "/";

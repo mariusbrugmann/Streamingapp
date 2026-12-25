@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { InstallDialog } from "./parts/InstallDialog.tsx";
+import { Menu } from "./parts/Menu.tsx";
 import { Notice } from "./parts/Notice.tsx";
 import { moveWithArrows } from "./parts/arrows.ts";
 import { useRestoredPage } from "./restore.ts";
@@ -10,6 +11,7 @@ import { Discover } from "./screens/Discover.tsx";
 import { Home } from "./screens/Home.tsx";
 import { Library } from "./screens/Library.tsx";
 import { Player } from "./screens/Player.tsx";
+import { Profiles } from "./screens/Profiles.tsx";
 import { Search } from "./screens/Search.tsx";
 import { Settings } from "./screens/Settings.tsx";
 import { YouTube } from "./screens/YouTube.tsx";
@@ -28,6 +30,7 @@ export function App({ extra }: {
   const { route } = place;
   const ready = useApp((s) => s.ready);
   const startError = useApp((s) => s.startError);
+  const profile = useApp((s) => s.profiles.find((p) => p.active)?.id);
   const page = useRef<HTMLElement>(null);
   useRestoredPage(page);
 
@@ -51,15 +54,19 @@ export function App({ extra }: {
             <Link to="/" now={route.page === "home"}>Home</Link>
             <Link to="/discover" now={route.page === "discover"}>Discover</Link>
             <Link to="/library" now={route.page === "library"}>Library</Link>
-            <Link to="/addons" now={route.page === "addons"}>Addons</Link>
+            <Link to="/addons" now={route.page === "addons" || route.page === "profiles"}>Addons</Link>
             <Link to="/settings" now={route.page === "settings"}>Settings</Link>
           </nav>
           <SearchBox route={route} />
+          <ProfileMenu />
           {extra}
         </header>
       )}
       <main ref={page} tabIndex={-1} onKeyDown={moveWithArrows} className={route.page}>
-        {ready && <Screen key={place.key} route={route} />}
+        {ready && (
+          // A title belongs to the addons that were asked, so another profile opens it anew.
+          <Screen key={`${place.key}/${route.page === "title" ? profile : ""}`} route={route} />
+        )}
       </main>
       <Problem />
       {ready && !WATCHING.includes(route.page) && <ReceivedLink />}
@@ -75,6 +82,7 @@ function Screen({ route }: { route: Route }) {
     case "title": return <Detail {...route} />;
     case "library": return <Library />;
     case "addons": return <Addons />;
+    case "profiles": return <Profiles />;
     case "settings": return <Settings />;
     case "player": return <Player />;
     case "youtube": return <YouTube {...route} />;
@@ -84,6 +92,24 @@ function Screen({ route }: { route: Route }) {
 function Link({ to, now, children }: { to: string; now: boolean; children: ReactNode }) {
   return <a href={`#${to}`} aria-current={now ? "page" : undefined}>{children}</a>;
 }
+
+function ProfileMenu() {
+  const client = useClient();
+  const profiles = useApp((s) => s.profiles);
+  if (profiles.length < 2) return null;
+  return (
+    <Menu
+      label="Profile"
+      value={profiles.find((p) => p.active)?.name ?? ""}
+      groups={[{ items: profiles.map((p) => ({ key: p.id, name: p.name, chosen: p.active })) }]}
+      choose={(id) => void attempt(client.switchProfile(id))}
+      onOpen={nothing}
+    />
+  );
+}
+
+/** The top bar stays anyway. */
+const nothing = () => {};
 
 function SearchBox({ route }: { route: Route }) {
   const box = useRef<HTMLInputElement>(null);

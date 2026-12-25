@@ -142,6 +142,7 @@ export function mockTransport(name: ScenarioName): Transport {
     } catch {
       file = { name: "", addons: [] };
     }
+    if (scenario.refuseImport) throw fail("invalidValue", scenario.refuseImport);
     if (file?.kind !== "media-client-profile") {
       throw fail("invalidValue", "This file is not a profile from this app.");
     }

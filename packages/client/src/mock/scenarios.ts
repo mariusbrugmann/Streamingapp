@@ -58,6 +58,8 @@ export type Scenario = {
   torrents?: Partial<TorrentSettings>;
   /** The active one has `addons`. */
   profiles?: MockProfile[];
+  /** Said to every profile file. */
+  refuseImport?: string;
   /** Newest first. */
   starts?: RecentStart[];
   /** Opened in the browser. */
@@ -490,6 +492,29 @@ const all = {
   "settings-refused": {
     about: "Windows refuses a change", route: "/settings",
     refuse: "Windows did not let the app open these links.",
+  },
+
+  "profiles-many": {
+    about: "Several profiles", route: "/profiles", plans: NORMAL_ROWS,
+    profiles: [
+      { name: "Default", addons: ADDONS },
+      { name: "Kids", addons: ADDONS.filter((a) => a.installId === "quick") },
+      { name: "A profile with a rather long name for the weekend", addons: [] },
+    ],
+  },
+  "profiles-missing": {
+    about: "Addons whose links did not come along", route: "/addons", addons: [], catalogs: [],
+    plans: [],
+    profiles: [{
+      name: "Travel", addons: [],
+      missing: [
+        { addonId: "lost", name: "Lost Addon" }, { addonId: "other", name: "Other Addon" },
+      ],
+    }],
+  },
+  "import-bad": {
+    about: "Profile files are refused", route: "/profiles",
+    refuseImport: "This profile comes from a newer version of the app.",
   },
 
   addons: { about: "Some addons", route: "/addons" },
