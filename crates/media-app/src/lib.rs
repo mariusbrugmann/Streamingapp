@@ -12,6 +12,7 @@ mod era;
 mod journal;
 mod library;
 mod links;
+mod notices;
 mod player;
 mod privacy;
 mod profiles;
@@ -75,6 +76,8 @@ pub struct Services {
     /// Where files for the user go.
     pub downloads: Option<PathBuf>,
     pub about: About,
+    /// Made by `scripts/notices.mjs`.
+    pub notices: PathBuf,
     pub links: Arc<dyn LinkRegistration>,
     pub updates: Arc<dyn Updates>,
 }
@@ -120,6 +123,7 @@ pub struct App {
     downloads: Option<PathBuf>,
     about: About,
     links: Arc<dyn LinkRegistration>,
+    notices: PathBuf,
     received_link: Mutex<Option<String>>,
     updater: Arc<Updater>,
     journal: Arc<Journal>,
@@ -236,6 +240,7 @@ impl App {
             downloads: services.downloads,
             about: services.about,
             links: services.links,
+            notices: services.notices,
             received_link: Mutex::default(),
             journal,
             database: services.database.clone(),
@@ -321,6 +326,7 @@ impl App {
                 self.updater.dismiss();
                 Ok(Reply::Done)
             }
+            Command::GetNotices => notices::read(&self.notices),
             Command::InspectAddon { text } => self.addons.inspect(&text).await,
             Command::InstallAddon { text } => self.addons.install(&text).await,
             Command::UpdateAddon { install_id, patch } => self.addons.update(&install_id, patch),

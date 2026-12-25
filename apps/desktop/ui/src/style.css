@@ -267,6 +267,9 @@ dt { flex: 0 0 5.5rem; color: var(--dim); }
 .toggle input { width: 1.2rem; height: 1.2rem; min-height: 0; accent-color: var(--accent); }
 summary { cursor: pointer; width: max-content; }
 details .choices { margin-top: 0.6rem; }
+.notices details { margin-top: 0.4rem; }
+.notices pre { max-height: 60vh; overflow: auto; white-space: pre-wrap; }
+.notices pre:focus-visible { outline: 3px solid var(--accent); }
 
 dialog {
   width: min(40rem, 90vw);

@@ -5,7 +5,7 @@ import type {
   UpdateState, Warning,
 } from "../generated/api.ts";
 import { idlePlayer, newSettings, noFilters } from "../store.ts";
-import { ADDONS, EPISODES, SOURCES, addon, details, series, title, titles } from "./data.ts";
+import { ADDONS, EPISODES, SOURCES, addon, details, notices, series, title, titles } from "./data.ts";
 import { Shelf } from "./shelf.ts";
 import {
   CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, REOPENING, scenarios, type MockProfile, type RowPlan, type ScenarioName,
@@ -847,6 +847,12 @@ export function mockTransport(name: ScenarioName): Transport {
       case "dismissUpdate":
         setUpdate({ type: "none" });
         return done;
+      case "getNotices":
+        if (scenario.noticesMissing) {
+          throw fail("notFound",
+            "The licences could not be read. They are also on the project's page.");
+        }
+        return { type: "notices", items: notices };
       case "exportLog":
         await wait(200);
         return { type: "savedFile", name: savedName("Player log", "txt") };

@@ -1,6 +1,6 @@
 import type {
-  AddonChange, AddonItem, AppError, AppEvent, Command, ConfigTarget, Filters, Inspection, Meta,
-  ImportedAddon, LinkTarget, Quality, RecentStart, Reply, Settings, StreamSession,
+  AddonChange, AddonItem, AppError, AppEvent, Command, ConfigTarget, Filters, ImportedAddon,
+  Inspection, LinkTarget, Meta, Notice, Quality, RecentStart, Reply, Settings, StreamSession,
 } from "./generated/api.ts";
 import { Store, titleKey, type RowSet, type State } from "./store.ts";
 
@@ -93,6 +93,8 @@ export interface Client {
   /** Downloads it and closes the app. A failure is in the state. */
   installUpdate(): Promise<void>;
   dismissUpdate(): Promise<void>;
+  /** The licences of everything the app contains. */
+  getNotices(): Promise<Notice[]>;
 
   /** Shows what an addon offers without saving anything. */
   inspectAddon(text: string): Promise<Inspection>;
@@ -252,6 +254,7 @@ export function createClient(transport: Transport): Client {
     checkForUpdate: () => done({ type: "checkForUpdate" }),
     installUpdate: () => done({ type: "installUpdate" }),
     dismissUpdate: () => done({ type: "dismissUpdate" }),
+    getNotices: async () => (await send({ type: "getNotices" }, "notices")).items,
     exportLog: async () => (await send({ type: "exportLog" }, "savedFile")).name,
 
     inspectAddon: async (text) =>

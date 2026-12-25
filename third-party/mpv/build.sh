@@ -74,8 +74,9 @@ prefer_static = true
 prefix = '$prefix'
 libdir = 'lib'
 [binaries]
-c = '$target-gcc-posix'
-cpp = '$target-g++-posix'
+# Meson looks for libiconv only where the compiler itself does.
+c = ['$target-gcc-posix', '-B$prefix/lib/']
+cpp = ['$target-g++-posix', '-B$prefix/lib/']
 ar = '$target-gcc-ar-posix'
 nm = '$target-nm'
 strip = '$target-strip'

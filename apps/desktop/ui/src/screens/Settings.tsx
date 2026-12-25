@@ -352,6 +352,7 @@ function About() {
         <div><dt>Player</dt><dd>{playerVersion}</dd></div>
         <div><dt>Licence</dt><dd>GPL-3.0-or-later. You may use, study, share and change the app.</dd></div>
       </dl>
+      <p><a href="#/notices">Licences of everything inside</a></p>
       <button
         type="button"
         onClick={() => void attempt(client.openLink({ type: "sourceCode" }))}

@@ -132,6 +132,7 @@ async fn search_to_first_frame() {
         downloads: None,
         links: Arc::new(NoLinks),
         updates: Arc::new(NoUpdates),
+        notices: "notices.json".into(),
         about: About {
             version: String::new(),
             player_version: String::new(),

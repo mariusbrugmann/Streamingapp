@@ -10,7 +10,8 @@
     "homepage": "https://github.com/mariusbrugmann/Streamingapp",
     "resources": {
       "../../../vendor/mpv/libmpv-2.dll": "libmpv-2.dll",
-      "../../../LICENSE": "LICENSE.txt"
+      "../../../LICENSE": "LICENSE.txt",
+      "../../../notices.json": "notices.json"
     },
     "windows": {
       "webviewInstallMode": {

@@ -185,6 +185,11 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
     let updater = Arc::new(Updater::new(app.clone()));
     let services = Services {
         updates: updater.clone(),
+        notices: app
+            .path()
+            .resource_dir()
+            .unwrap_or_default()
+            .join("notices.json"),
         database,
         secrets: Arc::new(DpapiSecretBox),
         player: player.clone(),

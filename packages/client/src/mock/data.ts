@@ -1,5 +1,5 @@
 import type {
-  AddonItem, CatalogInfo, Meta, MetaPreview, PosterShape, StreamItem, Video,
+  AddonItem, CatalogInfo, Meta, MetaPreview, Notice, PosterShape, StreamItem, Video,
 } from "../generated/api.ts";
 
 /** Invented titles only. */
@@ -181,3 +181,11 @@ export const SOURCES: Record<
     }),
   ],
 };
+
+export const notices: Notice[] = ["Alder", "Birch", "Cedar"].map((name, index) => ({
+  name,
+  version: `${index + 1}.0`,
+  licence: "MIT",
+  address: `https://${name.toLowerCase()}.example`,
+  text: `Copyright the authors of ${name}\n\n${"Permission is granted to anyone. ".repeat(40)}`,
+}));

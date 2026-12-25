@@ -3,8 +3,8 @@
 //   node scripts/smoke-installer.mjs setup.exe path\to\streamingapp.exe screenshots [updates]
 //
 // The second is a copy that was only unzipped. `updates` is a folder with old.exe and new.exe,
-// installers of 0.1.0 and 0.1.1 that ask this test for updates, and new.exe.sig and
-// other.sig, signed with the key they trust and with another one.
+// installers of 0.1.0 and 0.1.1 that ask this test for updates, and test.sig and
+// other.sig, made for new.exe with the key they trust and with another one.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -112,7 +112,7 @@ try {
 
   await step("installs for this user only", async () => {
     install(setup);
-    for (const name of [app.exe, "libmpv-2.dll", "LICENSE.txt", "uninstall.exe"]) {
+    for (const name of [app.exe, "libmpv-2.dll", "LICENSE.txt", "notices.json", "uninstall.exe"]) {
       expect(existsSync(join(FOLDER, name)), name).toBe(true);
     }
     expect(menuEntries()).toHaveLength(1);
@@ -123,6 +123,12 @@ try {
     page = await app.launch();
     await hasEverything(page);
     app.look("installed");
+    await page.keyboard.press("Escape");
+    await settingsPage(page);
+    await page.getByRole("link", { name: /^Licences/ }).click();
+    await page.getByText(/^FFmpeg /).click();
+    await ready(page.getByRole("region", { name: "Licence of FFmpeg" }))
+      .toContainText("GNU GENERAL PUBLIC LICENSE");
   });
 
   await step("installing again closes the running app, and works", async () => {
@@ -155,7 +161,7 @@ try {
     };
 
     await step("an older version is not offered", async () => {
-      offer("0.0.9", text("new.exe.sig"), file("new.exe"));
+      offer("0.0.9", text("test.sig"), file("new.exe"));
       await started();
       await ready(about(page).getByRole("status")).toHaveText("This is the newest version.");
       expect(await bar(page).getByRole("button").count()).toBe(0);
@@ -164,8 +170,8 @@ try {
     const cut = file("new.exe");
     const refused = [
       ["signed with another key", "0.1.1", text("other.sig"), file("new.exe")],
-      ["cut in half", "0.1.1", text("new.exe.sig"), cut.subarray(0, cut.length / 2)],
-      ["signed as another version", "0.1.2", text("new.exe.sig"), file("new.exe")],
+      ["cut in half", "0.1.1", text("test.sig"), cut.subarray(0, cut.length / 2)],
+      ["signed as another version", "0.1.2", text("test.sig"), file("new.exe")],
     ];
     for (const [what, ...offered] of refused) {
       await step(`refuses a file ${what}`, async () => {
@@ -180,7 +186,7 @@ try {
     }
 
     await step("updates during a film within a minute, and keeps everything", async () => {
-      offer("0.1.1", text("new.exe.sig"), file("new.exe"));
+      offer("0.1.1", text("test.sig"), file("new.exe"));
       await check(page);
       await expect(bar(page).getByRole("status")).toHaveText("Version 0.1.1 is available");
       app.look("update");

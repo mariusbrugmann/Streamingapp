@@ -66,6 +66,7 @@ export type Scenario = {
   receivedLink?: string;
   settings?: Partial<Settings>;
   /** The newest version of the app. `fails` is said to the first download. */
+  noticesMissing?: true;
   newVersion?: { version: string; notes: string; fails?: string };
   /** Said to every change of the settings. */
   refuse?: string;
@@ -496,6 +497,9 @@ const all = {
     newVersion: {
       version: "0.2.0", notes: "Films start faster.\n\n<b>Fixed</b>: subtitles stay after a jump.",
     },
+  },
+  "notices-missing": {
+    about: "The list of licences is missing", route: "/notices", noticesMissing: true,
   },
   "update-refused": {
     about: "A new version that cannot be verified", route: "/", plans: NORMAL_ROWS,

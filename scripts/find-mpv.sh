@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # The content alone, whatever Git does to line ends on Windows.
-key=$(git ls-files -s third-party/mpv | git hash-object --stdin | cut -c1-16)
+key=$(git ls-files -s third-party/mpv/{build.sh,sources.txt} | git hash-object --stdin | cut -c1-16)
 run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=libmpv-$key&per_page=100" \
     -q "[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id // empty")
 echo "key=$key" | tee -a "$GITHUB_OUTPUT"

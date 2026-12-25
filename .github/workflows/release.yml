@@ -1,0 +1,149 @@
+# Makes a draft of a release from a tag. Only the owner publishes it: see docs/releasing.md.
+# Without a tag it is a trial: the same files, signed with a key made for it, and no draft.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+    # A trial, whenever something about releasing changes. Tags ignore this list.
+    branches: ["**"]
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release-files.mjs
+      - scripts/sign-release.sh
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  allowed:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - if: github.ref_type == 'tag'
+        run: node scripts/release-files.mjs check "$GITHUB_REF_NAME"
+      - id: version
+        run: echo "version=$(node scripts/release-files.mjs version)" >> "$GITHUB_OUTPUT"
+  mpv:
+    needs: allowed
+    uses: ./.github/workflows/mpv.yml
+  # Runs the code of every package the app uses, so it knows no secret and cannot write.
+  # Without a cache, which another workflow could have filled.
+  build:
+    needs: [allowed, mpv]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: rustup toolchain install 1.97 --profile minimal && rustup default 1.97
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: libmpv-${{ needs.mpv.outputs.key }}
+          run-id: ${{ needs.mpv.outputs.run }}
+          github-token: ${{ github.token }}
+          path: vendor/mpv
+      - run: ./scripts/import-mpv.ps1
+      - name: Build the interface
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit 1 }
+          npm run build
+      - run: ./scripts/make-notices.ps1
+      - name: Build the app
+        run: |
+          $env:LIB = "$pwd\vendor\mpv;$env:LIB"
+          npm run installer
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --release -p torrent-engine --example seed
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory release, unzipped | Out-Null
+          Copy-Item target/release/bundle/nsis/*-setup.exe release
+          Copy-Item target/release/streamingapp.exe, vendor/mpv/libmpv-2.dll unzipped
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installer
+          path: release
+      # The very file that will be released.
+      - name: Build installers for the update test
+        run: ./scripts/build-test-updates.ps1 updates
+      - run: ./scripts/try-app.ps1 (Get-Item release/*-setup.exe)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: release-screenshots
+          path: screenshots
+          if-no-files-found: ignore
+  trial:
+    if: github.ref_type != 'tag'
+    needs: [allowed, mpv, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      # Only for signing, so no package gets to run its own scripts.
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: installer
+          path: release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mpv-source-${{ needs.mpv.outputs.key }}
+          run-id: ${{ needs.mpv.outputs.run }}
+          github-token: ${{ github.token }}
+          path: release
+      - name: Sign with a key that nobody trusts
+        run: |
+          npx tauri signer generate --ci -p trial -w "$RUNNER_TEMP/trial.key" > /dev/null
+          TAURI_SIGNING_PRIVATE_KEY=$(cat "$RUNNER_TEMP/trial.key") \
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD=trial scripts/sign-release.sh "$VERSION"
+        env:
+          VERSION: ${{ needs.allowed.outputs.version }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: trial-release
+          path: release
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [allowed, mpv, build]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      # Only for signing, so no package gets to run its own scripts.
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: installer
+          path: release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mpv-source-${{ needs.mpv.outputs.key }}
+          run-id: ${{ needs.mpv.outputs.run }}
+          github-token: ${{ github.token }}
+          path: release
+      - run: scripts/sign-release.sh "$VERSION" "docs/releases/$VERSION.md"
+        env:
+          VERSION: ${{ needs.allowed.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATE_KEY_PASSWORD }}
+      - run: >
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag
+          --title "$VERSION" --notes-file "docs/releases/$VERSION.md" release/*
+        env:
+          VERSION: ${{ needs.allowed.outputs.version }}
+          GH_TOKEN: ${{ github.token }}

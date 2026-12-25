@@ -21,7 +21,7 @@ jobs:
       key: ${{ steps.have.outputs.key }}
       run: ${{ steps.have.outputs.run || github.run_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Look for one that is built already
         id: have
         run: bash scripts/find-mpv.sh
@@ -43,13 +43,13 @@ jobs:
         run: |
           sudo unshare -n -- sudo -u "$USER" env "PATH=$PATH" third-party/mpv/build.sh build
           cat libmpv/build-details.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.have.outputs.run == ''
         with:
           name: libmpv-${{ steps.have.outputs.key }}
           path: libmpv
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.have.outputs.run == ''
         with:
           name: mpv-source-${{ steps.have.outputs.key }}

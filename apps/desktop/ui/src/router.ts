@@ -1,13 +1,13 @@
 import { useSyncExternalStore } from "react";
 
 export type Route =
-  | { page: "home" | "library" | "addons" | "profiles" | "settings" | "player" }
+  | { page: "home" | "library" | "addons" | "profiles" | "settings" | "notices" | "player" }
   | { page: "discover"; installId?: string; kind?: string; id?: string }
   | { page: "search"; text: string }
   | { page: "title"; kind: string; id: string; videoId: string | null }
   | { page: "youtube"; id: string; name: string };
 
-const PLAIN = ["library", "addons", "profiles", "settings", "player"] as const;
+const PLAIN = ["library", "addons", "profiles", "settings", "notices", "player"] as const;
 
 /** One step in the browser's history. Replacing the address keeps the key. */
 export type Place = {

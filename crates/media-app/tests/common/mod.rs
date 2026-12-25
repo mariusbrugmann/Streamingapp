@@ -277,6 +277,7 @@ pub fn rig_with(dir: Arc<TempDir>, updates: Arc<FakeUpdates>) -> Rig {
         downloads: Some(dir.path().join("downloads")),
         links: links.clone(),
         updates: updates.clone(),
+        notices: dir.path().join("notices.json"),
         about: About {
             version: "9.8.7".into(),
             player_version: "test player 6.5".into(),

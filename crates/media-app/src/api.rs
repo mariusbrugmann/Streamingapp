@@ -275,6 +275,8 @@ pub enum Command {
     InstallUpdate,
     /// The user does not want it now.
     DismissUpdate,
+    /// The licences of everything the app contains.
+    GetNotices,
     /// Starts collecting sources.
     OpenStreamSession {
         meta_kind: String,
@@ -450,6 +452,9 @@ pub enum Reply {
     },
     TitleState {
         state: TitleState,
+    },
+    Notices {
+        items: Vec<Notice>,
     },
     /// The name of the file in the Downloads folder.
     SavedFile {
@@ -645,6 +650,19 @@ pub struct AppSnapshot {
 pub struct About {
     pub version: String,
     pub player_version: String,
+}
+
+/// One part of the app that others made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct Notice {
+    pub name: String,
+    pub version: String,
+    pub licence: String,
+    pub address: String,
+    /// All that has to be passed on with it.
+    pub text: String,
 }
 
 /// What the user set for the whole app, whatever the profile.

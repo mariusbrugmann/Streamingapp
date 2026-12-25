@@ -77,7 +77,7 @@ name: string, inLibrary: boolean, } | { "type": "setWatched", metaKind: string, 
 /**
  * Used when no addon has details.
  */
-name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "updateSettings", settings: Settings, } | { "type": "answerTorrentNotice", accept: boolean, } | { "type": "dismissTorrentNotice" } | { "type": "clearTorrentData" } | { "type": "clearHistory" } | { "type": "clearTimings" } | { "type": "getRecentStarts" } | { "type": "deleteAllData" } | { "type": "exportLog" } | { "type": "dismissLink" } | { "type": "checkForUpdate" } | { "type": "installUpdate" } | { "type": "dismissUpdate" } | { "type": "openStreamSession", metaKind: string, metaId: string, 
+name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "updateSettings", settings: Settings, } | { "type": "answerTorrentNotice", accept: boolean, } | { "type": "dismissTorrentNotice" } | { "type": "clearTorrentData" } | { "type": "clearHistory" } | { "type": "clearTimings" } | { "type": "getRecentStarts" } | { "type": "deleteAllData" } | { "type": "exportLog" } | { "type": "dismissLink" } | { "type": "checkForUpdate" } | { "type": "installUpdate" } | { "type": "dismissUpdate" } | { "type": "getNotices" } | { "type": "openStreamSession", metaKind: string, metaId: string, 
 /**
  * Left out, the addon's suggestion or the first released episode is used.
  */
@@ -199,6 +199,15 @@ export type NextEpisode = { videoId: string, label: string,
  * Set while the countdown runs.
  */
 startsInMs: number | null, };
+
+/**
+ * One part of the app that others made.
+ */
+export type Notice = { name: string, version: string, licence: string, address: string, 
+/**
+ * All that has to be passed on with it.
+ */
+text: string, };
 
 export type PlaybackSettings = { 
 /**
@@ -322,7 +331,7 @@ export type Reply = { "type": "done" } | { "type": "snapshot", snapshot: AppSnap
 /**
  * Without titles that earlier pages held.
  */
-items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, } | { "type": "titleState", state: TitleState, } | { "type": "savedFile", name: string, } | { "type": "importPreview", name: string, addons: Array<ImportedAddon>, } | { "type": "recentStarts", starts: Array<RecentStart>, };
+items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, } | { "type": "titleState", state: TitleState, } | { "type": "notices", items: Array<Notice>, } | { "type": "savedFile", name: string, } | { "type": "importPreview", name: string, addons: Array<ImportedAddon>, } | { "type": "recentStarts", starts: Array<RecentStart>, };
 
 /**
  * What the user set for the whole app, whatever the profile.
