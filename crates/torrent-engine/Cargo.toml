@@ -12,13 +12,12 @@ publish.workspace = true
 anyhow = "1"
 async-trait = "0.1"
 getrandom = "0.4.4"
-http-body-util = { version = "0.1", features = ["channel"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls"] }
 media-core = { path = "../media-core" }
 tokio = { version = "1.55", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["rt"] }
 url = "2.5"
 
 [dev-dependencies]

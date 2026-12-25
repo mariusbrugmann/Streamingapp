@@ -12,6 +12,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/mariusbrugmann/Streamingapp"
 publish = false
 
-# Without this, torrents do not start on a PC without IPv6. See PATCH.md there.
+# Two small corrections to the torrent library. See PATCH.md in each folder.
 [patch.crates-io]
+librqbit = { path = "vendor/librqbit" }
 librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }
