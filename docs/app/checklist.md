@@ -45,6 +45,16 @@ Settings and profiles:
 - [ ] 31. In **Settings**, let the app open `stremio://` links. **Install** on an addon's page in your browser then opens the app, which asks before it installs anything. After you turn it off, the links no longer open the app.
 - [ ] 32. Last of all, **Delete all data** in **Settings**. The app is as empty as on its first start.
 
+Search, tests and updates:
+
+- [ ] 34. Search for a title that you saw deep in one of your addon's lists. It appears under **In your lists** while you type. Turn off your internet connection: it is still found.
+- [ ] 35. With torrents turned on, open the page of an openly licensed film that has one. Within a few seconds the torrent says **Fast**, **Slow** or **No answer yet**, and how many people have it. Note how long **Play** then takes.
+- [ ] 36. Play a title that has both a link and a torrent, and turn off your internet connection for a minute. The app says what happens, and once you are back online it goes on from the same place, from the same or another source.
+- [ ] 37. If you have a SOCKS5 proxy, set it up under **Settings**, **Torrents**. It says **It works**, and a torrent plays. With a wrong port, torrents do not play at all.
+- [ ] 38. Stop a torrent and wait ten seconds. The folder `%LOCALAPPDATA%\io.github.mariusbrugmann.streamingapp\cache\torrents` holds no large files.
+- [ ] 39. **Settings**, **Updates** shows the versions of the app, the player and the torrent engine. Until there is a first release with an update key, it says that this copy cannot update itself.
+- [ ] 40. Once there are two releases: the older one offers the newer, downloads it while a film plays, and installs only after **Restart and install**. Your place in the film is kept.
+
 Comparing with Stremio (from the folder `start-compare`, on the same PC and connection):
 
 - [ ] 33. Run `start-compare.exe`; Windows may warn as before. Install the link it shows in this app and in Stremio. Move its window to another screen or minimise it, and make the app as large as it gets. For each of the 30 films, open its page, wait two seconds, and click what starts it: **Play** here, the source in Stremio. Go back once the pink picture shows. Do the same in the second app, and send the file `comparison.txt` that appears next to the program. If Stremio refuses the link, say so instead.
