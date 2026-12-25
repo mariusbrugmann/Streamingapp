@@ -130,6 +130,10 @@ pub enum Command {
     OpenConfiguration {
         target: ConfigTarget,
     },
+    /// Opens a page in the browser. Its address stays on this side.
+    OpenLink {
+        target: LinkTarget,
+    },
     RefreshAddon {
         install_id: String,
     },
@@ -298,6 +302,32 @@ pub enum Command {
 pub enum ConfigTarget {
     Installed { install_id: String },
     Text { text: String },
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "api.ts")]
+pub enum LinkTarget {
+    /// A source of kind `external`.
+    Stream {
+        session_id: String,
+        stream_id: String,
+    },
+    /// One of the links in a title's details.
+    Details {
+        meta_kind: String,
+        meta_id: String,
+        index: usize,
+    },
+    Youtube {
+        id: String,
+    },
+    /// Where this app is made.
+    SourceCode,
 }
 
 /// Anything left out stays as it is.
@@ -1090,6 +1120,8 @@ pub struct Meta {
 pub struct MetaLink {
     pub name: String,
     pub category: String,
+    /// The site it opens. Without one it cannot be opened.
+    pub destination: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -1279,6 +1311,10 @@ pub struct StreamItem {
     pub reasons: Vec<String>,
     /// The filter that hides it.
     pub hidden_by: Option<String>,
-    /// Set when it cannot be played.
+    /// Set when nothing can be done with it.
     pub unsupported_reason: Option<String>,
+    /// Set for kind `youtube`, which plays on YouTube's own page.
+    pub youtube_id: Option<String>,
+    /// Set for kind `external`: the site it opens in the browser.
+    pub destination: Option<String>,
 }

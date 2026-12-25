@@ -1,9 +1,11 @@
 import { useMemo, useRef, useState } from "react";
 import type { AddonProgress, StreamItem, StreamSession } from "@app/client";
 import { facts } from "../format.ts";
+import { currentPlace, go, paths, replace } from "../router.ts";
 import { attempt, useApp, useClient } from "../state.ts";
 import { Choice } from "./Choice.tsx";
 import { FilterDialog } from "./FilterDialog.tsx";
+import { LinkDialog, type WebLink } from "./LinkDialog.tsx";
 import { InstallLink } from "./Notice.tsx";
 import { report } from "./report.ts";
 
@@ -19,8 +21,17 @@ const compare: Record<Sort, (a: StreamItem, b: StreamItem) => number> = {
   addon: (a, b) => (a.addonNames[0] ?? "").localeCompare(b.addonNames[0] ?? ""),
 };
 
-export function SourceList({ session, play }: {
+/** Leaving YouTube's page always leads back to the title. */
+export function watchOnYouTube(id: string, name: string) {
+  const path = paths.youtube(id, name);
+  if (currentPlace().route.page === "player") replace(path);
+  else go(path);
+}
+
+export function SourceList({ session, name, play }: {
   session: StreamSession;
+  /** Of the title. */
+  name: string;
   play: (streamId: string) => void;
 }) {
   const client = useClient();
@@ -30,6 +41,7 @@ export function SourceList({ session, play }: {
   const [from, setFrom] = useState("");
   const [showHidden, setShowHidden] = useState(false);
   const [filtering, setFiltering] = useState(false);
+  const [link, setLink] = useState<WebLink | null>(null);
   const list = useRef<HTMLUListElement>(null);
 
   const all = useMemo(() => {
@@ -133,11 +145,18 @@ export function SourceList({ session, play }: {
             failure={failures.find((f) => f.streamId === item.streamId)?.message}
             picked={item.streamId === session.pickedStreamId}
             playing={item.streamId === playing}
-            play={() => play(item.streamId)}
+            choose={() => {
+              const { streamId, youtubeId, destination } = item;
+              if (youtubeId) return watchOnYouTube(youtubeId, name);
+              if (!destination) return play(streamId);
+              const { sessionId } = session;
+              setLink({ target: { type: "stream", sessionId, streamId }, site: destination });
+            }}
           />
         ))}
       </ul>
       {filtering && <FilterDialog session={session} close={() => setFiltering(false)} />}
+      {link && <LinkDialog link={link} close={() => setLink(null)} />}
     </section>
   );
 }
@@ -207,12 +226,12 @@ function Progress({ addon, retry }: { addon: AddonProgress; retry: () => void })
   );
 }
 
-function Source({ item, failure, picked, playing, play }: {
+function Source({ item, failure, picked, playing, choose }: {
   item: StreamItem;
   failure?: string;
   picked: boolean;
   playing: boolean;
-  play: () => void;
+  choose: () => void;
 }) {
   // Facts and reasons can change while someone is about to click, so each has one line.
   const about = (
@@ -226,7 +245,9 @@ function Source({ item, failure, picked, playing, play }: {
       <span className="why dim">
         {failure && <span className="bad">Did not play: {failure}</span>}
         {item.labelledCached && <span className="good">Ready at its host</span>}
-        {[playing ? "Playing now" : picked && "Best pick", ...item.reasons.slice(1),
+        {[playing ? "Playing now" : picked && "Best pick",
+          item.youtubeId && "Plays on YouTube",
+          item.destination && `Opens ${item.destination} in your browser`, ...item.reasons.slice(1),
           item.probe === "running" && "Testing the link", `From ${item.addonNames.join(", ")}`]
           .filter(Boolean).map((text, n) => <span key={n}>{text}</span>)}
       </span>
@@ -238,7 +259,11 @@ function Source({ item, failure, picked, playing, play }: {
     <li>
       {item.unsupportedReason
         ? <div className="source unplayable">{about}</div>
-        : <button type="button" className="source" onClick={play}>{about}</button>}
+        : (
+          <button type="button" className="source" data-focus={item.streamId} onClick={choose}>
+            {about}
+          </button>
+        )}
     </li>
   );
 }

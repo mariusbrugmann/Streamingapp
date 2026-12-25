@@ -4,7 +4,8 @@ export type Route =
   | { page: "home" | "library" | "addons" | "player" }
   | { page: "discover"; installId?: string; kind?: string; id?: string }
   | { page: "search"; text: string }
-  | { page: "title"; kind: string; id: string; videoId: string | null };
+  | { page: "title"; kind: string; id: string; videoId: string | null }
+  | { page: "youtube"; id: string; name: string };
 
 /** One step in the browser's history. Replacing the address keeps the key. */
 export type Place = {
@@ -23,6 +24,7 @@ export const paths = {
   title: (kind: string, id: string, videoId?: string | null) =>
     join("title", kind, id, ...(videoId ? [videoId] : [])),
   discover: (installId: string, kind: string, id: string) => join("discover", installId, kind, id),
+  youtube: (id: string, name: string) => join("youtube", id, name),
   search: (text: string) => (text ? join("search", text) : "/search"),
 };
 
@@ -41,6 +43,8 @@ function parse(path: string): Route {
   if (page === "discover") return { page, installId: a, kind: b, id: c };
   if (page === "search") return { page, text: a ?? "" };
   if (page === "title" && a && b) return { page, kind: a, id: b, videoId: c || null };
+  // It becomes part of an address.
+  if (page === "youtube" && /^[\w-]{11}$/.test(a ?? "")) return { page, id: a!, name: b ?? "" };
   if (page === "library" || page === "addons" || page === "player") return { page };
   return { page: "home" };
 }

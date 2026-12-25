@@ -307,6 +307,7 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
           </div>
           <SourceList
             session={session}
+            name={player.title?.name ?? ""}
             play={(streamId) => {
               setSourcesOpen(false);
               focusPage();

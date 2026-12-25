@@ -166,13 +166,13 @@ export function mockTransport(name: ScenarioName): Transport {
       throw fail("notFound", "Details about this title were not found.", true);
     }
     noDetails = false;
-    return { type: "meta", meta: details(preview(kind, id)) };
+    return { type: "meta", meta: { ...details(preview(kind, id)), ...scenario.more } };
   }
 
   const use = (): TorrentUse => settings.torrents.useTorrents;
   /** Whether Play may start it without a question. */
   const startable = (source: Source) =>
-    playable(source) && (source.kind !== "torrent" || use() === "on");
+    playable(source) && !source.youtubeId && !source.destination && (source.kind !== "torrent" || use() === "on");
 
   const sessions = new Map<string, StreamSession & { metaId: string; metaKind: string }>();
   let sessionCount = 0;
@@ -754,6 +754,7 @@ export function mockTransport(name: ScenarioName): Transport {
         addonsChanged();
         return done;
       case "openConfiguration":
+      case "openLink":
         return done;
       case "refreshAddon":
         await wait(600);
@@ -796,7 +797,8 @@ function playable(source: Source): boolean {
 }
 
 function rank(source: Source): number {
-  const last = playable(source) ? 0 : 10;
+  const elsewhere = source.youtubeId || source.destination;
+  const last = !playable(source) ? 10 : elsewhere ? 8 : 0;
   return last + (source.probe === "failed" ? 5 : 0) - (source.resolution === 1080 ? 1 : 0);
 }
 

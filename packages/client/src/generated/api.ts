@@ -55,7 +55,7 @@ export type CatalogRow = { rowId: string, installId: string, addonName: string, 
  */
 message: string | null, };
 
-export type Command = { "type": "getSnapshot" } | { "type": "inspectAddon", text: string, } | { "type": "installAddon", text: string, } | { "type": "updateAddon", installId: string, patch: AddonChange, } | { "type": "reorderAddons", installIds: Array<string>, } | { "type": "pinMetaAddon", installId: string | null, } | { "type": "openConfiguration", target: ConfigTarget, } | { "type": "refreshAddon", installId: string, } | { "type": "removeAddon", installId: string, } | { "type": "getHome", requestId: string, } | { "type": "getCatalog", installId: string, kind: string, id: string, genre: string | null, 
+export type Command = { "type": "getSnapshot" } | { "type": "inspectAddon", text: string, } | { "type": "installAddon", text: string, } | { "type": "updateAddon", installId: string, patch: AddonChange, } | { "type": "reorderAddons", installIds: Array<string>, } | { "type": "pinMetaAddon", installId: string | null, } | { "type": "openConfiguration", target: ConfigTarget, } | { "type": "openLink", target: LinkTarget, } | { "type": "refreshAddon", installId: string, } | { "type": "removeAddon", installId: string, } | { "type": "getHome", requestId: string, } | { "type": "getCatalog", installId: string, kind: string, id: string, genre: string | null, 
 /**
  * `nextSkip` of the page before, or 0.
  */
@@ -154,6 +154,8 @@ nextVideoId: string | null, nextLabel: string | null,
  */
 watch: WatchState | null, };
 
+export type LinkTarget = { "type": "stream", sessionId: string, streamId: string, } | { "type": "details", metaKind: string, metaId: string, index: number, } | { "type": "youtube", id: string, } | { "type": "sourceCode" };
+
 export type LoadStatus = "loading" | "ready" | "empty" | "error";
 
 export type Meta = { background: string | null, logo: string | null, runtime: string | null, cast: Array<string>, directors: Array<string>, country: string | null, language: string | null, awards: string | null, links: Array<MetaLink>, trailers: Array<Trailer>, videos: Array<Video>, defaultVideoId: string | null, sourceAddonId: string, id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
@@ -161,7 +163,11 @@ export type Meta = { background: string | null, logo: string | null, runtime: st
 /**
  * Without its address, which can contain the full address of an addon.
  */
-export type MetaLink = { name: string, category: string, };
+export type MetaLink = { name: string, category: string, 
+/**
+ * The site it opens. Without one it cannot be opened.
+ */
+destination: string | null, };
 
 export type MetaPreview = { id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
 
@@ -292,9 +298,17 @@ reasons: Array<string>,
  */
 hiddenBy: string | null, 
 /**
- * Set when it cannot be played.
+ * Set when nothing can be done with it.
  */
-unsupportedReason: string | null, };
+unsupportedReason: string | null, 
+/**
+ * Set for kind `youtube`, which plays on YouTube's own page.
+ */
+youtubeId: string | null, 
+/**
+ * Set for kind `external`: the site it opens in the browser.
+ */
+destination: string | null, };
 
 export type StreamKind = "direct" | "torrent" | "youtube" | "external" | "unsupported";
 

@@ -1,6 +1,6 @@
 import type {
   AddonChange, AddonItem, AppError, AppEvent, Command, ConfigTarget, Filters, Inspection, Meta,
-  Quality, Reply, Settings, StreamSession,
+  LinkTarget, Quality, Reply, Settings, StreamSession,
 } from "./generated/api.ts";
 import { Store, titleKey, type RowSet, type State } from "./store.ts";
 
@@ -83,6 +83,8 @@ export interface Client {
   reorderAddons(installIds: string[]): Promise<void>;
   pinMetaAddon(installId: string | null): Promise<void>;
   openConfiguration(target: ConfigTarget): Promise<void>;
+  /** In the browser. */
+  openLink(target: LinkTarget): Promise<void>;
   refreshAddon(installId: string): Promise<AddonItem>;
   removeAddon(installId: string): Promise<void>;
 }
@@ -215,6 +217,7 @@ export function createClient(transport: Transport): Client {
     reorderAddons: (installIds) => done({ type: "reorderAddons", installIds }),
     pinMetaAddon: (installId) => done({ type: "pinMetaAddon", installId }),
     openConfiguration: (target) => done({ type: "openConfiguration", target }),
+    openLink: (target) => done({ type: "openLink", target }),
     refreshAddon: (installId) => addon({ type: "refreshAddon", installId }),
     removeAddon: (installId) => done({ type: "removeAddon", installId }),
   };

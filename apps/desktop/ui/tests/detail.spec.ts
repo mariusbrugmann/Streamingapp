@@ -27,7 +27,7 @@ const states: Partial<Record<ScenarioName, Shown>> = {
   "sources-all-failed": {
     text: ["No addon could be asked", "The addon replied with error 500."], action: /^Retry/,
   },
-  "sources-unplayable": { text: "Not available in this version yet." },
+  "sources-unplayable": { text: "Usenet sources are not supported." },
 };
 
 for (const [name, shown] of Object.entries(states)) {

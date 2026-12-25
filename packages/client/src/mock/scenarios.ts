@@ -1,5 +1,5 @@
 import type {
-  AddonItem, AddonStatus, CatalogInfo, LoadStatus, MetaPreview, PlayerPhase, PlayerSnapshot,
+  AddonItem, AddonStatus, CatalogInfo, LoadStatus, Meta, MetaPreview, PlayerPhase, PlayerSnapshot,
   Filters, StreamItem, StreamPhase, TorrentSettings, Track,
 } from "../generated/api.ts";
 import { ADDONS, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
@@ -41,6 +41,8 @@ export type Scenario = {
   meta?: "never" | "error" | "gone";
   /** The title's own text, when it matters. */
   title?: MetaPreview;
+  /** Trailers, and pages about the title. */
+  more?: Pick<Meta, "trailers" | "links">;
   asked?: SourcePlan[];
   player?: Partial<PlayerSnapshot>;
   /** Titles in the library or watched before. */
@@ -333,6 +335,24 @@ const all = {
   "sources-unplayable": {
     about: "Only sources this version cannot play", route: MOVIE,
     asked: [ask("quick", "done", SOURCES.unplayable())],
+    sources: { phase: "complete", addons: ["done"] },
+  },
+
+  "sources-links": {
+    about: "Sources on YouTube and on web pages", route: MOVIE,
+    asked: [ask("quick", "done", SOURCES.links())],
+    more: {
+      trailers: [{ youtubeId: "bbbbbbbbbbb" }, { youtubeId: "ccccccccccc" }],
+      links: [
+        { name: "Ada Winterbourne link", category: "Cast", destination: null },
+        { name: "Official site", category: "share", destination: "film.example" },
+      ],
+    },
+    sources: { phase: "complete", addons: ["done"] },
+  },
+  "youtube-only": {
+    about: "Only found on YouTube", route: MOVIE,
+    asked: [ask("quick", "done", SOURCES.youtube())],
     sources: { phase: "complete", addons: ["done"] },
   },
 

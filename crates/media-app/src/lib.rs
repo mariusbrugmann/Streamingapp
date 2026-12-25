@@ -8,6 +8,7 @@ mod addons;
 pub mod api;
 mod browse;
 mod library;
+mod links;
 mod player;
 mod recorder;
 mod sessions;
@@ -88,6 +89,7 @@ pub struct App {
     settings: Mutex<Settings>,
     database: Database,
     torrents: Arc<dyn TorrentControl>,
+    open_in_browser: Arc<dyn Fn(&Url) + Send + Sync>,
     emit: Emit,
 }
 
@@ -106,7 +108,7 @@ impl App {
         let addons = Arc::new(Addons::new(
             registry,
             client.clone(),
-            services.open_in_browser,
+            services.open_in_browser.clone(),
             emit.clone(),
         ));
         let browser = Arc::new(Browser::new(addons.clone(), emit.clone()));
@@ -173,6 +175,7 @@ impl App {
             settings: Mutex::new(settings),
             database: services.database.clone(),
             torrents: services.torrents,
+            open_in_browser: services.open_in_browser,
             emit,
         })
     }
@@ -225,6 +228,7 @@ impl App {
             Command::ReorderAddons { install_ids } => self.addons.reorder(&install_ids),
             Command::PinMetaAddon { install_id } => self.addons.pin_meta(install_id.as_deref()),
             Command::OpenConfiguration { target } => self.addons.open_configuration(target),
+            Command::OpenLink { target } => self.open_link(target).await,
             Command::RefreshAddon { install_id } => self.addons.refresh(&install_id).await,
             Command::RemoveAddon { install_id } => self.addons.remove(&install_id),
             Command::GetHome { request_id } => self.browser.home(request_id),

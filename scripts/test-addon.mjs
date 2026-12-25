@@ -71,6 +71,7 @@ const titles = (poster, torrent) => [
       released: `2020-01-0${episode}T00:00:00.000Z`,
     })),
   },
+  { id: "online", type: "movie", name: "Online film", poster },
   ...(torrent ? [{ id: "shared", type: "movie", name: "Shared film", poster }] : []),
 ];
 
@@ -95,7 +96,7 @@ async function share(seed) {
 }
 
 function answers(origin, torrent) {
-  const [film, series, shared] = titles(`${origin}/${KEY}/poster.png`, torrent);
+  const [film, series, online, shared] = titles(`${origin}/${KEY}/poster.png`, torrent);
   const source = (name, path) => ({ name, url: `${origin}/${KEY}/video/${path}` });
   // The dead one looks best, so the app has to notice.
   const streams = [
@@ -112,11 +113,14 @@ function answers(origin, torrent) {
         type, id: "all", name: "Everything", extra: [{ name: "search" }],
       })),
     },
-    ...catalog("movie", film, ...(shared ? [shared] : [])),
+    ...catalog("movie", film, online, ...(shared ? [shared] : [])),
     ...catalog("series", series),
     "/meta/movie/film.json": { meta: film },
     "/meta/series/series.json": { meta: series },
     "/stream/movie/film.json": { streams },
+    "/meta/movie/online.json": { meta: online },
+    // Big Buck Bunny, which its makers let everyone share.
+    "/stream/movie/online.json": { streams: [{ name: "Open film", ytId: "aqz-KE-bpKQ" }] },
     "/stream/series/series:1:1.json": { streams },
     "/stream/series/series:1:2.json": { streams },
     ...(shared && {

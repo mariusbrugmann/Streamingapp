@@ -137,11 +137,13 @@ export function stream(name: string, change: Partial<StreamItem> = {}): StreamIt
     hdr: null, videoCodec: "HEVC", audio: "E-AC3", languages: ["eng"],
     sizeBytes: (lines ?? 700) * 4_200_000, bitrateMbps: (lines ?? 700) / 200, seeders: null,
     labelledCached: null, probe: "none", reasons: [quality], hiddenBy: null,
-    unsupportedReason: null, ...change,
+    unsupportedReason: null, youtubeId: null, destination: null, ...change,
   };
 }
 
-export const SOURCES = {
+export const SOURCES: Record<
+  "quick" | "slow" | "torrents" | "unplayable" | "youtube" | "links", () => StreamItem[]
+> = {
   quick: () => [
     stream("1080p", { probe: "ok", reasons: ["1080p", "Link tested"], labelledCached: true }),
     stream("2160p HDR", { hdr: "HDR10", reasons: ["4K", "Too heavy for this connection"] }),
@@ -161,6 +163,21 @@ export const SOURCES = {
     stream("720p", { kind: "torrent", seeders: 3 }),
   ],
   unplayable: () => [
-    stream("1080p", { kind: "youtube", unsupportedReason: "Not available in this version yet." }),
+    stream("1080p", { kind: "unsupported", unsupportedReason: "Usenet sources are not supported." }),
+  ],
+  youtube: () => [
+    stream("On YouTube", {
+      kind: "youtube", youtubeId: "aaaaaaaaaaa", description: null, videoCodec: null, audio: null,
+      languages: [], sizeBytes: null, bitrateMbps: null, reasons: ["Unknown quality"],
+    }),
+  ],
+  links: () => [
+    ...SOURCES.quick(),
+    ...SOURCES.youtube(),
+    stream("Shop", {
+      kind: "external", destination: "shop.example", description: "Rent it for a day",
+      videoCodec: null, audio: null, languages: [], sizeBytes: null, bitrateMbps: null,
+      reasons: ["Unknown quality"],
+    }),
   ],
 };

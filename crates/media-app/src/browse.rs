@@ -26,7 +26,7 @@ use crate::{
         AppError, AppEvent, CatalogRow, ErrorCode, LoadStatus, Meta, MetaLink, MetaPreview,
         PosterShape, Reply, Trailer, Video,
     },
-    lock,
+    links, lock,
     text::{clean, image, is_clean},
 };
 
@@ -453,6 +453,7 @@ fn describe(meta: &model::Meta, install_id: &str) -> Meta {
             .map(|link| MetaLink {
                 name: clean(&link.name, 200),
                 category: clean(&link.category, 50),
+                destination: links::web(&link.url).and_then(|url| links::site(&url)),
             })
             .collect(),
         trailers: meta

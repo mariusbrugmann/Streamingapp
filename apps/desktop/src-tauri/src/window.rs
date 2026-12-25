@@ -29,7 +29,7 @@ use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 use crate::{
     layering,
-    startup::{StartupError, is_own_page, is_web_address},
+    startup::{StartupError, is_own_page, is_web_address, is_youtube},
     torrents::Torrents,
 };
 
@@ -120,6 +120,7 @@ fn bring_forward(app: &AppHandle) {
 
 fn build_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let config = &app.config().app.windows[0];
+    let browser = app.clone();
     WebviewWindowBuilder::from_config(app, config)?
         // It would save whatever is typed, and so the private keys in addon links.
         .general_autofill_enabled(false)
@@ -127,7 +128,13 @@ fn build_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .incognito(true)
         .prevent_overflow()
         .on_navigation(is_own_page)
-        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_new_window(move |url, _| {
+            if is_youtube(&url) {
+                // Without a browser there is nothing to open.
+                let _ = browser.opener().open_url(url.as_str(), None::<&str>);
+            }
+            NewWindowResponse::Deny
+        })
         .build()
 }
 

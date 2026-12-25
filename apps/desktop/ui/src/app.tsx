@@ -10,9 +10,12 @@ import { Home } from "./screens/Home.tsx";
 import { Library } from "./screens/Library.tsx";
 import { Player } from "./screens/Player.tsx";
 import { Search } from "./screens/Search.tsx";
+import { YouTube } from "./screens/YouTube.tsx";
 import { closeTitle, setProblem, useApp, useClient, useProblem } from "./state.ts";
 
 const SEARCH_WAIT_MS = 300;
+/** These fill the window. They keep the title they came from, so that going back finds its sources. */
+const WATCHING: Route["page"][] = ["player", "youtube"];
 
 export function App({ extra }: {
   /** Shown in the top bar. */
@@ -28,8 +31,7 @@ export function App({ extra }: {
 
   useEffect(() => setProblem(null), [place.key]);
   useEffect(() => {
-    // The player keeps the title it came from, so that going back finds its sources.
-    if (route.page !== "title" && route.page !== "player") closeTitle(client);
+    if (route.page !== "title" && !WATCHING.includes(route.page)) closeTitle(client);
   }, [client, route.page]);
 
   if (startError) {
@@ -41,7 +43,7 @@ export function App({ extra }: {
   }
   return (
     <>
-      {route.page !== "player" && (
+      {!WATCHING.includes(route.page) && (
         <header className="top">
           <nav aria-label="Main">
             <Link to="/" now={route.page === "home"}>Home</Link>
@@ -70,6 +72,7 @@ function Screen({ route }: { route: Route }) {
     case "library": return <Library />;
     case "addons": return <Addons />;
     case "player": return <Player />;
+    case "youtube": return <YouTube {...route} />;
   }
 }
 

@@ -21,6 +21,7 @@ use media_core::{
     router::{RouterAddon, SessionSnapshot, StreamRouter, StreamSession},
     watching::{resume_ms, video_to_open},
 };
+use url::Url;
 
 use crate::{
     Emit,
@@ -31,14 +32,12 @@ use crate::{
     },
     browse::Browser,
     library::title_info,
-    lock,
+    links, lock,
     player::Reporter,
     recorder::{Recorder, Watching},
     subtitles::{SourceInfo, Subtitles},
     text::{clean, clean_without_links, image, runtime},
 };
-
-const NOT_YET: &str = "Not available in this version yet.";
 
 pub struct Sessions {
     titles: Arc<Titles>,
@@ -592,6 +591,18 @@ impl Sessions {
         Ok(Reply::Session { session })
     }
 
+    /// The page that a source of this kind opens.
+    pub fn web_link(&self, session_id: &str, stream_id: &str) -> Option<Url> {
+        let open = lock(&self.titles.open);
+        let updates = open.entries.get(session_id)?.session.updates();
+        let session = updates.borrow();
+        let mut streams = session.streams.iter().map(|ranked| &ranked.candidate);
+        match &streams.find(|c| c.stream_id == stream_id)?.stream.source {
+            StreamSource::External { url } => Some(url.clone()),
+            _ => None,
+        }
+    }
+
     fn with(&self, session_id: &str, act: impl FnOnce(&Entry)) -> Result<(), AppError> {
         let open = lock(&self.titles.open);
         act(open.entries.get(session_id).ok_or_else(not_open)?);
@@ -697,12 +708,22 @@ fn item(r: &Ranked) -> StreamItem {
         let text = text.as_deref().map(|text| clean_without_links(text, 2000));
         text.filter(|text| !text.is_empty())
     };
-    let (kind, unsupported_reason) = match &c.stream.source {
-        StreamSource::Direct { .. } => (StreamKind::Direct, None),
-        StreamSource::Torrent { .. } => (StreamKind::Torrent, None),
-        StreamSource::YouTube { .. } => (StreamKind::Youtube, Some(NOT_YET)),
-        StreamSource::External { .. } => (StreamKind::External, Some(NOT_YET)),
-        StreamSource::Unsupported { reason } => (StreamKind::Unsupported, Some(*reason)),
+    let (mut youtube_id, mut destination, mut unsupported_reason) = (None, None, None);
+    let kind = match &c.stream.source {
+        StreamSource::Direct { .. } => StreamKind::Direct,
+        StreamSource::Torrent { .. } => StreamKind::Torrent,
+        StreamSource::YouTube { id } => {
+            youtube_id = Some(id.clone());
+            StreamKind::Youtube
+        }
+        StreamSource::External { url } => {
+            destination = links::site(url);
+            StreamKind::External
+        }
+        StreamSource::Unsupported { reason } => {
+            unsupported_reason = Some((*reason).to_owned());
+            StreamKind::Unsupported
+        }
     };
     StreamItem {
         stream_id: c.stream_id.clone(),
@@ -728,6 +749,8 @@ fn item(r: &Ranked) -> StreamItem {
         },
         reasons: r.reasons.clone(),
         hidden_by: r.hidden_by.clone(),
-        unsupported_reason: unsupported_reason.map(str::to_owned),
+        unsupported_reason,
+        youtube_id,
+        destination,
     }
 }

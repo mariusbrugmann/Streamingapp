@@ -359,6 +359,41 @@ try {
     await home(page);
   });
 
+  await step("plays YouTube's own player, which cannot reach the app", async () => {
+    await page.getByRole("link", { name: /^Online film/ }).first().click({ timeout: 10_000 });
+    await button(page, "Play on YouTube").click({ timeout: 15_000 });
+    const frame = () => page.frame({ url: /youtube-nocookie\.com/ });
+    await expect.poll(() => frame()?.locator("body").innerText().catch(() => ""), { timeout: 20_000 })
+      .toMatch(/\w/);
+    await sleep(6000);
+    const text = (await frame().locator("body").innerText()).replace(/\s+/g, " ");
+    const time = await frame().evaluate(() => document.querySelector("video")?.currentTime);
+    console.log(`YouTube says "${text.slice(0, 300)}" at ${time} s`);
+    look("youtube");
+    expect(text).not.toMatch(/153/);
+    const answer = await frame().evaluate(async () => {
+      const invoke = window.__TAURI_INTERNALS__?.invoke;
+      if (!invoke) return "missing";
+      const late = new Promise((done) => setTimeout(done, 5000, "no answer"));
+      const asked = invoke("dispatch", { command: { type: "getSnapshot" } })
+        .then(() => "answered", (error) => `refused: ${JSON.stringify(error)}`);
+      return Promise.race([asked, late]);
+    });
+    console.log(`the app's commands inside YouTube's player: ${answer}`);
+    expect(answer).not.toBe("answered");
+    await frame().evaluate(() => {
+      try {
+        top.location = "https://example.com/";
+      } catch {
+        // Refused, as it should be.
+      }
+    });
+    await sleep(2000);
+    await button(page, "Back").click();
+    await ready(page.getByRole("heading", { level: 1, name: "Online film" })).toBeVisible();
+    await home(page);
+  }, { goOn: true });
+
   await step("still has its addon, volume and subtitle language, and plays a series", async () => {
     await page.getByRole("link", { name: /^Test series/ }).first().click({ timeout: 10_000 });
     await ready(button(page, "Play")).toBeEnabled();
