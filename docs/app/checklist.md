@@ -1,6 +1,6 @@
 # App checklist
 
-Unzip the folder and run `streamingapp.exe`. Windows may warn about an unknown publisher; choose **More info**, then **Run anyway**.
+Run the installer, the file that ends in `-setup.exe`. Windows may warn about an unknown publisher; choose **More info**, then **Run anyway**. It needs no administrator, and the app is then in the Start menu. To remove it, use **Installed apps** in the Windows settings.
 
 The app starts empty. Use your own addons, for things you have the right to watch. Installed addons are kept in `%APPDATA%\io.github.mariusbrugmann.streamingapp`; deleting that folder resets the app.
 

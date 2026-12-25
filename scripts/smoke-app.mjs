@@ -2,131 +2,26 @@
 //
 //   node scripts/smoke-app.mjs path\to\streamingapp.exe folder-for-screenshots path\to\seed.exe
 
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DatabaseSync } from "node:sqlite";
-import { chromium, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
+import {
+  Driver, FOLDERS, button, installAddon, linkCommand, moves, mustBeUnused, picture, position,
+  powershell, ready, settingsPage, slider, wake,
+} from "./drive-app.mjs";
 import { FORMATS, KEY, SECONDS, TORRENT_NAME, startAddon } from "./test-addon.mjs";
 
-const [app, out, seed] = process.argv.slice(2).map((path) => resolve(path));
-const exe = basename(app);
-const PORT = 9222;
-const IDENTIFIER = "io.github.mariusbrugmann.streamingapp";
-const FOLDERS = [process.env.APPDATA, process.env.LOCALAPPDATA].map((f) => join(f, IDENTIFIER));
-const trace = join(out, "trace.txt");
-const ready = expect.configure({ timeout: 10_000 });
-
+const [path, out, seed] = process.argv.slice(2).map((argument) => resolve(argument));
 if (!seed) throw new Error("Name the app, a folder and the seeder.");
-mkdirSync(out, { recursive: true });
-if (FOLDERS.some((folder) => existsSync(folder))) {
-  throw new Error("This computer already has data of the app, and this test would change it.");
-}
-
-const powershell = (...args) =>
-  execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", ...args], {
-    encoding: "utf8",
-  });
-
-function look(name) {
-  const text = powershell("-File", join(import.meta.dirname, "screen.ps1"), join(out, `${name}.png`));
-  console.log(text.split("\n").find((line) => line.startsWith("SCREEN")));
-  const colours = /COLOURS (.*)/.exec(text)[1].trim().split(" ");
-  return Array.from({ length: 20 }, (_, row) => colours.slice(row * 20, row * 20 + 20));
-}
-
-const running = () =>
-  execFileSync("tasklist", ["/FI", `IMAGENAME eq ${exe}`, "/FO", "CSV", "/NH"], {
-    encoding: "utf8",
-  }).split("\n").filter((line) => line.includes(exe)).length;
-
-let browser;
-let child;
-
-async function launch() {
-  rmSync(trace, { force: true });
-  child = spawn(app, [], {
-    env: {
-      ...process.env,
-      STREAMINGAPP_TRACE: trace,
-      // Read by the web view itself. The app has no switch for this.
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
-    },
-  });
-  child.ended = new Promise((done) => child.once("exit", done));
-  const limit = Date.now() + 30_000;
-  let state = "";
-  for (;;) {
-    if (child.exitCode !== null) throw new Error(`The app ended with code ${child.exitCode}`);
-    if (Date.now() > limit) {
-      const query = "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | "
-        + "Where-Object CommandLine -NotLike '*--type=*' | ForEach-Object CommandLine";
-      console.log(powershell("-Command", query));
-      throw new Error(`The page could not be reached. ${state}`);
-    }
-    // Connecting before the page exists can miss it, so ask for the list first.
-    try {
-      const list = await fetch(`http://127.0.0.1:${PORT}/json/list`, {
-        signal: AbortSignal.timeout(2000),
-      });
-      const pages = await list.json();
-      state = `pages: ${pages.map((p) => `${p.type} ${p.url}`).join(", ")}`;
-      if (pages.some((p) => p.url.includes("tauri.localhost"))) break;
-    } catch (error) {
-      state = `${error} ${error.cause ?? ""}`;
-    }
-    await sleep(250);
-  }
-  browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`, { timeout: 15_000 });
-  const find = () =>
-    browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().includes("tauri.localhost"));
-  // Its address can still be on its way.
-  await ready.poll(() => find() !== undefined, { message: "the app's page" }).toBe(true);
-  return find();
-}
-
-async function close() {
-  const started = Date.now();
-  powershell("-Command", `if (-not (Get-Process -Id ${child.pid}).CloseMainWindow()) { exit 1 }`);
-  const asked = Date.now();
-  const ended = await Promise.race([child.ended.then(() => true), sleep(5000, false)]);
-  if (!ended) {
-    look("stuck");
-    throw new Error("The app did not close");
-  }
-  console.log(`closed ${Date.now() - asked} ms after asking (${asked - started} ms to ask)`);
-  expect(Date.now() - asked).toBeLessThan(2000);
-  expect(running()).toBe(0);
-  expect(readFileSync(trace, "utf8")).not.toContain("took too long");
-  await browser.close();
-}
-
-let failures = 0;
-
-/** With `goOn`, the steps after it do not depend on this one. */
-async function step(name, work, { goOn = false } = {}) {
-  const started = Date.now();
-  try {
-    await work();
-    console.log(`ok   ${name} (${Date.now() - started} ms)`);
-  } catch (error) {
-    console.log(`FAIL ${name} (${Date.now() - started} ms)`);
-    if (!goOn) throw error;
-    console.log(error);
-    failures++;
-    look(`failed-${failures}`);
-    if (child.exitCode === null) child.kill();
-    await child.ended;
-  }
-}
-
-const button = (page, name) => page.getByRole("button", { name, exact: typeof name === "string" });
-const slider = (page) => page.getByRole("slider", { name: "Position" });
-const position = async (page) => Number(await slider(page).getAttribute("aria-valuenow"));
-const picture = (page) => page.waitForSelector("html.video", { state: "attached", timeout: 5000 });
-/** Keys and movement bring the controls back. */
-const wake = (page) => page.keyboard.press("Shift");
+mustBeUnused();
+const app = new Driver(path, out);
+const { trace, exe } = app;
+const launch = () => app.launch();
+const close = () => app.close();
+const look = (name) => app.look(name);
+const step = (...args) => app.step(...args);
 
 /** Video is colourful and moves; the bars above and below it are one plain colour. */
 function showsVideoAndControls(first, second) {
@@ -199,21 +94,6 @@ function replaceSettings(rows) {
   database.close();
 }
 
-const LINKS = "HKCU\\Software\\Classes\\stremio\\shell\\open\\command";
-/** What Windows starts for `stremio://` links, if anything. */
-function linkCommand() {
-  try {
-    return execFileSync("reg", ["query", LINKS, "/ve"], { encoding: "utf8", stdio: "pipe" });
-  } catch {
-    return null;
-  }
-}
-
-const settingsPage = async (page) => {
-  await page.getByRole("link", { name: "Settings" }).click();
-  await ready(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-};
-
 /** Files saved for the user, by what the page calls them. */
 const saved = [];
 async function savedFile(within) {
@@ -247,29 +127,12 @@ async function uploaded() {
   return addon.torrent.uploaded;
 }
 
-/** Playing, and not only waiting for more. */
-async function moves(page, timeout) {
-  await wake(page);
-  const from = await position(page);
-  await expect.poll(async () => {
-    await wake(page);
-    return position(page);
-  }, { timeout }).toBeGreaterThan(from + 1);
-}
-
 const addon = await startAddon(7123, seed);
 try {
   let page = await launch();
 
   await step("installs the test addon by pasting its address", async () => {
-    await page.getByRole("link", { name: "Install an addon" }).click();
-    await button(page, "Install an addon").click();
-    await page.getByRole("textbox", { name: /link/ }).fill(addon.address);
-    await button(page, "Check").click();
-    await ready(page.getByRole("heading", { name: "Test addon" })).toBeVisible();
-    await button(page, "Install").click();
-    await ready(page.getByText("Test addon is installed.")).toBeVisible();
-    await button(page, "Done").click();
+    await installAddon(page, addon.address);
     look("addons");
   });
 
@@ -646,7 +509,7 @@ try {
 
   await step("opens no port to other computers", async () => {
     const list = powershell("-Command",
-      `Get-NetTCPConnection -State Listen -OwningProcess ${child.pid} | ForEach-Object LocalAddress`);
+      `Get-NetTCPConnection -State Listen -OwningProcess ${app.child.pid} | ForEach-Object LocalAddress`);
     // It has one for the player, or the question was wrong.
     expect(new Set(list.trim().split(/\s+/))).toEqual(new Set(["127.0.0.1"]));
   });
@@ -783,11 +646,9 @@ try {
   }
   throw error;
 } finally {
-  if (child?.exitCode === null) child.kill();
+  app.kill();
   addon.stop();
   for (const path of saved) rmSync(path, { force: true });
-  if (existsSync(trace)) {
-    for (const line of readFileSync(trace, "utf8").trim().split("\n")) console.log(`TRACE ${line}`);
-  }
+  app.printTrace();
 }
-process.exit(failures ? 1 : 0);
+process.exit(app.failures ? 1 : 0);
