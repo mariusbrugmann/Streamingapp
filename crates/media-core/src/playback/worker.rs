@@ -34,6 +34,8 @@ const DIRECT_LIMIT: Duration = Duration::from_secs(6);
 const TORRENT_LIMIT: Duration = Duration::from_secs(20);
 /// Gives a server that just dropped the connection a moment.
 const REOPEN_AFTER: Duration = Duration::from_millis(500);
+/// A video that waits this long without receiving anything counts as lost.
+const STALL_LIMIT: Duration = Duration::from_secs(15);
 const MAX_ATTEMPTS: u32 = 4;
 const PLACEHOLDER_UNDER: f64 = 180.0;
 const PLACEHOLDER_IF_RUNTIME_OVER: Duration = Duration::from_secs(15 * 60);
@@ -122,6 +124,8 @@ struct Current {
     seek_when_shown: Option<f64>,
     duration: Option<f64>,
     buffering: bool,
+    /// When waiting for more of the video ends. Set only while it waits.
+    lost_at: Option<Instant>,
     /// What the interface shows until the next picture.
     starting_as: PlaybackPhase,
     playing_since: Option<Instant>,
@@ -295,6 +299,7 @@ impl Worker {
         // Set while a change waits, so that the last one is never lost.
         let mut publish_at = None;
         loop {
+            self.watch_waiting();
             let deadline = self.current.as_ref().and_then(Current::deadline);
             let sample_at = self.current.as_ref().and_then(|c| c.sample_at);
             let (tasks, sources) = match &mut self.current {
@@ -562,6 +567,9 @@ impl Worker {
         let now = torrent
             .map(|torrent| torrent.activity())
             .unwrap_or_default();
+        if now.download_bps > 0 {
+            current.lost_at = None;
+        }
         match std::mem::replace(&mut current.activity, now) == now {
             true => Publish::No,
             false => Publish::Now,
@@ -606,6 +614,7 @@ impl Worker {
             seek_when_shown: None,
             duration: None,
             buffering: false,
+            lost_at: None,
             starting_as: PlaybackPhase::Opening,
             playing_since: None,
             reopened: false,
@@ -1083,10 +1092,16 @@ impl Worker {
                 Publish::Now
             }
             PlayerEvent::BufferingPercent { percent, .. } => {
+                if current.buffering_percent.is_none_or(|before| before < percent) {
+                    current.lost_at = None;
+                }
                 current.buffering_percent = current.buffering.then_some(percent);
                 Publish::Soon
             }
             PlayerEvent::Buffered { until_seconds, .. } => {
+                if until_seconds > current.buffered_until {
+                    current.lost_at = None;
+                }
                 current.buffered_until = until_seconds;
                 Publish::Soon
             }
@@ -1559,6 +1574,19 @@ impl Worker {
         Publish::Now
     }
 
+    /// Someone who pauses does not wait, and starts waiting anew afterwards.
+    fn watch_waiting(&mut self) {
+        if let Some(current) = &mut self.current {
+            let waits =
+                matches!(current.stage, Stage::Playing) && current.buffering && !self.paused;
+            current.lost_at = match current.lost_at {
+                _ if !waits => None,
+                None => Some(Instant::now() + STALL_LIMIT),
+                known => known,
+            };
+        }
+    }
+
     fn time_up(&mut self) -> Publish {
         let now = Instant::now();
         let torrents = self.plays_torrents();
@@ -1596,6 +1624,10 @@ impl Worker {
                     });
                 }
                 Publish::No
+            }
+            Stage::Playing => {
+                current.buffering = false;
+                self.lost(FailReason::Stalled)
             }
             _ => Publish::No,
         }
@@ -1679,7 +1711,8 @@ impl Current {
                 let countdown = self.next.as_ref()?.countdown.as_ref()?;
                 Some(countdown.step_at.min(countdown.play_at))
             }
-            Stage::Playing | Stage::Failed => None,
+            Stage::Playing => self.lost_at,
+            Stage::Failed => None,
         }
     }
 

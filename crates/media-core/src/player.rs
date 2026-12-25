@@ -232,6 +232,8 @@ pub enum FailReason {
     TooShort,
     #[error("The connection was lost.")]
     ConnectionLost,
+    #[error("No more of the video arrived.")]
+    Stalled,
     #[error("The torrent could not be opened.")]
     TorrentUnavailable,
     #[error("There is not enough free disk space for this torrent.")]

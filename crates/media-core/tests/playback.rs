@@ -2635,3 +2635,121 @@ async fn losing_the_video_behind_the_notice_keeps_the_question() {
         }
     }
 }
+
+/// The player waits for data, or goes on.
+async fn waiting(r: &Rig, buffering: bool) {
+    let load_id = r.loaded().len() as u64;
+    r.send(Event::Buffering { load_id, buffering });
+    settle().await;
+}
+
+/// Plays the first of these, up to one minute into it.
+async fn a_minute_in(r: &Rig, names: &[&str]) {
+    r.engine().play_best(mixed(r, names).await, 0.0);
+    wait_ms(1100).await;
+    r.first_frame().await;
+    r.at(60.0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_torrent_is_opened_again_then_replaced() {
+    let (r, torrents) = torrent_rig(TorrentUse::On);
+    a_minute_in(&r, &["t1", "480p"]).await;
+    waiting(&r, true).await;
+    wait_ms(14_900).await;
+    assert_eq!(r.now().phase, Phase::Buffering);
+    wait_ms(110).await;
+    assert_eq!(r.now().phase, Phase::Reconnecting);
+    wait_ms(1600).await;
+    assert_eq!(r.loaded(), [hash(0), hash(0)]);
+    assert_eq!(torrents.counts(), (2, 1));
+    r.first_frame().await;
+    waiting(&r, true).await;
+    wait_ms(15_010).await;
+    assert_eq!(r.loaded(), [&hash(0), &hash(0), "480p"]);
+    let last = r.player.loads.lock().unwrap()[2].1.start_seconds;
+    assert_eq!(last, 60.0);
+    assert_eq!(r.messages(), ["No more of the video arrived."]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_link_goes_on_to_a_torrent() {
+    let (r, _) = torrent_rig(TorrentUse::On);
+    let title = mixed(&r, &["1080p", "t1"]).await;
+    // The torrent stands first, so the link must have failed to lead.
+    let link = id_of(&title, "1080p");
+    r.engine().play_stream(title, &link, 0.0);
+    settle().await;
+    r.first_frame().await;
+    r.at(60.0).await;
+    waiting(&r, true).await;
+    wait_ms(15_600).await;
+    r.first_frame().await;
+    waiting(&r, true).await;
+    wait_ms(15_010).await;
+    assert_eq!(r.now().phase, Phase::Failed, "a picked source is not replaced");
+    assert!(r.now().offered_stream_id.is_some());
+    assert_eq!(r.loaded(), ["1080p", "1080p"]);
+    r.engine().try_next();
+    wait_ms(1100).await;
+    assert_eq!(r.loaded().last().unwrap(), &hash(1));
+    let last = r.player.loads.lock().unwrap()[2].1.start_seconds;
+    assert_eq!(last, 60.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn data_that_trickles_is_not_a_stall() {
+    let (r, torrents) = torrent_rig(TorrentUse::On);
+    a_minute_in(&r, &["t1", "480p"]).await;
+    waiting(&r, true).await;
+    for n in 0..6 {
+        wait_ms(10_000).await;
+        r.send(Event::BufferingPercent {
+            load_id: 1,
+            percent: n,
+        });
+        wait_ms(10_000).await;
+        r.send(Event::Buffered {
+            load_id: 1,
+            until_seconds: 61.0 + f64::from(n),
+        });
+    }
+    settle().await;
+    assert_eq!(r.now().phase, Phase::Buffering);
+    // Other parts of the video arrive first.
+    torrents.activity.lock().unwrap().download_bps = 1000;
+    wait_ms(60_000).await;
+    assert_eq!(r.now().phase, Phase::Buffering);
+    torrents.activity.lock().unwrap().download_bps = 0;
+    wait_ms(17_000).await;
+    assert_eq!(r.loaded().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_paused_video_does_not_stall() {
+    let (r, _) = torrent_rig(TorrentUse::On);
+    a_minute_in(&r, &["t1", "480p"]).await;
+    waiting(&r, true).await;
+    wait_ms(10_000).await;
+    r.engine().set_paused(true);
+    wait_ms(60_000).await;
+    assert_eq!(r.loaded().len(), 1);
+    r.engine().set_paused(false);
+    wait_ms(14_900).await;
+    assert_eq!(r.now().phase, Phase::Buffering);
+    wait_ms(200).await;
+    assert_eq!(r.now().phase, Phase::Reconnecting);
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_that_ends_in_time_changes_nothing() {
+    let (r, _) = torrent_rig(TorrentUse::On);
+    a_minute_in(&r, &["t1", "480p"]).await;
+    for _ in 0..4 {
+        waiting(&r, true).await;
+        wait_ms(9000).await;
+        waiting(&r, false).await;
+        wait_ms(1000).await;
+    }
+    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Playing, 1));
+}
