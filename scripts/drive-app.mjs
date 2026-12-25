@@ -98,7 +98,7 @@ export class Driver {
 
   running() {
     return execFileSync("tasklist", ["/FI", `IMAGENAME eq ${this.exe}`, "/FO", "CSV", "/NH"], {
-      encoding: "utf8",
+      encoding: "utf8", timeout: 20_000,
     }).split("\n").filter((line) => line.includes(this.exe)).length;
   }
 
@@ -190,6 +190,8 @@ export class Driver {
 
   kill() {
     if (this.child?.exitCode === null) this.child.kill();
+    // After an update, the installer has started it. Left running, it would keep the terminal.
+    else if (this.running()) execFileSync("taskkill", ["/F", "/T", "/IM", this.exe], { timeout: 20_000 });
   }
 
   printTrace() {

@@ -122,6 +122,8 @@ jobs:
           github-token: ${{ github.token }}
           path: updates
       - run: ./scripts/try-app.ps1 build ${{ matrix.part }}
+        # Less than the job has, so that the screenshots are kept.
+        timeout-minutes: 25
       - uses: actions/upload-artifact@v4
         if: always()
         with:
