@@ -7,7 +7,7 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import {
-  copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync,
+  copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -38,6 +38,36 @@ function makeVideo(lines, seconds = SECONDS) {
     "-f", "lavfi", "-i", `sine=duration=${seconds}`,
     "-c:v", "libx264", "-preset", "ultrafast", "-g", "24", "-c:a", "aac", "-shortest", path,
   ]);
+  return path;
+}
+
+/** Films in the formats that people meet: how to make the picture and the sound, and subtitles. */
+export const FORMATS = {
+  "HEVC and AC3": ["libx265", "ac3", "ass"],
+  "AV1 and Opus": ["libsvtav1", "libopus", "srt"],
+  "VP9 and FLAC": ["libvpx-vp9", "flac", null],
+  "H.264 and DTS": ["libx264", "dca", "ass"],
+  "MPEG-2 and E-AC3": ["mpeg2video", "eac3", "srt"],
+};
+
+function makeFormat([picture, sound, subtitle]) {
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, `${picture}-${sound}.mkv`);
+  if (existsSync(path)) return path;
+  const text = join(folder, "text.srt");
+  writeFileSync(text, "1\n00:00:00,000 --> 00:00:25,000\nGood day\n");
+  const words = subtitle ? ["-i", text] : [];
+  execFileSync("ffmpeg", [
+    "-loglevel", "error", "-y",
+    "-f", "lavfi", "-i", "testsrc2=duration=25:size=640x360:rate=24",
+    "-f", "lavfi", "-i", "sine=duration=25:sample_rate=48000", ...words,
+    "-map", "0", "-map", "1", ...(words.length ? ["-map", "2", "-c:s", subtitle] : []),
+    "-c:v", picture, "-pix_fmt", "yuv420p", "-g", "24", "-b:v", "1M",
+    ...(picture === "libvpx-vp9" ? ["-deadline", "realtime", "-cpu-used", "8"] : []),
+    ...(picture === "libx265" ? ["-preset", "ultrafast", "-x265-params", "log-level=error"] : []),
+    ...(picture === "libsvtav1" ? ["-preset", "12"] : []),
+    "-c:a", sound, "-ac", "2", "-strict", "-2", path,
+  ], { env: { ...process.env, SVT_LOG: "1" } });
   return path;
 }
 
@@ -72,6 +102,9 @@ const titles = (poster, torrent) => [
     })),
   },
   { id: "online", type: "movie", name: "Online film", poster },
+  ...Object.keys(FORMATS).map((name, at) => ({
+    id: `format${at}`, type: "movie", name: `Film in ${name}`, poster,
+  })),
   ...(torrent ? [{ id: "shared", type: "movie", name: "Shared film", poster }] : []),
 ];
 
@@ -96,7 +129,10 @@ async function share(seed) {
 }
 
 function answers(origin, torrent) {
-  const [film, series, online, shared] = titles(`${origin}/${KEY}/poster.png`, torrent);
+  const all = titles(`${origin}/${KEY}/poster.png`, torrent);
+  const [film, series, online] = all;
+  const shared = all.find((title) => title.id === "shared");
+  const formats = all.filter((title) => title.id.startsWith("format"));
   const source = (name, path) => ({ name, url: `${origin}/${KEY}/video/${path}` });
   // The dead one looks best, so the app has to notice.
   const streams = [
@@ -113,7 +149,7 @@ function answers(origin, torrent) {
         type, id: "all", name: "Everything", extra: [{ name: "search" }],
       })),
     },
-    ...catalog("movie", film, online, ...(shared ? [shared] : [])),
+    ...catalog("movie", film, online, ...formats, ...(shared ? [shared] : [])),
     ...catalog("series", series),
     "/meta/movie/film.json": { meta: film },
     "/meta/series/series.json": { meta: series },
@@ -123,6 +159,10 @@ function answers(origin, torrent) {
     "/stream/movie/online.json": { streams: [{ name: "Open film", ytId: "aqz-KE-bpKQ" }] },
     "/stream/series/series:1:1.json": { streams },
     "/stream/series/series:1:2.json": { streams },
+    ...Object.fromEntries(formats.flatMap(({ id, ...more }) => [
+      [`/meta/movie/${id}.json`, { meta: { id, ...more } }],
+      [`/stream/movie/${id}.json`, { streams: [source("Only one", `${id}.mkv`)] }],
+    ])),
     ...(shared && {
       "/meta/movie/shared.json": { meta: shared },
       "/stream/movie/shared.json": {
@@ -167,6 +207,9 @@ function sendVideo(request, response, path) {
 export async function startAddon(port = 7123, seed) {
   const torrent = seed && await share(seed);
   const videos = { "1080.mkv": makeVideo(1080), "720.mkv": makeVideo(720), "short.mkv": makeVideo(720, 60) };
+  Object.values(FORMATS).forEach((format, at) => {
+    videos[`format${at}.mkv`] = makeFormat(format);
+  });
   const origin = `http://127.0.0.1:${port}`;
   const known = answers(origin, torrent);
   const subtitles = ["eng", "ger"].map((lang) => ({

@@ -8,7 +8,7 @@ import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DatabaseSync } from "node:sqlite";
 import { chromium, expect } from "@playwright/test";
-import { KEY, SECONDS, TORRENT_NAME, startAddon } from "./test-addon.mjs";
+import { FORMATS, KEY, SECONDS, TORRENT_NAME, startAddon } from "./test-addon.mjs";
 
 const [app, out, seed] = process.argv.slice(2).map((path) => resolve(path));
 const exe = basename(app);
@@ -594,6 +594,21 @@ try {
     await button(page, "Sources").click();
     await ready(page.getByText("This version is shorter", { exact: false }).first()).toBeVisible();
     look("too-short");
+    await close();
+  }, { goOn: true });
+
+  await step("plays every usual format", async () => {
+    page = await launch();
+    for (const name of Object.keys(FORMATS)) {
+      await page.getByRole("searchbox", { name: "Search" }).fill(name);
+      await page.getByRole("link", { name: `Film in ${name}` }).first().click({ timeout: 10_000 });
+      await ready(button(page, "Play")).toBeEnabled();
+      await button(page, "Play").click();
+      await picture(page);
+      await moves(page, 5000);
+      console.log(`${name}: plays`);
+      await page.keyboard.press("Escape");
+    }
     await close();
   }, { goOn: true });
 
