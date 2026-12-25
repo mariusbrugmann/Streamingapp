@@ -5,17 +5,23 @@
 mod common;
 
 use std::{
+    collections::HashSet,
     num::NonZeroU32,
+    panic::Location,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
 use common::Seeder;
+use librqbit::{AddTorrent, AddTorrentOptions, Session, SessionOptions};
 use media_core::player::{FailReason, TorrentRequest};
 use reqwest::{Method, Response, StatusCode, header::RANGE};
 use tempfile::TempDir;
-use tokio::time::{sleep, timeout};
+use tokio::{
+    io::AsyncReadExt,
+    time::{sleep, timeout},
+};
 use torrent_engine::{Limits, Opened, Options, TorrentEngine};
 
 const MB: usize = 1 << 20;
@@ -89,9 +95,15 @@ impl Setup {
     }
 }
 
-async fn within<T>(seconds: u64, work: impl Future<Output = T>) -> T {
-    let limit = Duration::from_secs(seconds);
-    timeout(limit, work).await.expect("took too long")
+#[track_caller]
+fn within<T>(seconds: u64, work: impl Future<Output = T>) -> impl Future<Output = T> {
+    let place = Location::caller();
+    async move {
+        match timeout(Duration::from_secs(seconds), work).await {
+            Ok(result) => result,
+            Err(_) => panic!("took more than {seconds} s at {place}"),
+        }
+    }
 }
 
 async fn eventually(what: &str, check: impl Fn() -> bool) {
@@ -232,17 +244,16 @@ async fn two_readers_at_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fetches_nothing_that_is_not_read() {
-    let setup = film_setup().await;
+    // The library decides which of them comes first.
+    let setup = setup(&[("film.mkv", &FILM), ("extra.bin", &film(39))]).await;
     let _opened = setup.open().await;
     sleep(Duration::from_secs(1)).await;
     let fetched = setup.seeder.uploaded();
     // Opening reads one byte, and the library looks ahead while it does.
     assert!(fetched < 34 * MB as u64, "{fetched}");
-    assert!(
-        files_in(&setup.stored())
-            .iter()
-            .all(|n| n.starts_with("0-"))
-    );
+    let stored = files_in(&setup.stored());
+    let files: HashSet<_> = stored.iter().map(|n| n.split('-').next()).collect();
+    assert_eq!(files.len(), 1, "{stored:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -291,6 +302,42 @@ async fn closing_stops_all_traffic() {
     assert_eq!(setup.seeder.uploaded(), before);
     // The player is not left waiting.
     while let Ok(Some(_)) = within(5, response.chunk()).await {}
+}
+
+/// The library lets go of a peer that has nothing to do, and a stream can start just then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_calls_back_a_peer_that_is_leaving() {
+    let setup = film_setup().await;
+    let folder = setup.dir.path().join("direct");
+    let options = SessionOptions {
+        dht: None,
+        disable_local_service_discovery: true,
+        ..Default::default()
+    };
+    let session = Session::new_with_opts(folder, options).await.unwrap();
+    for n in 0..120 {
+        let options = AddTorrentOptions {
+            only_files: Some(vec![]),
+            initial_peers: Some(vec![setup.seeder.address()]),
+            ..Default::default()
+        };
+        let torrent = AddTorrent::from_bytes(setup.seeder.torrent.clone());
+        let added = session.add_torrent(torrent, Some(options)).await.unwrap();
+        let handle = added.into_handle().unwrap();
+        handle.wait_until_initialized().await.unwrap();
+        let moment = Instant::now() + Duration::from_micros(n % 40 * 75);
+        while Instant::now() < moment {
+            tokio::task::yield_now().await;
+        }
+        let file = handle.with_metadata(|m| m.file_infos.iter().position(|f| f.len > 5));
+        let mut stream = handle.clone().stream(file.unwrap().unwrap()).await.unwrap();
+        within(5, stream.read_u8()).await.unwrap();
+        drop(stream);
+        session
+            .delete(handle.info_hash().into(), true)
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -391,7 +438,8 @@ async fn a_jump_does_not_wait_for_sleeping_peers() {
 fn size_of(folder: &Path) -> u64 {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     entries
-        .map(|entry| match entry.metadata() {
+        // On Windows, an entry has the size from before the file was opened.
+        .map(|entry| match std::fs::metadata(entry.path()) {
             Ok(m) if m.is_dir() => size_of(&entry.path()),
             Ok(m) => m.len(),
             Err(_) => 0,
@@ -488,7 +536,11 @@ async fn keeps_to_the_upload_limit() {
     let other = setup.dir.path().join("other");
     std::fs::create_dir(&other).unwrap();
     let other = setup.seeder.another(&other).await;
-    let got = || other.stats().progress_bytes;
+    // Its progress can go back, when a piece that was half done is given to someone else.
+    let got = || {
+        let live = other.live();
+        live.map_or(0, |live| live.stats_snapshot().fetched_bytes)
+    };
     let started = Instant::now();
     while got() == 0 {
         assert!(started.elapsed() < Duration::from_secs(30), "nothing came");

@@ -371,7 +371,6 @@ impl ManagedTorrent {
             torrent: self,
             metadata,
         };
-        s.torrent.maybe_reconnect_needed_peers_for_file(file_id);
         streams.streams.insert(
             s.stream_id,
             StreamState {
@@ -383,6 +382,9 @@ impl ManagedTorrent {
             },
         );
 
+        // Changed from the original, see PATCH.md: this came before the stream was known, so a
+        // peer that was just being let go was not called back.
+        s.torrent.maybe_reconnect_needed_peers_for_file(file_id);
         s.torrent.wake_idle_peers();
 
         debug!(stream_id = s.stream_id, file_id, "started stream");

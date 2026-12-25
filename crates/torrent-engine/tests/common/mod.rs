@@ -1,6 +1,7 @@
 //! Shares files from this PC, and answers as the tracker for them.
 
 use std::{
+    net::SocketAddr,
     num::NonZeroU32,
     path::Path,
     sync::{
@@ -21,7 +22,7 @@ use tokio::{
 pub struct Seeder {
     session: Arc<Session>,
     handle: Arc<ManagedTorrent>,
-    torrent: Vec<u8>,
+    pub torrent: Vec<u8>,
     pub info_hash: String,
     pub tracker: String,
     asked: Arc<AtomicUsize>,
@@ -76,6 +77,10 @@ impl Seeder {
             asked,
             ports,
         }
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        ([127, 0, 0, 1], self.session.listen_addr().unwrap().port()).into()
     }
 
     /// How often the tracker was asked.

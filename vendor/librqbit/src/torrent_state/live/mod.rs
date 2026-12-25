@@ -1329,7 +1329,7 @@ impl PeerHandler {
             }
         };
 
-        let _error = match error {
+        let error = match error {
             Some(e) => e,
             None => {
                 trace!("peer died without errors, not re-queueing");
@@ -1344,6 +1344,15 @@ impl PeerHandler {
             debug!("torrent finished, not re-queueing");
             pe.value_mut().set_state(PeerState::NotNeeded, peers);
             return Ok(());
+        }
+
+        // Changed from the original, see PATCH.md: we let it go because there was nothing to
+        // fetch, and a stream has started since. That is not the peer's fault.
+        if matches!(error, Error::Disconnect) && !self.incoming {
+            pe.value_mut().set_state(PeerState::Queued, peers);
+            drop(pe);
+            let queued = self.state.peer_queue_tx.send(handle);
+            return queued.ok().ok_or(Error::TorrentIsNotLive);
         }
 
         pe.value_mut().set_state(PeerState::Dead, peers);
