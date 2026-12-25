@@ -21,5 +21,6 @@ pub mod router;
 pub mod secrets_windows;
 pub mod stream_text;
 pub mod subtitle_file;
+pub mod titles;
 pub mod transport;
 pub mod watching;

@@ -271,7 +271,7 @@ fn read_videos(text: &str) -> Vec<Video> {
     videos.iter().filter_map(read_video).collect()
 }
 
-fn shape_name(shape: PosterShape) -> &'static str {
+pub(crate) fn shape_name(shape: PosterShape) -> &'static str {
     match shape {
         PosterShape::Poster => "poster",
         PosterShape::Square => "square",
@@ -279,7 +279,7 @@ fn shape_name(shape: PosterShape) -> &'static str {
     }
 }
 
-fn shape(name: &str) -> PosterShape {
+pub(crate) fn shape(name: &str) -> PosterShape {
     match name {
         "square" => PosterShape::Square,
         "landscape" => PosterShape::Landscape,
