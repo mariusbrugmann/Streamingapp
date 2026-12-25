@@ -56,7 +56,8 @@ export function Posters({ id, items, className, about }: {
     <div className={className} data-posters={id}>
       {items.map((item, index) => (
         <Poster
-          key={`${index}/${item.kind}/${item.id}`}
+          // Without its place, so that it keeps the focus when others arrive before it.
+          key={`${item.kind}/${item.id}`}
           item={item}
           focusId={`${id}/${index}`}
           reachable={index === Math.min(active, items.length - 1)}

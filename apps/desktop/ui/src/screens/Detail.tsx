@@ -122,6 +122,9 @@ export function Detail({ kind, id, videoId }: {
         )}
         {!settled && <p role="status" className="dim">Loading details</p>}
         {error && <Failure message={error} retry={retryDetails} />}
+        {meta?.fromList && (
+          <p className="dim">Only its list knows this title, so there are no details.</p>
+        )}
         {about?.description && <p className="text">{about.description}</p>}
         {meta && <People meta={meta} />}
         {meta && <Links meta={meta} />}

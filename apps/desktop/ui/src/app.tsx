@@ -15,12 +15,11 @@ import { Library } from "./screens/Library.tsx";
 import { Notices } from "./screens/Notices.tsx";
 import { Player } from "./screens/Player.tsx";
 import { Profiles } from "./screens/Profiles.tsx";
-import { Search } from "./screens/Search.tsx";
+import { Search, SHORTEST_SEARCH } from "./screens/Search.tsx";
 import { Settings } from "./screens/Settings.tsx";
 import { YouTube } from "./screens/YouTube.tsx";
 import { attempt, closeTitle, setProblem, useApp, useClient, useProblem } from "./state.ts";
 
-const SEARCH_WAIT_MS = 300;
 /** These fill the window. They keep the title they came from, so that going back finds its sources. */
 const WATCHING: Route["page"][] = ["player", "youtube"];
 
@@ -129,13 +128,10 @@ function SearchBox({ route }: { route: Route }) {
   }
 
   useEffect(() => {
-    if (draft.trim() === text) return;
-    const wait = setTimeout(() => {
-      const path = paths.search(draft.trim());
-      if (route.page === "search") replace(path);
-      else if (draft.trim()) go(path);
-    }, SEARCH_WAIT_MS);
-    return () => clearTimeout(wait);
+    const wanted = draft.trim();
+    if (wanted === text) return;
+    if (route.page === "search") replace(paths.search(wanted));
+    else if (wanted.length >= SHORTEST_SEARCH) go(paths.search(wanted));
   }, [draft, text, route.page]);
 
   return (

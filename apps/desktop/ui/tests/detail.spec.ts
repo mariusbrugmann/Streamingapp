@@ -273,3 +273,10 @@ test("the filters fit every window", async ({ page }) => {
     await page.goto("about:blank");
   }
 });
+
+test("a film that only a list knows can be played", async ({ page }) => {
+  await open(page, "detail-from-list");
+  await expect(page.getByText("Only its list knows this title, so there are no details.")).toBeVisible();
+  await expect(control(page, /^Play/)).toBeEnabled();
+  await accessible(page);
+});
