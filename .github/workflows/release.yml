@@ -12,6 +12,7 @@ on:
       - scripts/notices.mjs
       - scripts/release-files.mjs
       - scripts/sign-release.sh
+      - scripts/try-app.ps1
   workflow_dispatch:
 permissions:
   contents: read
