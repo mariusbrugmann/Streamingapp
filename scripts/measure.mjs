@@ -1,0 +1,130 @@
+// Measures starts in the real app, for smoke-app.mjs.
+
+import { spawn } from "node:child_process";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
+import { expect } from "@playwright/test";
+import { button, installAddon, picture, ready } from "./drive-app.mjs";
+import { STARTS } from "./test-addon.mjs";
+
+/** Long enough for the best source to be tested, as when someone reads the page. */
+const PAGE_OPEN_MS = 1500;
+
+/** The time that so many percent of them stay within. */
+export function within(times, percent) {
+  const sorted = times.toSorted((a, b) => a - b);
+  return sorted[Math.ceil((sorted.length * percent) / 100) - 1];
+}
+
+const timing = (page) => page.evaluate(async () => {
+  const command = { type: "getSnapshot" };
+  const { snapshot } = await window.__TAURI_INTERNALS__.invoke("dispatch", { command });
+  return snapshot.player.timing;
+});
+
+const goTo = (page, path) => page.evaluate((to) => void (location.hash = to), path);
+
+/** Notes when a text first appears on the page, by the clock that the addon uses too. */
+const watchFor = (page, text) => page.evaluate((wanted) => {
+  window.seenAt = null;
+  const look = () => {
+    if (!document.querySelector("main")?.textContent.includes(wanted)) return;
+    window.seenAt = Date.now();
+    watcher.disconnect();
+  };
+  const watcher = new MutationObserver(look);
+  watcher.observe(document.body, { childList: true, subtree: true, characterData: true });
+}, text);
+
+/** Plays film number `n`, and says how long each part took. */
+async function start(page, addon, n) {
+  const id = `timed${String(n).padStart(2, "0")}`;
+  await goTo(page, "/settings");
+  await watchFor(page, `Source of ${id}`);
+  await goTo(page, `/title/movie/${id}`);
+  await ready(button(page, "Play")).toBeEnabled();
+  const shown = await page.evaluate(() => window.seenAt) - addon.answered[id];
+  await sleep(PAGE_OPEN_MS);
+  await button(page, "Play").click();
+  await picture(page);
+  const { loadSentMs, firstFrameMs } = await timing(page);
+  await page.keyboard.press("Escape");
+  return { shown, handed: loadSentMs, picture: firstFrameMs };
+}
+
+export async function meetsTargets(page, addon) {
+  const starts = [];
+  for (let n = 1; n < STARTS; n++) starts.push(await start(page, addon, n));
+  const all = (part) => starts.map((times) => times[part]);
+  const say = (what, times) =>
+    console.log(`MEASURED ${what}: median ${within(times, 50)} ms, 95% within ${within(times, 95)} ms`);
+  say("source shown after the addon's answer", all("shown"));
+  say("Play to handing the link to the player", all("handed"));
+  say("Play to first picture", all("picture"));
+
+  // Were the link two seconds away, it has to say so. Otherwise it measures nothing.
+  addon.latency = 2000;
+  const slow = await start(page, addon, STARTS);
+  addon.latency = 100;
+  console.log(`MEASURED with 2 s to the server: ${slow.picture} ms`);
+  expect(slow.picture).toBeGreaterThan(2000);
+
+  expect(Math.min(...all("shown"))).toBeGreaterThanOrEqual(0);
+  expect(within(all("shown"), 95)).toBeLessThan(50);
+  expect(within(all("handed"), 95)).toBeLessThan(100);
+  expect(within(all("picture"), 50)).toBeLessThan(1000);
+}
+
+/** Lets start-compare time the same starts from outside, as the owner will. */
+export async function comparisonAgrees(page, program, out) {
+  const compare = spawn(program, [], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+  const mouse = spawn("powershell", [
+    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(import.meta.dirname, "click.ps1"),
+  ], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+  try {
+    const said = [];
+    createInterface({ input: compare.stdout }).on("line", (line) => said.push(line));
+    const clicks = [];
+    createInterface({ input: mouse.stdout }).on("line", (line) => clicks.push(line));
+    const link = () => said.find((line) => line.includes("/manifest.json"));
+    await ready.poll(link).toBeTruthy();
+    await ready.poll(() => clicks.length, { timeout: 20_000 }).toBe(1);
+    await page.getByRole("link", { name: "Addons", exact: true }).click();
+    await installAddon(page, link().trim(), "Start times");
+    compare.stdin.write("This app\n1.0\n");
+
+    const own = [];
+    const counted = () => said.filter((line) => / of 30: /.test(line)).length;
+    for (let n = 1; n <= 30; n++) {
+      await goTo(page, `/title/movie/start${String(n).padStart(2, "0")}`);
+      await ready(button(page, "Play")).toBeEnabled();
+      await sleep(PAGE_OPEN_MS);
+      const { x, y } = await button(page, "Play").evaluate((element) => {
+        const { left, top, width, height } = element.getBoundingClientRect();
+        return {
+          x: Math.round((screenX + left + width / 2) * devicePixelRatio),
+          y: Math.round((screenY + top + height / 2) * devicePixelRatio),
+        };
+      });
+      mouse.stdin.write(`${x} ${y}\n`);
+      await picture(page);
+      await ready.poll(counted).toBe(n);
+      own.push((await timing(page)).firstFrameMs);
+      await page.keyboard.press("Escape");
+    }
+    compare.stdin.write("\n\n");
+    await new Promise((done) => compare.once("exit", done));
+    const text = readFileSync(join(program, "../comparison.txt"), "utf8");
+    console.log(text);
+    mkdirSync(out, { recursive: true });
+    copyFileSync(join(program, "../comparison.txt"), join(out, "comparison.txt"));
+    const seen = Number(/median (\d+) ms/.exec(text)[1]);
+    console.log(`MEASURED by the app itself: median ${within(own, 50)} ms, from outside: ${seen} ms`);
+    expect(Math.abs(seen - within(own, 50))).toBeLessThanOrEqual(60);
+  } finally {
+    compare.kill();
+    mouse.kill();
+  }
+}

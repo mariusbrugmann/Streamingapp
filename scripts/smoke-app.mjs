@@ -11,9 +11,10 @@ import {
   Driver, FOLDERS, button, installAddon, linkCommand, moves, mustBeUnused, picture, position,
   powershell, ready, settingsPage, slider, wake,
 } from "./drive-app.mjs";
+import { comparisonAgrees, meetsTargets } from "./measure.mjs";
 import { FORMATS, KEY, SECONDS, TORRENT_NAME, startAddon } from "./test-addon.mjs";
 
-const [path, out, seed] = process.argv.slice(2).map((argument) => resolve(argument));
+const [path, out, seed, compare] = process.argv.slice(2).map((argument) => resolve(argument));
 if (!seed) throw new Error("Name the app, a folder and the seeder.");
 mustBeUnused();
 const app = new Driver(path, out);
@@ -475,6 +476,12 @@ try {
     await close();
   }, { goOn: true });
 
+  await step("meets the start targets", async () => {
+    page = await launch();
+    await meetsTargets(page, addon);
+    await close();
+  }, { goOn: true });
+
   const dialog = () => page.getByRole("dialog", { name: "Torrents work differently" });
   await step("asks before the first torrent", async () => {
     addon.offersShort = false;
@@ -633,6 +640,14 @@ try {
     // Its address is looked for in the last step.
     await close();
   });
+
+  if (compare) {
+    await step("the comparison program measures the same as the app", async () => {
+      page = await launch();
+      await comparisonAgrees(page, compare, out);
+      await close();
+    }, { goOn: true });
+  }
 
   await step("opens fully on the screen", async () => {
     page = await launch();

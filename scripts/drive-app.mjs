@@ -60,14 +60,14 @@ export async function settingsPage(page) {
   await ready(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
 }
 
-export async function installAddon(page, address) {
+export async function installAddon(page, address, name = "Test addon") {
   await page.getByRole("link", { name: "Install an addon" }).click();
   await button(page, "Install an addon").click();
   await page.getByRole("textbox", { name: /link/ }).fill(address);
   await button(page, "Check").click();
-  await ready(page.getByRole("heading", { name: "Test addon" })).toBeVisible();
+  await ready(page.getByRole("heading", { name })).toBeVisible();
   await button(page, "Install").click();
-  await ready(page.getByText("Test addon is installed.")).toBeVisible();
+  await ready(page.getByText(`${name} is installed.`)).toBeVisible();
   await button(page, "Done").click();
 }
 

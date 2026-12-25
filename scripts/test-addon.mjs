@@ -13,6 +13,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { Transform } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -20,6 +21,10 @@ import { fileURLToPath } from "node:url";
 export const KEY = "KEY-5f2b91";
 /** The app remembers no position in videos under 3 minutes. */
 export const SECONDS = 200;
+/** Films that only measure how quickly they start: from "timed01" on. */
+export const STARTS = 31;
+/** 50 Mbps, in bytes per millisecond. */
+const SPEED = 50_000 / 8;
 /** What the shared file is called. The app has no reason to write it anywhere. */
 export const TORRENT_NAME = "NAME-8c31d0";
 /** In bytes per second: enough to play, and slow enough to still be busy a while later. */
@@ -196,7 +201,7 @@ function search(path, titles) {
   };
 }
 
-function sendVideo(request, response, path) {
+function sendVideo(request, response, path, through) {
   const { size } = statSync(path);
   const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "") ?? [];
   const start = Number(from ?? 0);
@@ -211,7 +216,22 @@ function sendVideo(request, response, path) {
   if (request.method === "HEAD") return response.end();
   const file = createReadStream(path, { start, end });
   response.on("close", () => file.destroy());
-  file.pipe(response);
+  if (through) file.pipe(through).pipe(response);
+  else file.pipe(response);
+}
+
+/** Sends a video as if from a server far away. */
+async function sendFromAfar(request, response, path) {
+  const slowly = new Transform({
+    highWaterMark: 1 << 16,
+    async transform(part, _, done) {
+      this.sent = (this.sent ?? 0) + part.length;
+      this.began ??= performance.now();
+      await sleep(Math.max(0, this.sent / SPEED - (performance.now() - this.began)));
+      done(null, part);
+    },
+  });
+  sendVideo(request, response, path, slowly);
 }
 
 /** Returns the address to install and a function that stops the server. */
@@ -234,6 +254,10 @@ export async function startAddon(port = 7123, seed) {
     heard: [],
     /** It takes those messages, but never answers them. */
     hangs: false,
+    /** To the films that measure, in milliseconds. */
+    latency: 100,
+    /** When the sources of each of them had been sent, by `Date.now()`. */
+    answered: {},
     /** The best-looking source is a version of one minute. */
     offersShort: false,
     /** Where it is, how much of it was uploaded and how often its tracker was asked. */
@@ -247,6 +271,17 @@ export async function startAddon(port = 7123, seed) {
   const server = createServer(async (request, response) => {
     const path = decodeURIComponent(new URL(request.url, origin).pathname);
     const inside = path.startsWith(`/${KEY}/`) ? path.slice(KEY.length + 1) : "";
+    const [, part, film] = /^\/(meta|stream|video)\/(?:movie\/)?(timed\d\d)\.(?:json|mkv)$/.exec(inside) ?? [];
+    if (film) {
+      await sleep(addon.latency);
+      if (part === "video") return sendFromAfar(request, response, videos["1080.mkv"]);
+      if (part === "stream") response.once("finish", () => (addon.answered[film] = Date.now()));
+      const url = `${origin}/${KEY}/video/${film}.mkv`;
+      response.writeHead(200, { "Content-Type": "application/json" });
+      return response.end(JSON.stringify(part === "meta"
+        ? { meta: { id: film, type: "movie", name: `Film ${film}` } }
+        : { streams: [{ name: `Source of ${film} 1080p`, url }] }));
+    }
     const video = videos[inside.replace(/^\/video\//, "")];
     if (video) {
       // Otherwise the app may find a longer version working first, and never try the short one.

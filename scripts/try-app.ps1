@@ -1,5 +1,5 @@
 # Runs both tests of the real app on a GitHub computer, with an installer, what is in unzipped/ and
-# updates/, and the seeder. The second one runs even when the first fails.
+# updates/, the seeder and start-compare/. The second one runs even when the first fails.
 param([Parameter(Mandatory)] [string] $Setup)
 $ErrorActionPreference = 'Stop'
 
@@ -22,5 +22,5 @@ foreach ($folder in $env:APPDATA, $env:LOCALAPPDATA) {
     Remove-Item -Recurse -Force "$folder\$($config.identifier)" -ErrorAction SilentlyContinue
 }
 if ((Start-Process $Setup /S -Wait -PassThru).ExitCode) { throw 'It could not be installed' }
-node scripts/smoke-app.mjs "$env:LOCALAPPDATA\$($config.productName)\streamingapp.exe" screenshots target/release/examples/seed.exe
+node scripts/smoke-app.mjs "$env:LOCALAPPDATA\$($config.productName)\streamingapp.exe" screenshots target/release/examples/seed.exe start-compare/start-compare.exe
 if ($failed -or $LASTEXITCODE) { exit 1 }

@@ -24,7 +24,7 @@ test("a new version is announced without interrupting", async ({ page }) => {
   await expect(notes).toHaveCount(0);
 
   await button(page, "Later").click();
-  await expect(bar(page).getByRole("status")).toBeEmpty();
+  await expect(bar(page)).toHaveCount(0);
   await expect(bar(page).getByRole("button")).toHaveCount(0);
   await expect(page.getByRole("main")).toBeFocused();
   expect(await sent(page, "dismissUpdate")).toHaveLength(1);

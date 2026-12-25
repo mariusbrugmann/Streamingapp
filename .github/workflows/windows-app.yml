@@ -26,7 +26,7 @@ jobs:
   build:
     needs: mpv
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       # So the app runs on PCs without the Visual C++ runtime.
       RUSTFLAGS: -C target-feature=+crt-static
@@ -61,6 +61,8 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
       - name: Build the seeder for the test
         run: cargo build --release -p torrent-engine --example seed
+      - name: Build the comparison program
+        run: ./scripts/make-compare.ps1
       - name: Collect files
         run: |
           New-Item -ItemType Directory streamingapp, unzipped | Out-Null
@@ -70,6 +72,11 @@ jobs:
         with:
           name: streamingapp
           path: streamingapp
+      # Not a part of the app either: see item 33 of the checklist.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: start-compare
+          path: start-compare
       # Only for the test, and not a part of the app.
       - uses: actions/upload-artifact@v4
         with:
