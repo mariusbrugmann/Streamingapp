@@ -129,9 +129,9 @@ impl Preparer {
                 _ => None,
             };
             let (opening, mut unfinished) = match taken {
-                Some(Taken::Open(torrent)) => return Ok(torrent),
+                Some(Taken::Open(torrent)) if torrent.is_alive() => return Ok(torrent),
                 Some(Taken::Opening(opening, unfinished)) => (opening, Some(unfinished)),
-                None => (open(torrents, request), None),
+                Some(Taken::Open(_)) | None => (open(torrents, request), None),
             };
             let started = unfinished.as_ref().map_or(Instant::now(), |u| u.started);
             let opened = opening.await;
@@ -252,8 +252,8 @@ impl Unfinished {
                 self.peers = peers;
                 probe
             }
-            Err(FailReason::TimedOut) => Probe::NoAnswer,
-            Err(FailReason::TorrentsOff) => Probe::None,
+            Err(FailReason::TimedOut | FailReason::ProxyFailed) => Probe::NoAnswer,
+            Err(FailReason::TorrentsOff | FailReason::ProxyChanged) => Probe::None,
             Err(_) => Probe::Failed,
         };
         self.say(probe);

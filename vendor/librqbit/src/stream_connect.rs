@@ -76,10 +76,18 @@ impl SocksProxyConfig {
             other => anyhow::bail!("unsupported proxy URL scheme \"{other}\""),
         }
         let host = url.host_str().context("missing host")?;
+        // An IPv6 address has brackets in a URL only.
+        let host = host.trim_start_matches('[').trim_end_matches(']');
         let port = url.port().context("missing port")?;
-        let up = url
-            .password()
-            .map(|p| (url.username().to_owned(), p.to_owned()));
+        let decode = |text: &str| -> anyhow::Result<String> {
+            Ok(urlencoding::decode(text)
+                .context("invalid name or password")?
+                .into_owned())
+        };
+        let up = match url.password() {
+            Some(p) => Some((decode(url.username())?, decode(p)?)),
+            None => None,
+        };
         Ok(Self {
             host: host.to_owned(),
             port,

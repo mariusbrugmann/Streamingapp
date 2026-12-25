@@ -216,6 +216,10 @@ impl OpenTorrent for SwarmTorrent {
             ..TorrentActivity::default()
         }
     }
+
+    fn is_alive(&self) -> bool {
+        true
+    }
 }
 
 impl Drop for SwarmTorrent {

@@ -15,7 +15,7 @@ use media_core::{
         TrackPreference,
         choose::{first_video, previous_video, video_label},
     },
-    player::TorrentSource,
+    player::{FailReason, TorrentSource},
     prepare::{Preparer, Tester},
     probe::Prober,
     ranking::{self, Filters, Health, Plays, Probe, RankContext, Ranked, health},
@@ -651,6 +651,11 @@ impl Sessions {
             self.engine.set_subtitle_style(now.subtitle_style.into());
         }
         self.set_torrent_use(now.torrents.use_torrents.into());
+    }
+
+    /// What plays went the old way, so it cannot go on. The next start goes the new one.
+    pub fn torrent_route_changed(&self) {
+        self.engine.end_torrent(FailReason::ProxyChanged);
     }
 
     /// Applies to every open title at once, and to what plays.

@@ -1,7 +1,7 @@
 import type {
   About, AddonItem, AppError, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, Filters,
-  LibraryItem, PlayerSnapshot, ProfileItem, Settings, StreamSession, TitleState, UpdateState,
-  WatchItem,
+  LibraryItem, PlayerSnapshot, ProfileItem, Settings, StreamSession, TitleState, TorrentState,
+  UpdateState, WatchItem,
 } from "./generated/api.ts";
 
 /** Which rows a request fills. Each new request of a kind replaces the one before it. */
@@ -29,6 +29,8 @@ export type State = {
   receivedLink: string | null;
   /** A newer version of the app. */
   update: UpdateState;
+  /** How the app takes part in torrents, and through which proxy. */
+  torrents: TorrentState;
   /** What is known about titles that were opened, by `titleKey`. */
   titles: Record<string, TitleState>;
   fullscreen: boolean;
@@ -56,6 +58,11 @@ export const newSettings: Settings = {
   openStremioLinks: false, lookForUpdates: true,
 };
 
+export const noNetwork: TorrentState = {
+  engine: "off", proxy: "off", proxyHost: null, proxyPort: null, proxyUser: null,
+  hasPassword: false,
+};
+
 export const titleKey = (kind: string, id: string) => `${kind}/${id}`;
 
 const KEPT_SESSIONS = 4;
@@ -66,7 +73,7 @@ export class Store {
     ready: false, startError: null, addons: [], catalogs: [], player: idlePlayer, rows: {}, sessions: {},
     library: [], continueWatching: [], filters: noFilters, settings: newSettings, profiles: [],
     about: { version: "", playerVersion: "" }, receivedLink: null, update: { type: "none" },
-    titles: {}, fullscreen: false,
+    torrents: noNetwork, titles: {}, fullscreen: false,
   };
   #listeners = new Set<() => void>();
   /** Kinds of news that came before the snapshot, which is older. */
@@ -86,7 +93,7 @@ export class Store {
     if (this.#news.has("reset")) return;
     const {
       addons, catalogs, player, library, continueWatching, filters, settings, profiles, about,
-      receivedLink, update,
+      receivedLink, update, torrents,
     } = snapshot;
     this.#set({
       ready: true, about, player: newer(this.#state.player, player),
@@ -97,6 +104,7 @@ export class Store {
       ...(this.#news.has("profilesChanged") ? {} : { profiles }),
       ...(this.#news.has("linkReceived") ? {} : { receivedLink }),
       ...(this.#news.has("updateChanged") ? {} : { update }),
+      ...(this.#news.has("torrentStateChanged") ? {} : { torrents }),
     });
   }
 
@@ -127,6 +135,8 @@ export class Store {
         return this.takeSession(event.session);
       case "libraryChanged":
         return this.#set({ library: event.library, continueWatching: event.continueWatching });
+      case "torrentStateChanged":
+        return this.#set({ torrents: event.state });
       case "filtersChanged":
         return this.#set({ filters: event.filters });
       case "settingsChanged":

@@ -4,7 +4,11 @@ use std::{num::NonZeroU32, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use media_app::TorrentControl;
-use media_core::player::{FailReason, OpenTorrent, TorrentActivity, TorrentRequest, TorrentSource};
+use media_core::player::{
+    FailReason, OpenTorrent, Proxy, TorrentActivity, TorrentRequest, TorrentRoute, TorrentSource,
+    TorrentStatus,
+};
+use tokio::sync::watch;
 use torrent_engine::{Limits, Options, TorrentEngine};
 
 /// Long enough to look for something else to watch without starting over.
@@ -56,6 +60,18 @@ impl TorrentSource for Torrents {
 impl TorrentControl for Torrents {
     fn set_limits(&self, upload_kb: Option<u32>, disk_gb: u32) {
         self.0.set_limits(limits(upload_kb, disk_gb));
+    }
+
+    fn set_route(&self, route: TorrentRoute) {
+        self.0.set_route(route);
+    }
+
+    async fn check_proxy(&self, proxy: &Proxy) -> Result<(), FailReason> {
+        self.0.check_proxy(proxy).await
+    }
+
+    fn status(&self) -> watch::Receiver<TorrentStatus> {
+        self.0.status()
     }
 
     fn leave_when_unused(&self) {

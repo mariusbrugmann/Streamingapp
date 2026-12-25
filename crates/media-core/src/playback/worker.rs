@@ -414,6 +414,7 @@ impl Worker {
             Command::PlayNext => return self.play_next(),
             Command::CancelNext => self.cancel_next(),
             Command::SetTorrentUse(torrents) => return self.set_torrent_use(torrents),
+            Command::EndTorrent(reason) => self.end_torrent(reason),
             Command::DismissTorrentNotice => {
                 let Some(current) = &mut self.current else {
                     return Publish::No;
@@ -458,7 +459,8 @@ impl Worker {
         }
         let asking = current.asking.take();
         if !on {
-            self.stop_torrents();
+            self.stop_search();
+            self.end_torrent(FailReason::TorrentsOff);
         }
         let Some(current) = &mut self.current else {
             return Publish::No;
@@ -516,8 +518,7 @@ impl Worker {
     }
 
     /// Ends what the user no longer wants. The place in the film stays.
-    fn stop_torrents(&mut self) {
-        self.stop_search();
+    fn end_torrent(&mut self, reason: FailReason) {
         let Some(current) = &mut self.current else {
             return;
         };
@@ -527,10 +528,10 @@ impl Worker {
         }
         match current.stage {
             Stage::Playing if current.switch.is_some() => {
-                self.lost(FailReason::TorrentsOff);
+                self.lost(reason);
             }
             Stage::Playing | Stage::Starting { .. } => {
-                self.source_failed(FailReason::TorrentsOff);
+                self.source_failed(reason);
             }
             _ => {}
         }

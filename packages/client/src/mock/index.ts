@@ -2,9 +2,9 @@ import type { Transport } from "../client.ts";
 import type {
   AddonItem, AddonTarget, AppError, AppEvent, AppSnapshot, CatalogRow, Command, ErrorCode,
   Filters, Inspection, ListedItem, MetaPreview, PlayerSnapshot, ProfileItem, Quality, Reply,
-  Settings, StreamSession, TorrentUse, Track, UpdateState, Warning,
+  Settings, StreamSession, TorrentState, TorrentUse, Track, UpdateState, Warning,
 } from "../generated/api.ts";
-import { idlePlayer, newSettings, noFilters } from "../store.ts";
+import { idlePlayer, newSettings, noFilters, noNetwork } from "../store.ts";
 import { ADDONS, EPISODES, SOURCES, addon, details, notices, series, title, titles } from "./data.ts";
 import { Shelf } from "./shelf.ts";
 import {
@@ -184,6 +184,19 @@ export function mockTransport(name: ScenarioName): Transport {
     if (refusal) setUpdate({ type: "failed", version, message: refusal });
     else setUpdate({ type: "ready", version });
     refusal = undefined;
+  }
+
+  let network: TorrentState = { ...noNetwork, ...scenario.network };
+  function setNetwork(change: Partial<TorrentState>) {
+    network = { ...network, ...change };
+    emit({ type: "torrentStateChanged", state: network });
+  }
+  /** A proxy whose name begins with "dead" never answers. */
+  async function checkProxy() {
+    setNetwork({ proxy: "checking" });
+    await wait(300);
+    if (network.proxy !== "checking") return;
+    setNetwork({ proxy: network.proxyHost?.startsWith("dead") ? "fails" : "works" });
   }
 
   // Rows
@@ -717,6 +730,7 @@ export function mockTransport(name: ScenarioName): Transport {
     addons, catalogs: catalogs(), player, library: shelf.library(),
     continueWatching: shelf.continueWatching(), filters, settings, profiles: profileItems(),
     about: { version: "0.1.0", playerVersion: "preview" }, receivedLink, update,
+    torrents: network,
   });
 
   async function handle(command: Command): Promise<Reply> {
@@ -844,12 +858,32 @@ export function mockTransport(name: ScenarioName): Transport {
         sessions.clear();
         starts = [];
         settings = newSettings;
+        network = noNetwork;
         filters = noFilters;
         addons = [];
         active = { id: "1", name: "Default", addons, filters, missing: [] };
         profiles = [active];
         setPlayer({ ...idlePlayer, revision: player.revision });
         emit({ type: "reset", snapshot: snapshot() });
+        return done;
+      case "setTorrentProxy": {
+        const { host, port, user, password } = command;
+        if (/[^\w.-]/.test(host)) {
+          throw fail("invalidValue",
+            "Type the proxy's address without a port, such as proxy.example or 10.0.0.2.");
+        }
+        if (user && !password && !network.hasPassword) {
+          throw fail("invalidValue", "Type the password too.");
+        }
+        setNetwork({ proxyHost: host, proxyPort: port, proxyUser: user, hasPassword: !!user });
+        void checkProxy();
+        return done;
+      }
+      case "removeTorrentProxy":
+        setNetwork({ ...noNetwork, engine: network.engine });
+        return done;
+      case "testTorrentProxy":
+        await checkProxy();
         return done;
       case "dismissLink":
         receivedLink = null;

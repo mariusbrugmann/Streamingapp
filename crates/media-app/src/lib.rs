@@ -21,6 +21,7 @@ mod sessions;
 mod settings;
 mod subtitles;
 pub mod text;
+mod torrents;
 mod updates;
 
 use std::{
@@ -35,13 +36,16 @@ use media_core::{
     history::StartHistory,
     library::Library,
     playback::Engine,
-    player::{Player, PlayerEvent, TorrentSource},
+    player::{FailReason, Player, PlayerEvent, Proxy, TorrentRoute, TorrentSource, TorrentStatus},
     probe::Prober,
     registry::{Registry, SecretBox},
     router::StreamRouter,
     transport::http_client,
 };
-use tokio::{sync::mpsc, time::timeout};
+use tokio::{
+    sync::{mpsc, watch},
+    time::timeout,
+};
 use url::Url;
 
 pub use crate::updates::{NewVersion, UpdateError, Updates};
@@ -57,6 +61,7 @@ use crate::{
     recorder::Recorder,
     sessions::{Sessions, Titles},
     subtitles::Subtitles,
+    torrents::Network,
     updates::Updater,
 };
 
@@ -97,6 +102,11 @@ pub struct LinkError;
 pub trait TorrentControl: TorrentSource {
     /// Applies at once. Without `upload_kb` (per second) there is no limit.
     fn set_limits(&self, upload_kb: Option<u32>, disk_gb: u32);
+    /// Called before the first `open`. Ends everything that goes another way.
+    fn set_route(&self, route: TorrentRoute);
+    /// Asks the proxy for nothing but whether it would do its work.
+    async fn check_proxy(&self, proxy: &Proxy) -> Result<(), FailReason>;
+    fn status(&self) -> watch::Receiver<TorrentStatus>;
     /// Leaves the network as soon as no torrent is open, instead of staying for the next one.
     fn leave_when_unused(&self);
     /// Leaves the network, and deletes everything that was kept about it.
@@ -132,6 +142,7 @@ pub struct App {
     journal: Arc<Journal>,
     database: Database,
     torrents: Arc<dyn TorrentControl>,
+    network: Network,
     open_in_browser: Arc<dyn Fn(&Url) + Send + Sync>,
     emit: Emit,
 }
@@ -145,6 +156,12 @@ impl App {
         let emit: Emit = Arc::new(emit);
         let settings = settings::load(&services.database)?;
         settings::limit(&*services.torrents, &settings);
+        let network = Network::new(
+            services.torrents.clone(),
+            services.database.clone(),
+            services.secrets.clone(),
+            emit.clone(),
+        )?;
         if settings.open_stremio_links {
             // The app may have moved. If this fails, the links still open the old one.
             let _ = services.links.set(true);
@@ -248,6 +265,7 @@ impl App {
             journal,
             database: services.database.clone(),
             torrents: services.torrents,
+            network,
             open_in_browser: services.open_in_browser,
             emit,
         })
@@ -299,6 +317,7 @@ impl App {
             about: self.about.clone(),
             received_link: lock(&self.received_link).clone(),
             update: self.updater.state(),
+            torrents: self.network.state(),
         })
     }
 
@@ -317,6 +336,22 @@ impl App {
                 snapshot: self.snapshot()?,
             }),
             Command::ClearHistory => self.clear_history().await,
+            Command::SetTorrentProxy {
+                host,
+                port,
+                user,
+                password,
+            } => {
+                self.network.set(&host, port, user, password)?;
+                self.sessions.torrent_route_changed();
+                Ok(Reply::Done)
+            }
+            Command::RemoveTorrentProxy => {
+                self.network.remove()?;
+                self.sessions.torrent_route_changed();
+                Ok(Reply::Done)
+            }
+            Command::TestTorrentProxy => self.network.test().await,
             Command::ClearTimings => self.clear_timings(),
             Command::GetRecentStarts => self.recent_starts(),
             Command::DeleteAllData => self.delete_all_data().await,

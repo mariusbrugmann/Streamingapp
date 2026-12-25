@@ -63,6 +63,7 @@ impl App {
             *lock(&self.received_link) = None;
             let settings = settings::load(&self.database)?;
             settings::limit(&*self.torrents, &settings);
+            self.network.forget();
             self.sessions.reset(&settings);
             self.sessions.set_filters(&self.addons.filters()?);
             *now = settings;

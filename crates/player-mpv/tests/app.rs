@@ -12,7 +12,10 @@ use media_app::{
 };
 use media_core::{
     database::Database,
-    player::{FailReason, OpenTorrent, TorrentActivity, TorrentRequest, TorrentSource},
+    player::{
+        FailReason, OpenTorrent, Proxy, TorrentActivity, TorrentRequest, TorrentRoute,
+        TorrentSource, TorrentStatus,
+    },
     probe::HttpProber,
     registry::{SecretBox, SecretError},
 };
@@ -20,7 +23,7 @@ use player_mpv::{MpvPlayer, PlayerConfig};
 use serde_json::{Value, json};
 use site::{Link, Route, Site, clip};
 use tempfile::TempDir;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 struct Plain;
 impl SecretBox for Plain {
@@ -92,6 +95,13 @@ impl TorrentControl for NoTorrents {
     async fn forget(&self) {}
     fn leave_when_unused(&self) {}
     fn shut_down(&self) {}
+    fn set_route(&self, _: TorrentRoute) {}
+    async fn check_proxy(&self, _: &Proxy) -> Result<(), FailReason> {
+        Err(FailReason::ProxyFailed)
+    }
+    fn status(&self) -> watch::Receiver<TorrentStatus> {
+        watch::Sender::new(TorrentStatus::default()).subscribe()
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

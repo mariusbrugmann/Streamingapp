@@ -1,6 +1,6 @@
 import type {
   RecentStart, Settings, AddonItem, AddonStatus, CatalogInfo, LoadStatus, Meta, MissingItem, MetaPreview, PlayerPhase, PlayerSnapshot,
-  Filters, StreamItem, StreamPhase, TorrentSettings, Track,
+  Filters, StreamItem, StreamPhase, TorrentSettings, TorrentState, Track,
 } from "../generated/api.ts";
 import { ADDONS, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
 import type { Saved } from "./shelf.ts";
@@ -56,6 +56,7 @@ export type Scenario = {
   saved?: () => Saved[];
   filters?: Partial<Filters>;
   torrents?: Partial<TorrentSettings>;
+  network?: Partial<TorrentState>;
   /** The active one has `addons`. */
   profiles?: MockProfile[];
   /** Said to every profile file. */
@@ -395,6 +396,20 @@ const all = {
   "torrents-off": {
     about: "Torrents are turned off", route: MOVIE, torrents: { useTorrents: "off" },
     sources: { phase: "complete", addons: ["done", "done"] },
+  },
+
+  "torrents-proxy": {
+    about: "Torrents go through a proxy", route: "/settings", torrents: { useTorrents: "on" },
+    network: { engine: "running", proxy: "works", proxyHost: "proxy.example", proxyPort: 1080,
+      proxyUser: "me", hasPassword: true },
+  },
+  "torrents-proxy-fails": {
+    about: "The proxy does not answer", route: "/settings", torrents: { useTorrents: "on" },
+    network: { proxy: "fails", proxyHost: "dead.example", proxyPort: 1080 },
+  },
+  "torrents-proxy-unreadable": {
+    about: "The saved proxy cannot be read", route: "/settings", torrents: { useTorrents: "on" },
+    network: { proxy: "fails" },
   },
 
   "player-choosing": { about: "Looking for the best source", route: "/player", phase: "choosing" },

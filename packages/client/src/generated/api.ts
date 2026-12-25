@@ -42,7 +42,7 @@ message: string,
  */
 retryable: boolean, };
 
-export type AppEvent = { "type": "linkReceived", text: string, } | { "type": "reset", snapshot: AppSnapshot, } | { "type": "profilesChanged", profiles: Array<ProfileItem>, } | { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, } | { "type": "settingsChanged", settings: Settings, } | { "type": "updateChanged", state: UpdateState, };
+export type AppEvent = { "type": "linkReceived", text: string, } | { "type": "reset", snapshot: AppSnapshot, } | { "type": "profilesChanged", profiles: Array<ProfileItem>, } | { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, } | { "type": "settingsChanged", settings: Settings, } | { "type": "updateChanged", state: UpdateState, } | { "type": "torrentStateChanged", state: TorrentState, };
 
 export type AppSnapshot = { addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, player: PlayerSnapshot, library: Array<LibraryItem>, 
 /**
@@ -56,7 +56,7 @@ profiles: Array<ProfileItem>, about: About,
 /**
  * A link to an addon that was opened in the browser, until it is dismissed.
  */
-receivedLink: string | null, update: UpdateState, };
+receivedLink: string | null, update: UpdateState, torrents: TorrentState, };
 
 /**
  * A catalog that can be browsed.
@@ -88,7 +88,11 @@ name: string, inLibrary: boolean, } | { "type": "setWatched", metaKind: string, 
 /**
  * Used when no addon has details.
  */
-name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "updateSettings", settings: Settings, } | { "type": "answerTorrentNotice", accept: boolean, } | { "type": "dismissTorrentNotice" } | { "type": "clearHistory" } | { "type": "clearTimings" } | { "type": "getRecentStarts" } | { "type": "deleteAllData" } | { "type": "exportLog" } | { "type": "dismissLink" } | { "type": "checkForUpdate" } | { "type": "installUpdate" } | { "type": "dismissUpdate" } | { "type": "getNotices" } | { "type": "openStreamSession", metaKind: string, metaId: string, 
+name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "updateSettings", settings: Settings, } | { "type": "answerTorrentNotice", accept: boolean, } | { "type": "dismissTorrentNotice" } | { "type": "clearHistory" } | { "type": "setTorrentProxy", host: string, port: number, user: string | null, 
+/**
+ * `null` keeps the saved one.
+ */
+password: string | null, } | { "type": "removeTorrentProxy" } | { "type": "testTorrentProxy" } | { "type": "clearTimings" } | { "type": "getRecentStarts" } | { "type": "deleteAllData" } | { "type": "exportLog" } | { "type": "dismissLink" } | { "type": "checkForUpdate" } | { "type": "installUpdate" } | { "type": "dismissUpdate" } | { "type": "getNotices" } | { "type": "openStreamSession", metaKind: string, metaId: string, 
 /**
  * Left out, the addon's suggestion or the first released episode is used.
  */
@@ -469,11 +473,15 @@ videos: { [key in string]: WatchState }, };
  */
 export type TorrentActivity = { peers: number, downloadBps: number, uploadBps: number, };
 
+export type TorrentEngineState = "off" | "starting" | "running";
+
 export type TorrentNotice = { 
 /**
  * What the user picked. `null` when Play found nothing but torrents.
  */
 streamId: string | null, };
+
+export type TorrentProxyState = "off" | "notTested" | "checking" | "works" | "fails";
 
 export type TorrentSettings = { useTorrents: TorrentUse, 
 /**
@@ -484,6 +492,15 @@ uploadLimitKb: number | null,
  * How much a torrent that plays may take, from 1 to 500. It is deleted afterwards.
  */
 diskLimitGb: number, };
+
+/**
+ * How the app takes part in torrents now.
+ */
+export type TorrentState = { engine: TorrentEngineState, proxy: TorrentProxyState, 
+/**
+ * `null` without a proxy, and when the saved one cannot be read. Torrents then wait.
+ */
+proxyHost: string | null, proxyPort: number | null, proxyUser: string | null, hasPassword: boolean, };
 
 export type TorrentUse = "ask" | "on" | "off";
 

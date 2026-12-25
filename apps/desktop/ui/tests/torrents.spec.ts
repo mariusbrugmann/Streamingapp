@@ -214,3 +214,62 @@ test("tests a source by hand", async ({ page }) => {
   expect(await answers(page)).toEqual([true]);
   await accessible(page);
 });
+
+const torrents = (page: Page) => page.getByRole("region", { name: "Torrents" });
+
+test("sets up and tests a proxy", async ({ page }) => {
+  await open(page, "settings");
+  await expect(torrents(page).getByText("Torrents use your own connection.")).toBeVisible();
+  await control(page, "Set up a proxy").press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Proxy for torrents" });
+  await expect(dialog.getByLabel("Address")).toBeFocused();
+  await dialog.getByLabel("Address").fill("socks5://proxy.example");
+  await dialog.getByLabel("Port").fill("70000");
+  await expect(dialog.getByText("Type a number from 1 to 65535.")).toBeVisible();
+  await dialog.getByLabel("Port").fill("1081");
+  await dialog.getByLabel("Name").fill("me");
+  await dialog.getByLabel("Password").fill("word");
+  await accessible(page);
+  await control(page, "Save and test").click();
+  await expect(dialog.getByRole("alert")).toContainText("without a port");
+  await dialog.getByLabel("Address").fill("proxy.example");
+  await dialog.getByLabel("Address").press("Enter");
+  await expect(dialog).toHaveCount(0);
+  const through = "Torrents go through proxy.example, port 1081.";
+  await expect(torrents(page).getByRole("status")).toHaveText(`${through} It works.`);
+  const [, saved] = await sent(page, "setTorrentProxy");
+  expect(saved).toMatchObject({ host: "proxy.example", port: 1081, user: "me", password: "word" });
+
+  await control(page, "Change the proxy").click();
+  await expect(dialog.getByLabel("Password")).toHaveValue("");
+  await expect(dialog.getByLabel("Password")).toHaveAttribute("placeholder", "Keep the saved one");
+  await page.keyboard.press("Escape");
+  await control(page, "Test the proxy").press("Enter");
+  await expect(torrents(page).getByRole("status")).toHaveText(`${through} Testing`);
+  await expect(control(page, "Test the proxy")).toBeFocused();
+  await expect(torrents(page).getByRole("status")).toHaveText(`${through} It works.`);
+  await control(page, "Remove the proxy").click();
+  await expect(torrents(page).getByRole("status")).toHaveText("Torrents use your own connection.");
+});
+
+test("a failing proxy says that torrents wait", async ({ page }) => {
+  await open(page, "torrents-proxy-fails");
+  await expect(torrents(page).getByRole("status")).toContainText("Torrents wait until it works");
+  await accessible(page);
+  await open(page, "torrents-proxy-unreadable");
+  await expect(torrents(page).getByRole("status")).toContainText("could not be read");
+  await expect(control(page, "Set up a proxy")).toBeVisible();
+  await expect(control(page, "Remove the proxy")).toBeVisible();
+  await expect(control(page, "Test the proxy")).toHaveCount(0);
+});
+
+test("the proxy fits every window", async ({ page }) => {
+  for (const size of SIZES) {
+    await page.setViewportSize(size);
+    await open(page, "torrents-proxy");
+    await expect(torrents(page).getByText("The app is connected for torrents.")).toBeVisible();
+    await fits(page);
+    await control(page, "Change the proxy").click();
+    await fits(page);
+  }
+});

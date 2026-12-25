@@ -21,8 +21,9 @@ use media_app::{
 use media_core::{
     database::Database,
     player::{
-        FailReason, LoadRequest, OpenTorrent, Player, PlayerError, PlayerEvent, SubtitleFile,
-        SubtitleStyle, TorrentActivity, TorrentRequest, TorrentSource, TrackKind,
+        FailReason, LoadRequest, OpenTorrent, Player, PlayerError, PlayerEvent, Proxy, ProxyState,
+        SubtitleFile, SubtitleStyle, TorrentActivity, TorrentRequest, TorrentRoute, TorrentSource,
+        TorrentStatus, TrackKind,
     },
     probe::{ProbeOk, Prober},
     registry::{SecretBox, SecretError},
@@ -112,6 +113,9 @@ impl Player for FakePlayer {
 pub struct FakeTorrents {
     pub opened: Mutex<Vec<TorrentRequest>>,
     pub calls: Mutex<Vec<String>>,
+    pub routes: Mutex<Vec<TorrentRoute>>,
+    pub proxy_fails: AtomicBool,
+    pub status: watch::Sender<TorrentStatus>,
 }
 
 struct FakeTorrent;
@@ -125,6 +129,10 @@ impl OpenTorrent for FakeTorrent {
             download_bps: 1_200_000,
             upload_bps: 40_000,
         }
+    }
+
+    fn is_alive(&self) -> bool {
+        true
     }
 }
 
@@ -145,6 +153,29 @@ impl TorrentControl for FakeTorrents {
     fn set_limits(&self, upload_kb: Option<u32>, disk_gb: u32) {
         let call = format!("limits {upload_kb:?} {disk_gb}");
         self.calls.lock().unwrap().push(call);
+    }
+    fn set_route(&self, route: TorrentRoute) {
+        let proxy = match route {
+            TorrentRoute::Direct => ProxyState::Off,
+            TorrentRoute::Proxy(_) => ProxyState::Unknown,
+            TorrentRoute::Blocked => ProxyState::Fails,
+        };
+        self.routes.lock().unwrap().push(route);
+        self.status.send_modify(|now| now.proxy = proxy);
+    }
+    async fn check_proxy(&self, _: &Proxy) -> Result<(), FailReason> {
+        self.status
+            .send_modify(|now| now.proxy = ProxyState::Checking);
+        let fails = self.proxy_fails.load(Ordering::Relaxed);
+        let (proxy, result) = match fails {
+            true => (ProxyState::Fails, Err(FailReason::ProxyFailed)),
+            false => (ProxyState::Works, Ok(())),
+        };
+        self.status.send_modify(|now| now.proxy = proxy);
+        result
+    }
+    fn status(&self) -> watch::Receiver<TorrentStatus> {
+        self.status.subscribe()
     }
     fn leave_when_unused(&self) {
         self.calls.lock().unwrap().push("leave".into());

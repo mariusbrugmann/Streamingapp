@@ -22,6 +22,10 @@ type PageRequest = Omit<Extract<Command, { type: "getCatalog" }>, "type">;
 export type TitleName = { metaKind: string; metaId: string; name: string };
 
 /** Everything the interface can do. Every promise rejects with an `AppError`. */
+export type TorrentProxy = {
+  host: string; port: number; user: string | null; password: string | null;
+};
+
 export interface Client {
   state(): State;
   subscribe(listener: () => void): () => void;
@@ -81,6 +85,10 @@ export interface Client {
   /** Forgets positions and watched marks. The library stays. */
   clearHistory(): Promise<void>;
   /** Forgets how long sources took to start. */
+  /** Without a password, the saved one is kept. `state().torrents` tells whether it works. */
+  setTorrentProxy(proxy: TorrentProxy): Promise<void>;
+  removeTorrentProxy(): Promise<void>;
+  testTorrentProxy(): Promise<void>;
   clearTimings(): Promise<void>;
   /** Newest first. */
   getRecentStarts(): Promise<RecentStart[]>;
@@ -250,6 +258,9 @@ export function createClient(transport: Transport): Client {
     answerTorrentNotice: (accept) => done({ type: "answerTorrentNotice", accept }),
     dismissTorrentNotice: () => done({ type: "dismissTorrentNotice" }),
     clearHistory: () => done({ type: "clearHistory" }),
+    setTorrentProxy: (proxy) => done({ type: "setTorrentProxy", ...proxy }),
+    removeTorrentProxy: () => done({ type: "removeTorrentProxy" }),
+    testTorrentProxy: () => done({ type: "testTorrentProxy" }),
     clearTimings: () => done({ type: "clearTimings" }),
     getRecentStarts: async () => (await send({ type: "getRecentStarts" }, "recentStarts")).starts,
     deleteAllData: () => done({ type: "deleteAllData" }),

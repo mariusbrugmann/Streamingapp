@@ -3,6 +3,7 @@ import type { TorrentSettings as Saved, TorrentUse } from "@app/client";
 import { useSettings } from "../state.ts";
 import { Choice } from "./Choice.tsx";
 import { Field } from "./Field.tsx";
+import { TorrentProxy } from "./TorrentProxy.tsx";
 
 /** The limits as they were typed. */
 type Draft = { upload: string; disk: string };
@@ -96,6 +97,7 @@ export function TorrentSettings() {
           see your IP address. While you watch a torrent, it is also uploaded to them.
         </p>
       )}
+      <TorrentProxy />
     </>
   );
 }

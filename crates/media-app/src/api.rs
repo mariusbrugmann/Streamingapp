@@ -262,6 +262,17 @@ pub enum Command {
     DismissTorrentNotice,
     /// Stops playback, then forgets positions and watched marks. The library stays.
     ClearHistory,
+    /// Sends all torrent traffic through this SOCKS5 server from now on, and asks it at once.
+    SetTorrentProxy {
+        host: String,
+        port: u16,
+        user: Option<String>,
+        /// `null` keeps the saved one.
+        password: Option<String>,
+    },
+    RemoveTorrentProxy,
+    /// Asks the proxy again. [`AppEvent::TorrentStateChanged`] tells what comes of it.
+    TestTorrentProxy,
     /// Forgets how long sources took to start.
     ClearTimings,
     /// The latest, newest first.
@@ -620,6 +631,45 @@ pub enum AppEvent {
     UpdateChanged {
         state: UpdateState,
     },
+    TorrentStateChanged {
+        state: TorrentState,
+    },
+}
+
+/// How the app takes part in torrents now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct TorrentState {
+    pub engine: TorrentEngineState,
+    pub proxy: TorrentProxyState,
+    /// `null` without a proxy, and when the saved one cannot be read. Torrents then wait.
+    pub proxy_host: Option<String>,
+    pub proxy_port: Option<u16>,
+    pub proxy_user: Option<String>,
+    pub has_password: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum TorrentEngineState {
+    Off,
+    Starting,
+    Running,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum TorrentProxyState {
+    Off,
+    /// Set, but not asked since the app started.
+    NotTested,
+    Checking,
+    Works,
+    /// Torrents wait. They never go around it.
+    Fails,
 }
 
 /// What is known about a newer version of the app.
@@ -672,6 +722,7 @@ pub struct AppSnapshot {
     /// A link to an addon that was opened in the browser, until it is dismissed.
     pub received_link: Option<String>,
     pub update: UpdateState,
+    pub torrents: TorrentState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]

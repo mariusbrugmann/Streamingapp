@@ -3,7 +3,7 @@ import { createClient, type Transport } from "../src/index.ts";
 import type {
   AppEvent, CatalogRow, Command, PlayerSnapshot, Reply, StreamSession,
 } from "../src/index.ts";
-import { idlePlayer, newSettings, noFilters } from "../src/store.ts";
+import { idlePlayer, newSettings, noFilters, noNetwork } from "../src/store.ts";
 
 type Answer = (command: Command) => Reply | Promise<Reply>;
 
@@ -19,6 +19,7 @@ function wire(answer: Answer) {
           addons: [], catalogs: [], player: idlePlayer, library: [], continueWatching: [],
           filters: noFilters, settings: newSettings, profiles: [],
           about: { version: "1", playerVersion: "2" }, receivedLink: null, update: { type: "none" },
+          torrents: noNetwork,
         } };
       }
       return answer(command);
@@ -194,7 +195,7 @@ test("a reset forgets everything, whatever the first answer says", async () => {
   say({ type: "reset", snapshot: {
     addons: [], catalogs: [], player: player(null, 8), library: [], continueWatching: [],
     filters: noFilters, settings: newSettings, profiles: [], about,
-    receivedLink: null, update: { type: "none" },
+    receivedLink: null, update: { type: "none" }, torrents: noNetwork,
   } });
   await new Promise((done) => setTimeout(done));
   const state = client.state();

@@ -701,7 +701,8 @@ impl Session {
             let proxy_config = match proxy_url {
                 Some(pu) => Some(
                     SocksProxyConfig::parse(pu)
-                        .with_context(|| format!("error parsing proxy url {pu}"))?,
+                        // The address can hold a password.
+                        .context("error parsing proxy url")?,
                 ),
                 None => None,
             };

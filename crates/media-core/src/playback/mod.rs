@@ -16,8 +16,8 @@ use crate::{
     history::{StartHistory, StartTiming},
     model::Video,
     player::{
-        Player, PlayerEvent, SubtitleFile, SubtitleStyle, TorrentActivity, TorrentSource, Track,
-        TrackKind,
+        FailReason, Player, PlayerEvent, SubtitleFile, SubtitleStyle, TorrentActivity,
+        TorrentSource, Track, TrackKind,
     },
     prepare::Preparer,
     ranking::{Filters, Quality, RankContext},
@@ -198,6 +198,7 @@ enum Command {
     PlayNext,
     CancelNext,
     SetTorrentUse(TorrentUse),
+    EndTorrent(FailReason),
     DismissTorrentNotice,
 }
 
@@ -369,6 +370,11 @@ impl Engine {
     /// up. Turning torrents off also stops one that plays.
     pub fn set_torrent_use(&self, torrents: TorrentUse) {
         self.send(Command::SetTorrentUse(torrents));
+    }
+
+    /// Ends a torrent that plays or starts, for this reason. Anything else goes on.
+    pub fn end_torrent(&self, reason: FailReason) {
+        self.send(Command::EndTorrent(reason));
     }
 
     /// Closes the notice without an answer. What plays goes on; a start is cancelled.

@@ -139,6 +139,10 @@ impl OpenTorrent for FakeTorrent {
     fn activity(&self) -> TorrentActivity {
         *self.activity.lock().unwrap()
     }
+
+    fn is_alive(&self) -> bool {
+        true
+    }
 }
 
 impl Drop for FakeTorrent {
