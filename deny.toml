@@ -1,0 +1,38 @@
+# Licences of everything the app is built from. All of them fit GPL-3.0-or-later.
+[graph]
+all-features = false
+
+[licenses]
+allow = [
+    "GPL-3.0-or-later",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+unused-allowed-license = "allow"
+exceptions = [
+    # A list of certificates, not code.
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "libmpv2", allow = ["LGPL-2.1-only"] },
+    { crate = "libmpv2-sys", allow = ["LGPL-2.1-only"] },
+]
+
+# These two write "LGPL-2.1", which is no longer a valid name.
+[[licenses.clarify]]
+crate = "libmpv2"
+expression = "LGPL-2.1-only"
+license-files = []
+
+[[licenses.clarify]]
+crate = "libmpv2-sys"
+expression = "LGPL-2.1-only"
+license-files = []

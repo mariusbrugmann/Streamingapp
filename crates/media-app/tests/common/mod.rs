@@ -8,19 +8,22 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::Duration,
 };
 
 use async_trait::async_trait;
 use media_app::{
-    App, Services,
-    api::{AddonItem, AppError, AppEvent, AppSnapshot, Command, Reply},
+    App, LinkError, LinkRegistration, Services, TorrentControl,
+    api::{About, AddonItem, AppError, AppEvent, AppSnapshot, Command, Reply},
 };
 use media_core::{
     database::Database,
-    player::{FailReason, LoadRequest, Player, PlayerError, PlayerEvent, SubtitleFile, TrackKind},
+    player::{
+        FailReason, LoadRequest, OpenTorrent, Player, PlayerError, PlayerEvent, SubtitleFile,
+        SubtitleStyle, TorrentActivity, TorrentRequest, TorrentSource, TrackKind,
+    },
     probe::{ProbeOk, Prober},
     registry::{SecretBox, SecretError},
 };
@@ -30,6 +33,8 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 use url::Url;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
+
+pub const HASH: &str = "abcdef0123456789abcdef0123456789abcdef01";
 
 /// Reversible and obviously not plain text.
 pub struct FakeBox;
@@ -93,13 +98,72 @@ impl Player for FakePlayer {
     fn set_subtitle_scale(&self, scale: f64) -> Result<(), PlayerError> {
         self.called(format!("scale {scale}"))
     }
+    fn set_hardware_decoding(&self, on: bool) -> Result<(), PlayerError> {
+        self.called(format!("hardware {on}"))
+    }
+    fn set_subtitle_style(&self, style: SubtitleStyle) -> Result<(), PlayerError> {
+        let SubtitleStyle { yellow, boxed } = style;
+        self.called(format!("yellow {yellow} boxed {boxed}"))
+    }
 }
 
-/// Every link works at once.
-struct Working;
+/// Opens any torrent at once, and notes what it was told.
+#[derive(Default)]
+pub struct FakeTorrents {
+    pub opened: Mutex<Vec<TorrentRequest>>,
+    pub calls: Mutex<Vec<String>>,
+}
+
+struct FakeTorrent;
+impl OpenTorrent for FakeTorrent {
+    fn url(&self) -> Url {
+        "http://127.0.0.1:9/SECRET/torrent".parse().unwrap()
+    }
+    fn activity(&self) -> TorrentActivity {
+        TorrentActivity {
+            peers: 3,
+            download_bps: 1_200_000,
+            upload_bps: 40_000,
+        }
+    }
+}
+
+#[async_trait]
+impl TorrentSource for FakeTorrents {
+    async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
+        self.opened.lock().unwrap().push(request.clone());
+        Ok(Arc::new(FakeTorrent))
+    }
+}
+
+#[async_trait]
+impl TorrentControl for FakeTorrents {
+    fn set_limits(&self, upload_kb: Option<u32>, disk_gb: u32) {
+        let call = format!("limits {upload_kb:?} {disk_gb}");
+        self.calls.lock().unwrap().push(call);
+    }
+    async fn clear(&self) {
+        self.calls.lock().unwrap().push("clear".into());
+    }
+    fn leave_when_unused(&self) {
+        self.calls.lock().unwrap().push("leave".into());
+    }
+    async fn forget(&self) {
+        self.calls.lock().unwrap().push("forget".into());
+    }
+    fn shut_down(&self) {
+        self.calls.lock().unwrap().push("shut down".into());
+    }
+}
+
+/// Every link works at once. Notes which were tested.
+#[derive(Default)]
+struct Working(Arc<Mutex<Vec<String>>>);
 #[async_trait]
 impl Prober for Working {
     async fn probe(&self, url: &Url, _: &[(String, String)]) -> Result<ProbeOk, FailReason> {
+        let name = url.path().trim_start_matches("/SECRET/");
+        self.0.lock().unwrap().push(name.to_owned());
         Ok(ProbeOk {
             ms: 50,
             resolved: url.clone(),
@@ -108,13 +172,33 @@ impl Prober for Working {
     }
 }
 
+/// Says whether the links open this app.
+#[derive(Default)]
+pub struct FakeLinks {
+    pub calls: Mutex<Vec<bool>>,
+    pub broken: AtomicBool,
+}
+
+impl LinkRegistration for FakeLinks {
+    fn set(&self, on: bool) -> Result<(), LinkError> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(LinkError);
+        }
+        self.calls.lock().unwrap().push(on);
+        Ok(())
+    }
+}
+
 pub struct Rig {
     pub app: App,
     pub dir: Arc<TempDir>,
     pub player: Arc<FakePlayer>,
+    pub torrents: Arc<FakeTorrents>,
     pub player_events: mpsc::UnboundedSender<PlayerEvent>,
     pub opened: Arc<Mutex<Vec<String>>>,
+    pub tested: Arc<Mutex<Vec<String>>>,
     events: Arc<Mutex<Vec<AppEvent>>>,
+    pub links: Arc<FakeLinks>,
 }
 
 /// Must be called inside a Tokio runtime.
@@ -126,20 +210,32 @@ pub fn rig() -> Rig {
 pub fn rig_in(dir: Arc<TempDir>) -> Rig {
     let (player_events, player_events_out) = mpsc::unbounded_channel();
     let player = Arc::new(FakePlayer::default());
+    let torrents = Arc::new(FakeTorrents::default());
     let opened = Arc::new(Mutex::new(Vec::new()));
+    let prober = Working::default();
+    let tested = prober.0.clone();
+    let links = Arc::new(FakeLinks::default());
     let events = Arc::new(Mutex::new(Vec::new()));
+    std::fs::create_dir_all(dir.path().join("downloads")).unwrap();
     let services = Services {
         database: Database::open(&Path::new(dir.path()).join("app.db")).unwrap(),
         secrets: Arc::new(FakeBox),
         player: player.clone(),
         player_events: player_events_out,
-        prober: Arc::new(Working),
+        torrents: torrents.clone(),
+        prober: Arc::new(prober),
         open_in_browser: Arc::new({
             let opened = opened.clone();
             move |url: &Url| opened.lock().unwrap().push(url.to_string())
         }),
         display_height: 1080,
         cache_dir: dir.path().join("cache"),
+        downloads: Some(dir.path().join("downloads")),
+        links: links.clone(),
+        about: About {
+            version: "9.8.7".into(),
+            player_version: "test player 6.5".into(),
+        },
     };
     let app = App::new(services, {
         let events = events.clone();
@@ -153,8 +249,11 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
         app,
         dir,
         player,
+        torrents,
         player_events,
         opened,
+        tested,
+        links,
         events,
     }
 }
@@ -163,9 +262,26 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
 fn public(value: &impl Serialize) {
     let text = serde_json::to_string(value).unwrap();
     assert!(!text.contains("SECRET"), "{text}");
+    assert!(!text.contains(HASH), "{text}");
 }
 
 impl Rig {
+    /// Changes these parts of the settings, and keeps the others.
+    pub async fn set(&self, parts: Value) -> Result<Reply, AppError> {
+        let mut settings = serde_json::to_value(self.snapshot().await.settings).unwrap();
+        for (part, values) in parts.as_object().unwrap() {
+            let Some(values) = values.as_object() else {
+                settings[part] = values.clone();
+                continue;
+            };
+            for (name, value) in values {
+                settings[part][name] = value.clone();
+            }
+        }
+        self.send(json!({"type": "updateSettings", "settings": settings}))
+            .await
+    }
+
     pub async fn send(&self, command: Value) -> Result<Reply, AppError> {
         let command: Command = serde_json::from_value(command).unwrap();
         let result = self.app.dispatch(command).await;

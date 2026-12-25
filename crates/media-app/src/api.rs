@@ -10,6 +10,8 @@ use media_core::{
     input::InputError,
     language::code,
     playback::{self, choose},
+    player,
+    profile_file::ProfileFileError,
     ranking,
     registry::{self, RegistryError},
     router,
@@ -75,13 +77,23 @@ impl From<RegistryError> for AppError {
         let code = match error {
             RegistryError::AlreadyInstalled(_) => ErrorCode::AlreadyInstalled,
             RegistryError::NeedsConfiguration => ErrorCode::NeedsConfiguration,
-            RegistryError::NotFound => ErrorCode::NotFound,
-            RegistryError::BadTimeout => ErrorCode::InvalidValue,
+            RegistryError::NotFound | RegistryError::NoSuchProfile => ErrorCode::NotFound,
+            RegistryError::BadTimeout
+            | RegistryError::BadName
+            | RegistryError::NameTaken
+            | RegistryError::TooManyProfiles
+            | RegistryError::LastProfile => ErrorCode::InvalidValue,
             RegistryError::Secret(_) => ErrorCode::Storage,
             // The database's own message can quote stored values.
             RegistryError::Database(_) => return storage(),
         };
         AppError::new(code, error.to_string())
+    }
+}
+
+impl From<ProfileFileError> for AppError {
+    fn from(error: ProfileFileError) -> AppError {
+        AppError::new(ErrorCode::InvalidValue, error.to_string())
     }
 }
 
@@ -115,6 +127,42 @@ pub enum Command {
     InstallAddon {
         text: String,
     },
+    /// This and the next three switch to the profile that they make or name.
+    CreateProfile {
+        name: String,
+    },
+    DuplicateProfile {
+        profile_id: String,
+        name: String,
+    },
+    ImportProfile {
+        text: String,
+        name: String,
+    },
+    SwitchProfile {
+        profile_id: String,
+    },
+    RenameProfile {
+        profile_id: String,
+        name: String,
+    },
+    /// Also deletes the links that no other profile uses.
+    DeleteProfile {
+        profile_id: String,
+    },
+    /// Saves a file in the Downloads folder. Links often hold private keys.
+    ExportProfile {
+        profile_id: String,
+        with_links: bool,
+    },
+    /// Shows what a profile file holds without saving anything.
+    InspectImport {
+        text: String,
+    },
+    /// Stops the active profile from waiting for an addon.
+    ForgetMissing {
+        addon_id: String,
+    },
     /// An empty change confirms that the user has seen a changed addon.
     UpdateAddon {
         install_id: String,
@@ -129,6 +177,10 @@ pub enum Command {
     },
     OpenConfiguration {
         target: ConfigTarget,
+    },
+    /// Opens a page in the browser. Its address stays on this side.
+    OpenLink {
+        target: LinkTarget,
     },
     RefreshAddon {
         install_id: String,
@@ -192,6 +244,31 @@ pub enum Command {
     SetFilters {
         filters: Filters,
     },
+    /// Applies at once. Turning torrents off also stops one that plays.
+    UpdateSettings {
+        settings: Settings,
+    },
+    /// Saved, so it is asked only once. What waited for it starts or is given up.
+    AnswerTorrentNotice {
+        accept: bool,
+    },
+    /// Closes the notice without an answer. A video that plays goes on; a start is cancelled.
+    DismissTorrentNotice,
+    /// Deletes what was downloaded. A torrent that plays goes on.
+    ClearTorrentData,
+    /// Stops playback, then forgets positions and watched marks. The library stays.
+    ClearHistory,
+    /// Forgets how long sources took to start.
+    ClearTimings,
+    /// The latest, newest first.
+    GetRecentStarts,
+    /// Stops playback and leaves the app as it was at its first start. Files that were
+    /// exported stay.
+    DeleteAllData,
+    /// Saves what happened lately in the Downloads folder.
+    ExportLog,
+    /// The user has seen the link that arrived from the browser.
+    DismissLink,
     /// Starts collecting sources.
     OpenStreamSession {
         meta_kind: String,
@@ -288,6 +365,32 @@ pub enum ConfigTarget {
     Text { text: String },
 }
 
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "api.ts")]
+pub enum LinkTarget {
+    /// A source of kind `external`.
+    Stream {
+        session_id: String,
+        stream_id: String,
+    },
+    /// One of the links in a title's details.
+    Details {
+        meta_kind: String,
+        meta_id: String,
+        index: usize,
+    },
+    Youtube {
+        id: String,
+    },
+    /// Where this app is made.
+    SourceCode,
+}
+
 /// Anything left out stays as it is.
 #[derive(Debug, Clone, Default, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
@@ -342,6 +445,83 @@ pub enum Reply {
     TitleState {
         state: TitleState,
     },
+    /// The name of the file in the Downloads folder.
+    SavedFile {
+        name: String,
+    },
+    ImportPreview {
+        name: String,
+        addons: Vec<ImportedAddon>,
+    },
+    RecentStarts {
+        starts: Vec<RecentStart>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct RecentStart {
+    pub addon_name: String,
+    pub host: String,
+    /// Milliseconds since 1970.
+    pub at_ms: i64,
+    /// From **Play** until the first picture, if there was one.
+    pub first_frame_ms: Option<u32>,
+    pub attempts: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct ImportedAddon {
+    pub name: String,
+    /// Otherwise it must be added again with its own link.
+    pub included: bool,
+}
+
+/// One addon setup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct ProfileItem {
+    pub id: String,
+    pub name: String,
+    pub addon_count: u32,
+    pub active: bool,
+    /// Names of the addons that no other profile uses. Their links go when it is deleted.
+    pub only_here: Vec<String>,
+    /// Addons whose links did not come with the profile.
+    pub missing: Vec<MissingItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct MissingItem {
+    pub addon_id: String,
+    pub name: String,
+}
+
+impl From<registry::Profile> for ProfileItem {
+    fn from(profile: registry::Profile) -> ProfileItem {
+        let clean = |name: &str| crate::text::clean(name, 200);
+        ProfileItem {
+            id: profile.id.to_string(),
+            name: clean(&profile.name),
+            addon_count: profile.addon_count,
+            active: profile.active,
+            only_here: profile.only_here.iter().map(|name| clean(name)).collect(),
+            missing: profile
+                .missing
+                .iter()
+                .map(|addon| MissingItem {
+                    name: clean(&addon.name),
+                    addon_id: addon.addon_id.clone(),
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -353,6 +533,17 @@ pub enum Reply {
 #[ts(export_to = "api.ts")]
 #[allow(clippy::large_enum_variant)] // Each is sent once, never stored in bulk.
 pub enum AppEvent {
+    /// A link to an addon was opened in the browser.
+    LinkReceived {
+        text: String,
+    },
+    /// All data was deleted. Everything known before is outdated.
+    Reset {
+        snapshot: AppSnapshot,
+    },
+    ProfilesChanged {
+        profiles: Vec<ProfileItem>,
+    },
     AddonsChanged {
         addons: Vec<AddonItem>,
         catalogs: Vec<CatalogInfo>,
@@ -382,6 +573,9 @@ pub enum AppEvent {
     FiltersChanged {
         filters: Filters,
     },
+    SettingsChanged {
+        settings: Settings,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -395,6 +589,125 @@ pub struct AppSnapshot {
     /// Newest first.
     pub continue_watching: Vec<WatchItem>,
     pub filters: Filters,
+    pub settings: Settings,
+    /// By name.
+    pub profiles: Vec<ProfileItem>,
+    pub about: About,
+    /// A link to an addon that was opened in the browser, until it is dismissed.
+    pub received_link: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct About {
+    pub version: String,
+    pub player_version: String,
+}
+
+/// What the user set for the whole app, whatever the profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "api.ts")]
+pub struct Settings {
+    pub playback: PlaybackSettings,
+    pub languages: LanguageSettings,
+    pub subtitle_style: SubtitleStyle,
+    pub torrents: TorrentSettings,
+    /// Whether `stremio://` links in the browser open this app.
+    pub open_stremio_links: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "api.ts")]
+pub struct PlaybackSettings {
+    /// For titles in which the user chooses no other.
+    pub quality: Quality,
+    /// Whether the next episode starts by itself.
+    pub autoplay_next: bool,
+    /// Whether the best link of an open title is tested before Play is pressed.
+    pub test_links: bool,
+    /// Whether the graphics card may decode video.
+    pub hardware_decoding: bool,
+}
+
+impl Default for PlaybackSettings {
+    fn default() -> PlaybackSettings {
+        PlaybackSettings {
+            quality: Quality(ranking::Quality::Auto),
+            autoplay_next: true,
+            test_links: true,
+            hardware_decoding: true,
+        }
+    }
+}
+
+/// Codes such as `"eng"`, the best first, at most 10. An empty list has no wishes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "api.ts")]
+pub struct LanguageSettings {
+    pub audio: Vec<String>,
+    pub show_subtitles: bool,
+    pub subtitles: Vec<String>,
+}
+
+impl Default for LanguageSettings {
+    fn default() -> LanguageSettings {
+        LanguageSettings {
+            audio: Vec::new(),
+            show_subtitles: true,
+            subtitles: Vec::new(),
+        }
+    }
+}
+
+/// For subtitles without a style of their own. White without a box unless set otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "api.ts")]
+pub struct SubtitleStyle {
+    pub yellow: bool,
+    /// Dark, behind the text.
+    pub boxed: bool,
+}
+
+impl From<SubtitleStyle> for player::SubtitleStyle {
+    fn from(SubtitleStyle { yellow, boxed }: SubtitleStyle) -> player::SubtitleStyle {
+        player::SubtitleStyle { yellow, boxed }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct TorrentSettings {
+    pub use_torrents: TorrentUse,
+    /// In kB per second, from 64 to 100000. `null` sets no limit.
+    pub upload_limit_kb: Option<u32>,
+    /// From 1 to 500.
+    pub disk_limit_gb: u32,
+}
+
+impl Default for TorrentSettings {
+    fn default() -> TorrentSettings {
+        TorrentSettings {
+            use_torrents: TorrentUse::Ask,
+            upload_limit_kb: Some(1000),
+            disk_limit_gb: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum TorrentUse {
+    /// The user has not answered yet, and is asked before the first one.
+    Ask,
+    On,
+    Off,
 }
 
 /// Which sources are hidden. Anything left out sets no limit.
@@ -459,6 +772,7 @@ macro_rules! same_names {
     };
 }
 same_names!(HdrRule, ranking::HdrRule, Any, Only, Never);
+same_names!(TorrentUse, playback::TorrentUse, Ask, On, Off);
 same_names!(
     ReleaseType,
     media_core::stream_text::ReleaseType,
@@ -516,6 +830,7 @@ impl Filters {
             blocked_codecs: tidy(&self.blocked_codecs),
             blocked_releases: self.blocked_releases.into_iter().map(Into::into).collect(),
             blocked_words: tidy(&self.blocked_words),
+            // Decided by the settings.
             allow_torrents: false,
         })
     }
@@ -813,8 +1128,48 @@ pub struct PlayerSnapshot {
     pub chosen_by_user: bool,
     /// Why the last switch did not happen.
     pub notice: Option<String>,
+    /// While a torrent opens or plays. Zeros until someone who has it was found.
+    pub torrent: Option<TorrentActivity>,
+    /// Set while the user must say whether torrents may be used.
+    pub torrent_notice: Option<TorrentNotice>,
     /// Set while the phase is `failed`.
     pub error: Option<AppError>,
+}
+
+/// Speeds are in bytes per second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct TorrentActivity {
+    pub peers: u32,
+    pub download_bps: u64,
+    pub upload_bps: u64,
+}
+
+impl From<player::TorrentActivity> for TorrentActivity {
+    fn from(activity: player::TorrentActivity) -> TorrentActivity {
+        TorrentActivity {
+            peers: activity.peers,
+            download_bps: activity.download_bps,
+            upload_bps: activity.upload_bps,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct TorrentNotice {
+    /// What the user picked. `null` when Play found nothing but torrents.
+    pub stream_id: Option<String>,
+}
+
+impl From<&playback::TorrentNotice> for TorrentNotice {
+    fn from(notice: &playback::TorrentNotice) -> TorrentNotice {
+        TorrentNotice {
+            stream_id: notice.stream_id.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -994,6 +1349,8 @@ pub struct Meta {
 pub struct MetaLink {
     pub name: String,
     pub category: String,
+    /// The site it opens. Without one it cannot be opened.
+    pub destination: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -1183,6 +1540,10 @@ pub struct StreamItem {
     pub reasons: Vec<String>,
     /// The filter that hides it.
     pub hidden_by: Option<String>,
-    /// Set when it cannot be played.
+    /// Set when nothing can be done with it.
     pub unsupported_reason: Option<String>,
+    /// Set for kind `youtube`, which plays on YouTube's own page.
+    pub youtube_id: Option<String>,
+    /// Set for kind `external`: the site it opens in the browser.
+    pub destination: Option<String>,
 }

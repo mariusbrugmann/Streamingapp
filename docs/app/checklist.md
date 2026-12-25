@@ -23,15 +23,34 @@ Mark each item pass or fail, with a note if something looked wrong or was hard t
 - [ ] 15. Add a title to your library and find it under **Library**, also after a restart.
 - [ ] 16. If one of your addons offers subtitles, choose a language. The next episode uses it by itself.
 - [ ] 17. Open a subtitle file from your PC, and shift it with **Earlier** and **Later** (or the keys Z and X) until it fits.
-- [ ] 18. Set a limit under **Filters** on a film's page. The list follows at once, and the filter is still there after a restart.
+- [ ] 18. Set a limit under **Filters** on a film's page, or in **Settings**. The list follows at once, and the filter is still there after a restart.
 - [ ] 19. Turn off your internet connection. The app says what is wrong, and works again once you are back online.
 
-Not in this version yet: torrents, profiles and a settings page.
+For torrents, use an addon of your own that offers one whose licence allows sharing it, such as an openly licensed film.
 
-Your library, positions and filters stay on this PC. An addon is only told what you play or save if you turn that on under **Addons**.
+- [ ] 20. Pick the torrent, or press **Play** when there is nothing else. The app explains what torrents do and asks before anything is downloaded.
+- [ ] 21. Choose **Use torrents**. It plays, and goes on after a jump to a later part. Note roughly how long both take.
+- [ ] 22. Note whether Windows asks about the firewall. If it does, choose **Cancel**: the torrent should play anyway.
+- [ ] 23. **Sources** shows how many peers there are, and the download and upload speed.
+- [ ] 24. Go back to the film's page. In Task Manager, the app's network use drops to about nothing.
+- [ ] 25. In **Settings**, turn torrents off. They are hidden, also after a restart.
+
+Settings and profiles:
+
+- [ ] 26. In **Settings**, choose a usual quality and put your languages in order. The next film starts that way, also after a restart.
+- [ ] 27. Under **Addons**, **Profiles**, make a second profile with other addons. The menu at the top switches between the two, and Home follows.
+- [ ] 28. Export a profile with its links, and import the file under a new name. Its addons work at once. **Then delete the file: whoever has it can use your addons and the accounts in their links.**
+- [ ] 29. If a source or trailer is on YouTube, it plays in YouTube's own player inside the app, and **Back** returns to the title.
+- [ ] 30. If a source is a web page, the app names the site first and then opens your browser.
+- [ ] 31. In **Settings**, let the app open `stremio://` links. **Install** on an addon's page in your browser then opens the app, which asks before it installs anything. After you turn it off, the links no longer open the app.
+- [ ] 32. Last of all, **Delete all data** in **Settings**. The app is as empty as on its first start.
+
+If the picture is broken or black, turn off the graphics card under **Settings**, **Playback**, and say so in your report.
+
+Your library, positions, filters and settings stay on this PC. Addons learn which titles you open, because the app asks them for sources. They are only told what you play or save if you turn that on under **Addons**.
 
 ## Reporting a fault
 
-Say which number failed, what you expected and what you saw. In the player, **Sources** shows how long each part of the start took.
+Say which number failed, what you expected and what you saw. In the player, **Sources** shows how long each part of the start took. **Export log** under **Settings** saves a file about the last starts; it names addons and sites, but no titles or links.
 
 **Never send an addon link or a stream link, and check screenshots for them.** They can give others access to your accounts.

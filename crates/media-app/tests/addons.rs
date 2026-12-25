@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::sync::atomic::Ordering;
+
 use common::{Addon, manifest, rig, rig_in};
 use media_app::api::{AppEvent, ErrorCode, Health, Inspection, Reply, Tier, Warning};
 use serde_json::{Value, json};
@@ -280,4 +282,64 @@ async fn offline_refresh_keeps_the_addon() {
         .reply("/manifest.json", manifest("A", json!({})))
         .await;
     assert_eq!(refresh(&r, &id).await, Health::Ok);
+}
+
+#[tokio::test]
+async fn a_failed_registration_leaves_the_setting_off() {
+    let r = rig();
+    assert!(!r.snapshot().await.settings.open_stremio_links);
+    r.links.broken.store(true, Ordering::SeqCst);
+    let error = r.set(json!({"openStremioLinks": true})).await.unwrap_err();
+    assert_eq!(
+        error.message,
+        "Windows did not let the app open these links."
+    );
+    assert!(!r.snapshot().await.settings.open_stremio_links);
+    r.links.broken.store(false, Ordering::SeqCst);
+    r.set(json!({"openStremioLinks": true})).await.unwrap();
+    // Only changed when it changes, and made sure of at each start.
+    r.set(json!({"playback": {"quality": 720}})).await.unwrap();
+    assert_eq!(*r.links.calls.lock().unwrap(), [true]);
+    let r = rig_in(r.dir.clone());
+    assert!(r.snapshot().await.settings.open_stremio_links);
+    assert_eq!(*r.links.calls.lock().unwrap(), [true]);
+    r.ok(json!({"type": "deleteAllData"})).await;
+    assert_eq!(*r.links.calls.lock().unwrap(), [true, false]);
+    let r = rig_in(r.dir.clone());
+    assert!(r.links.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_link_received_before_the_page_is_ready_is_in_the_snapshot() {
+    let r = rig();
+    let link = "stremio://addon.example/key/manifest.json";
+    r.app.receive_link(link);
+    assert_eq!(r.snapshot().await.received_link, None, "nobody wants them");
+    r.set(json!({"openStremioLinks": true})).await.unwrap();
+    r.take_events();
+    r.app.receive_link(link);
+    assert_eq!(r.snapshot().await.received_link.as_deref(), Some(link));
+    let told = AppEvent::LinkReceived { text: link.into() };
+    assert_eq!(r.take_events(), [told]);
+    r.ok(json!({"type": "dismissLink"})).await;
+    assert_eq!(r.snapshot().await.received_link, None);
+}
+
+#[tokio::test]
+async fn a_link_that_is_no_addon_is_refused() {
+    let r = rig();
+    r.set(json!({"openStremioLinks": true})).await.unwrap();
+    r.take_events();
+    let long = format!("stremio://addon.example/{}/manifest.json", "a".repeat(8000));
+    for text in [
+        "stremio:///detail/movie/x",
+        "stremio://",
+        "--flag",
+        "https://addon.example/manifest.json",
+        &long,
+    ] {
+        r.app.receive_link(text);
+        assert_eq!(r.snapshot().await.received_link, None, "{text}");
+    }
+    assert_eq!(r.take_events(), []);
 }

@@ -324,14 +324,17 @@ fn restart(r: Rig) -> Rig {
     rig_in(dir)
 }
 
+async fn wish(r: &Rig, subtitles: &[&str]) {
+    r.set(json!({"languages": {"subtitles": subtitles}}))
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
-async fn remembered_language_is_fetched_by_itself() {
+async fn a_wanted_language_is_fetched_by_itself() {
     let r = rig();
     let _addon = library(&r).await;
-    start(&r, &["eng", "ger"]).await;
-    let inside = subtitles(&r, |t| t.len() == 2).await;
-    pick(&r, &inside[1]).await;
-    let r = restart(r);
+    wish(&r, &["ger"]).await;
     let offers = [("en", "a.srt"), ("deu", "bad.srt"), ("de", "b.srt")];
     let other = subtitle_addon(&r, "Lines", &offers).await;
     other
@@ -346,13 +349,35 @@ async fn remembered_language_is_fetched_by_itself() {
 }
 
 #[tokio::test]
+async fn an_earlier_language_from_an_addon_replaces_a_later_one_in_the_video() {
+    let r = rig();
+    let _addon = library(&r).await;
+    wish(&r, &["dan", "eng", "ger"]).await;
+    let other = subtitle_addon(&r, "Lines", &[("en", "a.srt"), ("da", "b.srt")]).await;
+    start(&r, &["ger", "eng"]).await;
+    told_soon(&r, &["Subtitle Some(2)", "add From b.srt"]).await;
+    a_while().await;
+    assert_eq!(requests(&other, "/files").await, ["/files/b.srt"]);
+}
+
+#[tokio::test]
+async fn a_failed_language_leaves_the_next_one() {
+    let r = rig();
+    let _addon = library(&r).await;
+    wish(&r, &["dan", "eng"]).await;
+    let other = subtitle_addon(&r, "Lines", &[("da", "bad.srt"), ("en", "a.srt")]).await;
+    other
+        .answer("/files/bad.srt", ResponseTemplate::new(500))
+        .await;
+    start(&r, &[]).await;
+    told_soon(&r, &["add From a.srt"]).await;
+}
+
+#[tokio::test]
 async fn a_track_in_the_video_wins() {
     let r = rig();
     let _addon = library(&r).await;
-    start(&r, &["eng", "ger"]).await;
-    let inside = subtitles(&r, |t| t.len() == 2).await;
-    pick(&r, &inside[1]).await;
-    let r = restart(r);
+    wish(&r, &["ger"]).await;
     let other = subtitle_addon(&r, "Lines", &[("de", "a.srt")]).await;
     start(&r, &["eng", "ger"]).await;
     subtitles(&r, |t| t.len() == 3).await;
@@ -362,14 +387,12 @@ async fn a_track_in_the_video_wins() {
 }
 
 #[tokio::test]
-async fn off_is_remembered() {
+async fn nothing_is_fetched_when_subtitles_are_off() {
     let r = rig();
     let _addon = library(&r).await;
-    start(&r, &["eng"]).await;
-    subtitles(&r, |t| t.len() == 1).await;
-    r.ok(json!({"type": "selectSubtitle", "trackId": null}))
-        .await;
-    let r = restart(r);
+    r.set(json!({"languages": {"showSubtitles": false, "subtitles": ["eng"]}}))
+        .await
+        .unwrap();
     let other = subtitle_addon(&r, "Lines", &[("en", "a.srt")]).await;
     start(&r, &["eng"]).await;
     subtitles(&r, |t| t.len() == 2).await;
@@ -379,13 +402,90 @@ async fn off_is_remembered() {
 }
 
 #[tokio::test]
-async fn sound_language_and_size_are_remembered() {
+async fn a_choice_in_the_player_is_not_saved() {
     let r = rig();
     let _addon = library(&r).await;
-    start(&r, &[]).await;
+    wish(&r, &["ger"]).await;
+    let before = r.snapshot().await.settings;
+    start(&r, &["eng", "ger"]).await;
     let now = player(&r, |p| p.audio_tracks.len() == 2).await;
+    pick(&r, &now.subtitle_tracks[0]).await;
     r.ok(json!({"type": "selectAudio", "trackId": now.audio_tracks[1].id}))
         .await;
+    told_soon(&r, &["Subtitle Some(2)", "Subtitle Some(1)"]).await;
+    assert_eq!(r.snapshot().await.settings, before);
+    // Another start of the film goes by the settings again.
+    stop(&r).await;
+    start(&r, &["eng", "ger"]).await;
+    told_soon(
+        &r,
+        &["Subtitle Some(2)", "Subtitle Some(1)", "Subtitle Some(2)"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_choice_counts_for_later_episodes() {
+    let r = rig();
+    let _addon = library(&r).await;
+    wish(&r, &["eng"]).await;
+    let other = subtitle_addon(&r, "Lines", &[]).await;
+    for (video, file) in [("s1", "one.srt"), ("s2", "two.srt")] {
+        let list = offered(&other, &[("en", "a.srt"), ("de", file)]);
+        other
+            .reply(&format!("/subtitles/series/{video}.json"), list)
+            .await;
+    }
+    for file in ["a.srt", "one.srt", "two.srt"] {
+        let found = ResponseTemplate::new(200).set_body_string(LINES);
+        other.answer(&format!("/files/{file}"), found).await;
+    }
+    start_title(&r, "series", "s", &[]).await;
+    told_soon(&r, &["add From a.srt"]).await;
+    let all = subtitles(&r, |t| t.len() == 2).await;
+    pick(&r, &all[1]).await;
+    told_soon(&r, &["add From a.srt", "add From one.srt"]).await;
+    r.ok(json!({"type": "playNext"})).await;
+    player(&r, |p| {
+        p.phase == PlayerPhase::Opening && p.title.as_ref().is_some_and(|t| t.video_id == "s2")
+    })
+    .await;
+    r.show().await;
+    told_soon(
+        &r,
+        &["add From a.srt", "add From one.srt", "add From two.srt"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn what_was_fetched_unasked_is_no_choice() {
+    let r = rig();
+    let _addon = library(&r).await;
+    wish(&r, &["dan", "eng"]).await;
+    let other = subtitle_addon(&r, "Lines", &[]).await;
+    for (video, offers) in [
+        ("s1", &[("en", "a.srt")][..]),
+        ("s2", &[("en", "a.srt"), ("da", "b.srt")]),
+    ] {
+        let at = format!("/subtitles/series/{video}.json");
+        other.reply(&at, offered(&other, offers)).await;
+    }
+    for file in ["a.srt", "b.srt"] {
+        let found = ResponseTemplate::new(200).set_body_string(LINES);
+        other.answer(&format!("/files/{file}"), found).await;
+    }
+    start_title(&r, "series", "s", &[]).await;
+    told_soon(&r, &["add From a.srt"]).await;
+    r.ok(json!({"type": "playNext"})).await;
+    player(&r, |p| p.phase == PlayerPhase::Opening).await;
+    r.show().await;
+    told_soon(&r, &["add From a.srt", "add From b.srt"]).await;
+}
+
+#[tokio::test]
+async fn size_is_remembered_and_delay_is_not() {
+    let r = rig();
     r.ok(json!({"type": "setSubtitleSize", "percent": 150}))
         .await;
     r.ok(json!({"type": "setSubtitleDelay", "delayMs": -1500}))
@@ -393,17 +493,15 @@ async fn sound_language_and_size_are_remembered() {
     let set = |p: &PlayerSnapshot| (p.subtitle_size, p.subtitle_delay_ms) == (150, -1500);
     player(&r, set).await;
     let r = restart(r);
-    assert_eq!(
-        player(&r, |p| p.subtitle_size == 150)
-            .await
-            .subtitle_delay_ms,
-        0
+    let now = player(&r, |p| p.subtitle_size == 150).await;
+    assert_eq!(now.subtitle_delay_ms, 0);
+    assert!(
+        r.player
+            .calls
+            .lock()
+            .unwrap()
+            .contains(&"scale 1.5".to_owned())
     );
-    start(&r, &[]).await;
-    player(&r, |p| p.audio_tracks.len() == 2).await;
-    let calls = r.player.calls.lock().unwrap().clone();
-    assert!(calls.contains(&"Audio Some(2)".to_owned()), "{calls:?}");
-    assert!(calls.contains(&"scale 1.5".to_owned()), "{calls:?}");
 }
 
 #[tokio::test]

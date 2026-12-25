@@ -1,10 +1,13 @@
 import { useSyncExternalStore } from "react";
 
 export type Route =
-  | { page: "home" | "library" | "addons" | "player" }
+  | { page: "home" | "library" | "addons" | "profiles" | "settings" | "player" }
   | { page: "discover"; installId?: string; kind?: string; id?: string }
   | { page: "search"; text: string }
-  | { page: "title"; kind: string; id: string; videoId: string | null };
+  | { page: "title"; kind: string; id: string; videoId: string | null }
+  | { page: "youtube"; id: string; name: string };
+
+const PLAIN = ["library", "addons", "profiles", "settings", "player"] as const;
 
 /** One step in the browser's history. Replacing the address keeps the key. */
 export type Place = {
@@ -23,6 +26,7 @@ export const paths = {
   title: (kind: string, id: string, videoId?: string | null) =>
     join("title", kind, id, ...(videoId ? [videoId] : [])),
   discover: (installId: string, kind: string, id: string) => join("discover", installId, kind, id),
+  youtube: (id: string, name: string) => join("youtube", id, name),
   search: (text: string) => (text ? join("search", text) : "/search"),
 };
 
@@ -41,8 +45,9 @@ function parse(path: string): Route {
   if (page === "discover") return { page, installId: a, kind: b, id: c };
   if (page === "search") return { page, text: a ?? "" };
   if (page === "title" && a && b) return { page, kind: a, id: b, videoId: c || null };
-  if (page === "library" || page === "addons" || page === "player") return { page };
-  return { page: "home" };
+  // It becomes part of an address.
+  if (page === "youtube" && /^[\w-]{11}$/.test(a ?? "")) return { page, id: a!, name: b ?? "" };
+  return { page: PLAIN.find((plain) => plain === page) ?? "home" };
 }
 
 const currentPath = () => location.hash.slice(1) || "/";

@@ -12,6 +12,7 @@ pub mod playback;
 pub mod player;
 pub mod prepare;
 pub mod probe;
+pub mod profile_file;
 pub mod ranking;
 pub mod registry;
 pub mod router;

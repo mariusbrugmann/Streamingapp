@@ -9,13 +9,16 @@ mod worker;
 use std::{sync::Arc, time::Duration};
 
 use choose::QualityOption;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use crate::{
     history::{StartHistory, StartTiming},
     model::Video,
-    player::{Player, PlayerEvent, SubtitleFile, TorrentSource, Track, TrackKind},
+    player::{
+        Player, PlayerEvent, SubtitleFile, SubtitleStyle, TorrentActivity, TorrentSource, Track,
+        TrackKind,
+    },
     prepare::Preparer,
     ranking::{Filters, Quality, RankContext},
     router::StreamSession,
@@ -97,6 +100,10 @@ pub struct PlaybackSnapshot {
     pub subtitle_delay: f64,
     pub subtitle_scale: f64,
     pub tracks: Vec<Track>,
+    /// What the user picked in this title or an episode before it, instead of what
+    /// [`Engine::prefer`] says.
+    #[serde(skip)]
+    pub chosen_subtitles: Option<TrackPreference>,
     /// Every source that failed for this title, in order.
     pub failures: Vec<StreamFailure>,
     /// What [`Engine::try_next`] would play.
@@ -109,19 +116,47 @@ pub struct PlaybackSnapshot {
     /// Why the last switch did not happen.
     pub notice: Option<String>,
     pub next: Option<NextEpisode>,
+    /// While a torrent opens or plays. Zeros until others were found.
+    pub torrent: Option<TorrentActivity>,
+    /// Set while the user must say whether torrents may be used.
+    pub torrent_notice: Option<TorrentNotice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentNotice {
+    /// What the user picked. `None` when there is nothing but torrents to choose from.
+    pub stream_id: Option<String>,
+}
+
+/// What the user said about torrents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TorrentUse {
+    /// Nothing yet, so ask before the first one.
+    Ask,
+    On,
+    #[default]
+    Off,
 }
 
 /// What to select in a file, by language, because track numbers differ between files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackPreference {
     Off,
-    Language(String),
+    /// The first one the file has. Without any, the file's own choice stays.
+    Languages(Vec<String>),
+}
+
+impl TrackPreference {
+    pub fn language(language: String) -> TrackPreference {
+        TrackPreference::Languages(vec![language])
+    }
 }
 
 struct Series {
     videos: Vec<Video>,
     opener: Arc<dyn TitleOpener>,
-    autoplay: bool,
     today: String,
 }
 
@@ -148,16 +183,22 @@ enum Command {
     SetMuted(bool),
     SetSpeed(f64),
     SelectTrack(TrackKind, Option<i64>),
-    SelectSubtitleFile(SubtitleFile),
+    /// And whether the user picked it.
+    SelectSubtitleFile(SubtitleFile, bool),
     SetSubtitleDelay(f64),
     SetSubtitleScale(f64),
     Prefer(ChosenTracks),
+    SetAutoplay(bool),
+    SetHardwareDecoding(bool),
+    SetSubtitleStyle(SubtitleStyle),
     SetQuality(Quality),
     SetFilters(Filters),
     SwitchStream(String),
     SetSeries(Series),
     PlayNext,
     CancelNext,
+    SetTorrentUse(TorrentUse),
+    DismissTorrentNotice,
 }
 
 /// Dropping it stops the player.
@@ -247,7 +288,13 @@ impl Engine {
     /// Shows this file. It stays when the source changes, but not for the next episode,
     /// which gets a track in the same language if it has one.
     pub fn select_subtitle_file(&self, file: SubtitleFile) {
-        self.send(Command::SelectSubtitleFile(file));
+        self.show_subtitle_file(file, true);
+    }
+
+    /// Like [`Engine::select_subtitle_file`]. Unless the user picked it, it says nothing
+    /// about the next episode.
+    pub fn show_subtitle_file(&self, file: SubtitleFile, picked: bool) {
+        self.send(Command::SelectSubtitleFile(file, picked));
     }
 
     /// Limited to a minute either way. Lasts for this video.
@@ -265,6 +312,20 @@ impl Engine {
     /// Used for every title from now on, unless the user picks something else in it.
     pub fn prefer(&self, audio: Option<TrackPreference>, subtitle: Option<TrackPreference>) {
         self.send(Command::Prefer(ChosenTracks { audio, subtitle }));
+    }
+
+    /// Whether the next episode starts by itself, which it does until this is called.
+    /// Turning it off stops a countdown; turning it on starts none.
+    pub fn set_autoplay(&self, on: bool) {
+        self.send(Command::SetAutoplay(on));
+    }
+
+    pub fn set_hardware_decoding(&self, on: bool) {
+        self.send(Command::SetHardwareDecoding(on));
+    }
+
+    pub fn set_subtitle_style(&self, style: SubtitleStyle) {
+        self.send(Command::SetSubtitleStyle(style));
     }
 
     /// Moves to the best source at this quality, at the same position. Applies to the
@@ -286,17 +347,10 @@ impl Engine {
 
     /// Tells the engine which episodes surround the current title. It keeps them while it
     /// moves from episode to episode. `today` is written `YYYY-MM-DD`.
-    pub fn set_series(
-        &self,
-        videos: Vec<Video>,
-        opener: Arc<dyn TitleOpener>,
-        autoplay: bool,
-        today: &str,
-    ) {
+    pub fn set_series(&self, videos: Vec<Video>, opener: Arc<dyn TitleOpener>, today: &str) {
         self.send(Command::SetSeries(Series {
             videos,
             opener,
-            autoplay,
             today: today.to_owned(),
         }));
     }
@@ -309,6 +363,17 @@ impl Engine {
     /// Stops the countdown. The next episode stays on offer.
     pub fn cancel_next(&self) {
         self.send(Command::CancelNext);
+    }
+
+    /// Off until this is called. Answers the notice: what waited for it starts, or is given
+    /// up. Turning torrents off also stops one that plays.
+    pub fn set_torrent_use(&self, torrents: TorrentUse) {
+        self.send(Command::SetTorrentUse(torrents));
+    }
+
+    /// Closes the notice without an answer. What plays goes on; a start is cancelled.
+    pub fn dismiss_torrent_notice(&self) {
+        self.send(Command::DismissTorrentNotice);
     }
 
     fn play(&self, title: OpenTitle, stream_id: Option<String>, start_seconds: f64) {

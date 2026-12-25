@@ -27,7 +27,7 @@ const states: Partial<Record<ScenarioName, Shown>> = {
   "sources-all-failed": {
     text: ["No addon could be asked", "The addon replied with error 500."], action: /^Retry/,
   },
-  "sources-unplayable": { text: "Not available in this version yet." },
+  "sources-unplayable": { text: "Usenet sources are not supported." },
 };
 
 for (const [name, shown] of Object.entries(states)) {
@@ -178,7 +178,7 @@ test("a chosen source or quality starts playing", async ({ page }) => {
   await expect(page).toHaveURL(/#\/player$/);
 });
 
-const filters = (page: Page) => page.getByRole("dialog", { name: "Filters" });
+const filters = (page: Page) => page.getByRole("dialog", { name: "Source filters for Default" });
 const lastFilters = async (page: Page) => (await sent(page, "setFilters")).at(-1)?.filters;
 
 test("filters apply without closing the page", async ({ page }) => {

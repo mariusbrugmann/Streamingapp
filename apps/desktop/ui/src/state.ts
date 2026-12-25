@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useState, useSyncExternalStore } from "react";
-import { toAppError, type Client, type MetaPreview, type State } from "@app/client";
+import {
+  toAppError, type Client, type MetaPreview, type Settings, type State,
+} from "@app/client";
 import { usePlace } from "./router.ts";
 
 export const ClientContext = createContext<Client | null>(null);
@@ -14,6 +16,42 @@ export function useClient(): Client {
 export function useApp<T>(pick: (state: State) => T): T {
   const client = useClient();
   return useSyncExternalStore(client.subscribe, () => pick(client.state()));
+}
+
+export function useProfileName(): string {
+  return useApp((s) => s.profiles.find((profile) => profile.active)?.name ?? "");
+}
+
+/** What the settings become once everything asked for is saved. */
+let wanted: Settings | null = null;
+let saving: Promise<unknown> = Promise.resolve();
+const watchers = new Set<() => void>();
+
+function want(settings: Settings | null) {
+  wanted = settings;
+  for (const watcher of watchers) watcher();
+}
+
+/**
+ * The settings, and a way to change them. Changes are saved one after the other, each on top
+ * of the one before, so that none is lost. A refused one goes back.
+ */
+export function useSettings(): [Settings, (change: (now: Settings) => Settings) => void] {
+  const client = useClient();
+  const saved = useApp((s) => s.settings);
+  const shown = useSyncExternalStore((watcher) => {
+    watchers.add(watcher);
+    return () => void watchers.delete(watcher);
+  }, () => wanted);
+  const change = useCallback((next: (now: Settings) => Settings) => {
+    const mine = next(wanted ?? client.state().settings);
+    want(mine);
+    saving = saving.then(async () => {
+      const worked = await attempt(client.updateSettings(mine));
+      if (!worked || wanted === mine) want(null);
+    });
+  }, [client]);
+  return [shown ?? saved, change];
 }
 
 const kept = new Map<string, unknown>();
@@ -35,6 +73,13 @@ const previews = new Map<string, MetaPreview>();
 /** Keeps what a poster already knows, for showing while details load. */
 export function rememberPreview(item: MetaPreview) {
   previews.set(`${item.kind}/${item.id}`, item);
+}
+
+/** For when all data was deleted. */
+export function forgetPages() {
+  kept.clear();
+  previews.clear();
+  opened = null;
 }
 
 export function knownPreview(kind: string, id: string): MetaPreview | undefined {
@@ -77,11 +122,12 @@ export function closeTitle(client: Client) {
   opened = null;
 }
 
-/** Sources that are already there are used again, for example after the player. */
+/** Sources of this profile that are already there are used again, for example after the player. */
 export function openTitle(
   client: Client, kind: string, id: string, videoId: string | null, name: string,
 ): Promise<string> {
-  const path = JSON.stringify([kind, id, videoId]);
+  const profile = client.state().profiles.find((p) => p.active)?.id;
+  const path = JSON.stringify([kind, id, videoId, profile]);
   if (opened?.path === path) return opened.session;
   closeTitle(client);
   const session = client.openStreamSession(kind, id, videoId, name).then((s) => s.sessionId);

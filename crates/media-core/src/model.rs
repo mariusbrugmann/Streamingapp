@@ -196,6 +196,12 @@ fn web_url(text: &str) -> Option<Url> {
         .filter(|url| matches!(url.scheme(), "http" | "https"))
 }
 
+/// The ID of a YouTube video, when it can only be that: it becomes part of an address.
+pub fn youtube_id(text: &str) -> Option<String> {
+    let usual = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+    (text.len() == 11 && text.bytes().all(usual)).then(|| text.to_owned())
+}
+
 fn read_stream(item: &Value) -> Option<RawStream> {
     let hints = &item["behaviorHints"];
     Some(RawStream {
@@ -236,7 +242,10 @@ fn read_source(item: &Value, hints: &Value) -> Option<StreamSource> {
         });
     }
     if let Some(id) = json::string(item, "ytId") {
-        return Some(StreamSource::YouTube { id });
+        let unsupported = StreamSource::Unsupported {
+            reason: "This is not a valid YouTube video.",
+        };
+        return Some(youtube_id(&id).map_or(unsupported, |id| StreamSource::YouTube { id }));
     }
     if let Some(address) = json::string(item, "externalUrl") {
         return Some(web_url(&address).map_or(
@@ -318,7 +327,8 @@ fn read_meta(item: &Value) -> Option<Meta> {
         })
         .unwrap_or_default(),
         trailers: json::list(item, "trailers", |trailer| {
-            json::string(trailer, "source").or_else(|| json::string(trailer, "ytId"))
+            let id = json::string(trailer, "source").or_else(|| json::string(trailer, "ytId"));
+            youtube_id(&id?)
         })
         .unwrap_or_default(),
         videos: json::list(item, "videos", read_video).unwrap_or_default(),
@@ -372,8 +382,10 @@ mod tests {
             }
         );
         assert_eq!(
-            one(json!({"ytId": "abc"})).source,
-            StreamSource::YouTube { id: "abc".into() }
+            one(json!({"ytId": "abcdefghijk"})).source,
+            StreamSource::YouTube {
+                id: "abcdefghijk".into()
+            }
         );
         assert!(matches!(
             one(json!({"externalUrl": "https://shop.example/x"})).source,
@@ -477,7 +489,7 @@ mod tests {
     fn reads_meta_as_object_or_list() {
         let meta = json!({
             "id": "tt1", "type": "series", "name": "Show", "cast": ["X"], "director": ["Y"],
-            "trailers": [{"source": "yt1", "type": "Trailer"}],
+            "trailers": [{"source": "yt1yt1yt1_-", "type": "Trailer"}, {"source": "no/id"}],
             "links": [{"name": "X", "category": "actor", "url": "https://a.example"}],
             "videos": [
                 {"id": "tt1:1:1", "title": "Pilot", "season": 1, "episode": 1, "released": "2020-01-01T00:00:00.000Z"},
@@ -492,7 +504,7 @@ mod tests {
                 (m.cast.as_slice(), m.directors.as_slice()),
                 (&["X".to_owned()][..], &["Y".to_owned()][..])
             );
-            assert_eq!(m.trailers, ["yt1"]);
+            assert_eq!(m.trailers, ["yt1yt1yt1_-"]);
             assert_eq!(m.links[0].category, "actor");
             assert_eq!(m.videos.len(), 2);
             assert_eq!(m.videos[0].episode, Some(1));

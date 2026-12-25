@@ -14,6 +14,19 @@ pub fn is_own_page(url: &Url) -> bool {
     is_web_address(url) && url.host_str() == Some("tauri.localhost")
 }
 
+/// The only site whose pages may ask to be opened: its player is part of the interface.
+pub fn is_youtube(url: &Url) -> bool {
+    let host = url.host_str();
+    url.scheme() == "https"
+        && host.is_some_and(|h| ["youtube.com", "www.youtube.com", "youtu.be"].contains(&h))
+}
+
+/// The link that Windows passed on, among everything the app was started with.
+pub fn link_in(arguments: &[String]) -> Option<&str> {
+    let mut arguments = arguments.iter().map(String::as_str);
+    arguments.find(|argument| argument.starts_with("stremio://"))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StartupError {
     #[error("The folder for the app's data could not be created.")]
@@ -70,6 +83,35 @@ mod tests {
             let url = Url::parse(address).unwrap();
             assert_eq!(is_own_page(&url), allowed, "{address}");
         }
+    }
+
+    #[test]
+    fn only_youtube_itself_is_youtube() {
+        for (address, is) in [
+            ("https://www.youtube.com/watch?v=aaaaaaaaaaa", true),
+            ("https://youtube.com/", true),
+            ("https://youtu.be/aaaaaaaaaaa", true),
+            ("http://www.youtube.com/", false),
+            ("https://youtube.com.evil.example/", false),
+            ("https://evil.example/youtube.com", false),
+            ("https://notyoutube.com/", false),
+        ] {
+            let url = Url::parse(address).unwrap();
+            assert_eq!(is_youtube(&url), is, "{address}");
+            assert!(!is_own_page(&url), "{address}");
+        }
+    }
+
+    #[test]
+    fn finds_the_link_it_was_started_with() {
+        let link_in = |arguments: &[&str]| {
+            let all: Vec<_> = arguments.iter().map(|a| (*a).to_owned()).collect();
+            link_in(&all).map(str::to_owned)
+        };
+        let link = "stremio://addon.example/manifest.json";
+        let found = link_in(&["app.exe", "--x", link, "stremio://b"]);
+        assert_eq!(found.as_deref(), Some(link));
+        assert_eq!(link_in(&["app.exe", "https://addon.example/"]), None);
     }
 
     #[test]

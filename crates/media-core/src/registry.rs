@@ -1,5 +1,10 @@
 //! Installed addons, stored in SQLite with their addresses encrypted.
 
+mod profiles;
+
+pub(crate) use profiles::LONGEST_NAME;
+pub use profiles::{AddonChoices, MissingAddon, NewProfile, Profile};
+
 use std::{
     sync::{Arc, MutexGuard},
     time::Duration,
@@ -40,6 +45,16 @@ pub enum RegistryError {
     NeedsConfiguration,
     #[error("That addon is not installed.")]
     NotFound,
+    #[error("Give the profile a name of 1 to 50 characters.")]
+    BadName,
+    #[error("Another profile already has this name.")]
+    NameTaken,
+    #[error("There can be at most 50 profiles.")]
+    TooManyProfiles,
+    #[error("The last profile cannot be deleted.")]
+    LastProfile,
+    #[error("That profile no longer exists.")]
+    NoSuchProfile,
     #[error("The time limit must be between 3 and 5 seconds.")]
     BadTimeout,
     #[error(transparent)]
@@ -48,7 +63,7 @@ pub enum RegistryError {
     Database(#[from] rusqlite::Error),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Tier {
     Primary,
@@ -128,58 +143,106 @@ impl Registry {
         })
     }
 
+    /// Adds it to the active profile. If the profile was waiting for this addon, it gets the
+    /// choices that were kept for it.
     pub fn install(
         &self,
         input: AddonInput,
         manifest: Manifest,
     ) -> Result<InstalledAddon, RegistryError> {
+        self.install_in(self.active_profile()?, input, manifest)
+    }
+
+    /// Like [`Registry::install`], for a profile that need not be the active one.
+    pub fn install_in(
+        &self,
+        profile: i64,
+        input: AddonInput,
+        manifest: Manifest,
+    ) -> Result<InstalledAddon, RegistryError> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        profiles::exists(&tx, profile)?;
+        let choices = profiles::take_missing(&tx, profile, &manifest.id)?;
+        // It comes from the addon itself, so it counts for every profile that has the addon.
+        tx.execute(
+            "UPDATE addons SET manifest_json = ? WHERE address_hash = ?",
+            params![
+                to_json(&manifest)?,
+                self.hash(&to_json(&StoredInput::from(&input))?)
+            ],
+        )?;
+        let addon = self.put(&tx, profile, input, manifest, choices.unwrap_or_default())?;
+        tx.commit()?;
+        Ok(addon)
+    }
+
+    /// Adds an addon after the others of this profile. One that another profile has too stays as
+    /// it is, because a manifest from a file may be old or made up.
+    fn put(
+        &self,
+        tx: &Connection,
+        profile: i64,
+        input: AddonInput,
+        manifest: Manifest,
+        choices: AddonChoices,
+    ) -> Result<InstalledAddon, RegistryError> {
         if manifest.behavior_hints.configuration_required {
             return Err(RegistryError::NeedsConfiguration);
         }
+        let timeout = Duration::from_millis(choices.timeout_ms.into());
+        check_timeout(timeout)?;
         let stored = to_json(&StoredInput::from(&input))?;
-        let hash = self.hash(&stored);
-        let sealed = self.secrets.seal(stored.as_bytes())?;
-        let install_id = uuid::Uuid::new_v4().to_string();
-
-        let mut db = self.db();
-        let tx = db.transaction()?;
-        let existing = tx
+        // Another profile may already have the link. It is then kept only once.
+        let install_id: String = tx.query_row(
+            "INSERT INTO addons (install_id, sealed_input, address_hash, manifest_json)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (address_hash) DO UPDATE SET manifest_json = manifest_json
+             RETURNING install_id",
+            params![
+                uuid::Uuid::new_v4().to_string(),
+                self.secrets.seal(stored.as_bytes())?,
+                self.hash(&stored),
+                to_json(&manifest)?
+            ],
+            |row| row.get(0),
+        )?;
+        let order = tx
             .query_row(
-                "SELECT install_id FROM addons WHERE address_hash = ?",
-                [&hash],
+                "INSERT INTO profile_addons
+                 SELECT ?1, ?2, ?3, ?4, COALESCE(MAX(sort), 0) + 1, ?5, ?6, 0, 0
+                 FROM profile_addons WHERE profile_id = ?1
+                 ON CONFLICT DO NOTHING
+                 RETURNING sort",
+                params![
+                    profile,
+                    install_id,
+                    choices.enabled,
+                    choices.tier.as_str(),
+                    choices.timeout_ms,
+                    choices.allow_probe
+                ],
                 |row| row.get(0),
             )
             .optional()?;
-        if let Some(existing) = existing {
-            return Err(RegistryError::AlreadyInstalled(existing));
+        let Some(order) = order else {
+            return Err(RegistryError::AlreadyInstalled(install_id));
+        };
+        if choices.pinned {
+            tx.execute(
+                "UPDATE profiles SET pinned_meta = ? WHERE id = ?",
+                params![install_id, profile],
+            )?;
         }
-        tx.execute(
-            "INSERT INTO addons (install_id, sealed_input, address_hash, manifest_json)
-             VALUES (?, ?, ?, ?)",
-            params![install_id, sealed, hash, to_json(&manifest)?],
-        )?;
-        let tier = Tier::Primary;
-        let timeout = tier.default_timeout();
-        let order = tx.query_row(
-            &format!(
-                "INSERT INTO profile_addons
-                 SELECT {ACTIVE}, ?, 1, ?, COALESCE(MAX(sort), 0) + 1, ?, 1, 0, 0
-                 FROM profile_addons WHERE profile_id = {ACTIVE}
-                 RETURNING sort"
-            ),
-            params![install_id, tier.as_str(), millis(timeout)],
-            |row| row.get(0),
-        )?;
-        tx.commit()?;
         Ok(InstalledAddon {
             install_id,
             input,
             manifest,
-            enabled: true,
-            tier,
+            enabled: choices.enabled,
+            tier: choices.tier,
             order,
             timeout,
-            allow_probe: true,
+            allow_probe: choices.allow_probe,
             share_playback: false,
             share_library: false,
         })
@@ -188,22 +251,32 @@ impl Registry {
     /// Every addon in the active profile, in the user's order.
     pub fn list(&self) -> Result<Vec<InstalledAddon>, RegistryError> {
         let db = self.db();
-        let mut query = db.prepare(&format!(
+        self.list_in(&db, active_profile(&db)?)
+    }
+
+    /// The profile in use now, for [`Registry::list_of`].
+    pub fn active_profile(&self) -> Result<i64, RegistryError> {
+        Ok(active_profile(&self.db())?)
+    }
+
+    /// Like [`Registry::list`], for any profile. A deleted one has no addons.
+    pub fn list_of(&self, profile: i64) -> Result<Vec<InstalledAddon>, RegistryError> {
+        self.list_in(&self.db(), profile)
+    }
+
+    fn list_in(&self, db: &Connection, profile: i64) -> Result<Vec<InstalledAddon>, RegistryError> {
+        let mut query = db.prepare(
             "SELECT install_id, sealed_input, manifest_json, enabled, tier, sort, timeout_ms,
                     allow_probe, share_playback, share_library
              FROM profile_addons JOIN addons USING (install_id)
-             WHERE profile_id = {ACTIVE} ORDER BY sort"
-        ))?;
-        let rows = query.query_map([], |row| Ok(self.read_addon(row)))?;
+             WHERE profile_id = ? ORDER BY sort",
+        )?;
+        let rows = query.query_map([profile], |row| Ok(self.read_addon(row)))?;
         rows.map(|row| row?).collect()
     }
 
     pub fn update(&self, install_id: &str, patch: AddonPatch) -> Result<(), RegistryError> {
-        if let Some(timeout) = patch.timeout
-            && !(SHORTEST_TIMEOUT..=LONGEST_TIMEOUT).contains(&timeout)
-        {
-            return Err(RegistryError::BadTimeout);
-        }
+        patch.timeout.map_or(Ok(()), check_timeout)?;
         // One statement, so that edits made at the same time cannot undo each other.
         let changed = self.db().execute(
             &format!(
@@ -264,23 +337,36 @@ impl Registry {
         found(changed)
     }
 
-    /// The installation with this address, if there is one.
+    /// The installation with this address in the active profile, if there is one.
     pub fn find(&self, input: &AddonInput) -> Result<Option<String>, RegistryError> {
         let hash = self.hash(&to_json(&StoredInput::from(input))?);
         let db = self.db();
         let id = db.query_row(
-            "SELECT install_id FROM addons WHERE address_hash = ?",
+            &format!(
+                "SELECT install_id FROM addons JOIN profile_addons USING (install_id)
+                 WHERE address_hash = ? AND profile_id = {ACTIVE}"
+            ),
             [hash],
             |row| row.get(0),
         );
         Ok(id.optional()?)
     }
 
+    /// Takes it out of the active profile. Its link is deleted with its last use.
     pub fn remove(&self, install_id: &str) -> Result<(), RegistryError> {
-        let changed = self
-            .db()
-            .execute("DELETE FROM addons WHERE install_id = ?", [install_id])?;
-        found(changed)
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let changed = tx.execute(
+            &format!("DELETE FROM profile_addons WHERE install_id = ? AND profile_id = {ACTIVE}"),
+            [install_id],
+        )?;
+        found(changed)?;
+        tx.execute(
+            "UPDATE profiles SET pinned_meta = NULL WHERE active = 1 AND pinned_meta = ?",
+            [install_id],
+        )?;
+        delete_unused(&tx)?;
+        Ok(tx.commit()?)
     }
 
     /// Chooses the addon asked first for title details, or none.
@@ -288,7 +374,9 @@ impl Registry {
         let db = self.db();
         if let Some(install_id) = install_id {
             db.query_row(
-                "SELECT 1 FROM addons WHERE install_id = ?",
+                &format!(
+                    "SELECT 1 FROM profile_addons WHERE install_id = ? AND profile_id = {ACTIVE}"
+                ),
                 [install_id],
                 |_| Ok(()),
             )
@@ -402,6 +490,24 @@ fn load_hash_key(db: &Connection, secrets: &dyn SecretBox) -> Result<Vec<u8>, Re
         )?;
     }
     Ok(secrets.open(&saved()?.ok_or(SecretError)?)?)
+}
+
+pub(crate) fn check_timeout(timeout: Duration) -> Result<(), RegistryError> {
+    if (SHORTEST_TIMEOUT..=LONGEST_TIMEOUT).contains(&timeout) {
+        return Ok(());
+    }
+    Err(RegistryError::BadTimeout)
+}
+
+fn active_profile(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row(&format!("SELECT {ACTIVE}"), [], |row| row.get(0))
+}
+
+fn delete_unused(db: &Connection) -> rusqlite::Result<usize> {
+    db.execute(
+        "DELETE FROM addons WHERE install_id NOT IN (SELECT install_id FROM profile_addons)",
+        [],
+    )
 }
 
 fn found(changed: usize) -> Result<(), RegistryError> {

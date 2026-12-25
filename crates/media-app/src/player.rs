@@ -11,6 +11,7 @@ use tokio::sync::watch;
 use crate::{
     Emit,
     api::{AppError, AppEvent, ErrorCode, PlayerSnapshot},
+    journal::Journal,
     lock,
     recorder::Recorder,
     sessions::Titles,
@@ -33,6 +34,7 @@ impl Reporter {
         titles: Arc<Titles>,
         recorder: Arc<Recorder>,
         subtitles: Arc<Subtitles>,
+        journal: Arc<Journal>,
         emit: Emit,
     ) -> Arc<Reporter> {
         let mut updates = engine.updates();
@@ -53,6 +55,7 @@ impl Reporter {
                 titles.follow(now.session_id.as_deref());
                 recorder.follow(&now, |id| titles.watching(id));
                 subtitles.follow(&now);
+                journal.follow(&now, |stream| titles.describe_source(&now, stream));
                 this.with_next(|player| emit(AppEvent::PlayerChanged { player }));
             }
         });
@@ -103,6 +106,8 @@ impl Reporter {
             offered_stream_id: p.offered_stream_id.clone(),
             chosen_by_user: p.chosen_by_user,
             notice: p.notice.clone().filter(|_| !failed),
+            torrent: p.torrent.map(Into::into),
+            torrent_notice: p.torrent_notice.as_ref().map(Into::into),
             error: failed.then(|| {
                 let message = p.notice.clone();
                 AppError::new(

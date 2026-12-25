@@ -16,7 +16,9 @@ export function Home() {
   const { returned } = usePlace();
   const addons = useApp((s) => s.addons);
   const catalogs = useApp((s) => s.catalogs);
-  const rows = useApp((s) => s.rows["home"]);
+  const loaded = useApp((s) => s.rows["home"]);
+  // The rows of another profile, or of an addon that is gone, stay until new ones come.
+  const rows = loaded?.filter((row) => catalogs.some((c) => c.installId === row.installId));
   const [error, setError] = useState<string | null>(null);
   const wanted = lists(catalogs);
 

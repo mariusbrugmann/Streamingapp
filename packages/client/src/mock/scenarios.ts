@@ -1,6 +1,6 @@
 import type {
-  AddonItem, AddonStatus, CatalogInfo, LoadStatus, MetaPreview, PlayerPhase, PlayerSnapshot,
-  Filters, StreamItem, StreamPhase, Track,
+  RecentStart, Settings, AddonItem, AddonStatus, CatalogInfo, LoadStatus, Meta, MissingItem, MetaPreview, PlayerPhase, PlayerSnapshot,
+  Filters, StreamItem, StreamPhase, TorrentSettings, Track,
 } from "../generated/api.ts";
 import { ADDONS, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
 import type { Saved } from "./shelf.ts";
@@ -25,6 +25,13 @@ export type SourcePlan = {
   also?: string;
 };
 
+export type MockProfile = {
+  name: string;
+  addons: AddonItem[];
+  filters?: Partial<Filters>;
+  missing?: MissingItem[];
+};
+
 export type Scenario = {
   about: string;
   /** Every command fails with this. */
@@ -41,11 +48,25 @@ export type Scenario = {
   meta?: "never" | "error" | "gone";
   /** The title's own text, when it matters. */
   title?: MetaPreview;
+  /** Trailers, and pages about the title. */
+  more?: Pick<Meta, "trailers" | "links">;
   asked?: SourcePlan[];
   player?: Partial<PlayerSnapshot>;
   /** Titles in the library or watched before. */
   saved?: () => Saved[];
   filters?: Partial<Filters>;
+  torrents?: Partial<TorrentSettings>;
+  /** The active one has `addons`. */
+  profiles?: MockProfile[];
+  /** Said to every profile file. */
+  refuseImport?: string;
+  /** Newest first. */
+  starts?: RecentStart[];
+  /** Opened in the browser. */
+  receivedLink?: string;
+  settings?: Partial<Settings>;
+  /** Said to every change of the settings. */
+  refuse?: string;
 
   /** What the state must become, for tests. */
   rows?: { page: "home" | "search"; statuses: LoadStatus[] };
@@ -331,8 +352,41 @@ const all = {
   },
   "sources-unplayable": {
     about: "Only sources this version cannot play", route: MOVIE,
-    asked: [ask("quick", "done", SOURCES.slow().slice(2))],
+    asked: [ask("quick", "done", SOURCES.unplayable())],
     sources: { phase: "complete", addons: ["done"] },
+  },
+
+  "sources-links": {
+    about: "Sources on YouTube and on web pages", route: MOVIE,
+    asked: [ask("quick", "done", SOURCES.links())],
+    more: {
+      trailers: [{ youtubeId: "bbbbbbbbbbb" }, { youtubeId: "ccccccccccc" }],
+      links: [
+        { name: "Ada Winterbourne link", category: "Cast", destination: null },
+        { name: "Official site", category: "share", destination: "film.example" },
+      ],
+    },
+    sources: { phase: "complete", addons: ["done"] },
+  },
+  "youtube-only": {
+    about: "Only found on YouTube", route: MOVIE,
+    asked: [ask("quick", "done", SOURCES.youtube())],
+    sources: { phase: "complete", addons: ["done"] },
+  },
+
+  "sources-torrents": {
+    about: "Only torrents, before the first one", route: MOVIE,
+    asked: [ask("quick", "done", SOURCES.torrents())],
+    sources: { phase: "complete", addons: ["done"] },
+  },
+  "torrents-on": {
+    about: "Only torrents, which are accepted", route: MOVIE, torrents: { useTorrents: "on" },
+    asked: [ask("quick", "done", SOURCES.torrents())],
+    sources: { phase: "complete", addons: ["done"] },
+  },
+  "torrents-off": {
+    about: "Torrents are turned off", route: MOVIE, torrents: { useTorrents: "off" },
+    sources: { phase: "complete", addons: ["done", "done"] },
   },
 
   "player-choosing": { about: "Looking for the best source", route: "/player", phase: "choosing" },
@@ -383,10 +437,84 @@ const all = {
       next: { videoId: "e1-2", label: "S1 E2 · Weather Permitting", startsInMs: 8000 },
     },
   },
+  "player-asked": {
+    about: "The first torrent waits for an answer", route: "/player", phase: "choosing",
+    player: { torrentNotice: { streamId: null }, chosenByUser: true },
+  },
+  "player-asked-meanwhile": {
+    about: "A torrent was picked during playback", route: "/player", phase: "playing",
+    player: { torrentNotice: { streamId: "offered" } },
+  },
+  "player-peers": {
+    about: "A torrent looks for others who have it", route: "/player", phase: "opening",
+    torrents: { useTorrents: "on" },
+    player: { torrent: { peers: 0, downloadBps: 0, uploadBps: 0 } },
+  },
+  "player-torrent": {
+    about: "A torrent plays", route: "/player", phase: "playing",
+    torrents: { useTorrents: "on" },
+    player: { torrent: { peers: 3, downloadBps: 1_200_000, uploadBps: 40_000 } },
+  },
   "player-ended": { about: "The end", route: "/player", phase: "ended" },
   "player-ended-next": {
     about: "The end, with another episode", route: "/player", phase: "ended",
     player: { next: { videoId: "e1-2", label: "S1 E2 · Weather Permitting", startsInMs: null } },
+  },
+
+  "link-received": {
+    about: "An addon’s link was opened in the browser", route: "/",
+    receivedLink: "stremio://new.example/manifest.json",
+  },
+  "link-while-watching": {
+    about: "The same during a film", route: "/player", phase: "playing",
+    receivedLink: "stremio://new.example/manifest.json",
+  },
+
+  settings: {
+    about: "Everything the app decides", route: "/settings",
+    settings: {
+      playback: { quality: 1080, autoplayNext: false, testLinks: true, hardwareDecoding: true },
+      languages: { audio: ["jpn", "eng"], showSubtitles: true, subtitles: ["eng", "deu", "fra"] },
+      subtitleStyle: { yellow: true, boxed: false },
+    },
+    starts: [
+      {
+        addonName: "Quick Streams", host: "cdn.example", atMs: Date.UTC(2026, 10, 3, 19, 30),
+        firstFrameMs: 812, attempts: 1,
+      },
+      {
+        addonName: "Slow Streams", host: "far-away-server.example",
+        atMs: Date.UTC(2026, 10, 2, 20, 5), firstFrameMs: null, attempts: 4,
+      },
+    ],
+    saved: SAVED,
+  },
+  "settings-refused": {
+    about: "Windows refuses a change", route: "/settings",
+    refuse: "Windows did not let the app open these links.",
+  },
+
+  "profiles-many": {
+    about: "Several profiles", route: "/profiles", plans: NORMAL_ROWS,
+    profiles: [
+      { name: "Default", addons: ADDONS },
+      { name: "Kids", addons: ADDONS.filter((a) => a.installId === "quick") },
+      { name: "A profile with a rather long name for the weekend", addons: [] },
+    ],
+  },
+  "profiles-missing": {
+    about: "Addons whose links did not come along", route: "/addons", addons: [], catalogs: [],
+    plans: [],
+    profiles: [{
+      name: "Travel", addons: [],
+      missing: [
+        { addonId: "lost", name: "Lost Addon" }, { addonId: "other", name: "Other Addon" },
+      ],
+    }],
+  },
+  "import-bad": {
+    about: "Profile files are refused", route: "/profiles",
+    refuseImport: "This profile comes from a newer version of the app.",
   },
 
   addons: { about: "Some addons", route: "/addons" },

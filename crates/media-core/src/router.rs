@@ -114,6 +114,7 @@ pub struct StreamRouter {
 
 enum Command {
     LoadRemaining,
+    ForgetStarts,
     Retry(String),
     SetContext(Box<RankContext>),
     SetProbe(String, Probe),
@@ -212,6 +213,11 @@ impl StreamSession {
     /// Filters and orders again without asking any addon.
     pub fn set_context(&self, ctx: RankContext) {
         self.send(Command::SetContext(Box::new(ctx)));
+    }
+
+    /// Must be called once the history has been cleared.
+    pub fn forget_starts(&self) {
+        self.send(Command::ForgetStarts);
     }
 
     pub(crate) fn set_probe(&self, stream_id: &str, probe: Probe) {
@@ -359,6 +365,7 @@ impl Worker {
             Command::SetProbe(stream_id, probe) => {
                 self.probes.insert(stream_id, probe);
             }
+            Command::ForgetStarts => self.past_starts.clear(),
             Command::SetContext(ctx) => {
                 self.ctx = *ctx;
                 // What was enough for one quality may not be for another.

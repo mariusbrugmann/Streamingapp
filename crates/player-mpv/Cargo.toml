@@ -17,6 +17,7 @@ serde_json = "1.0"
 libc = "0.2"
 
 [dev-dependencies]
+async-trait = "0.1"
 media-app = { path = "../media-app" }
 tempfile = "3.27"
 tokio = { version = "1.55", features = ["macros", "rt-multi-thread", "sync", "time"] }

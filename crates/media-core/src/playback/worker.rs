@@ -11,17 +11,18 @@ use url::Url;
 
 use super::{
     ChosenTracks, Command, NextEpisode, OpenTitle, PlaybackPhase, PlaybackSnapshot, Series,
-    StreamFailure, TrackPreference,
+    StreamFailure, TorrentNotice, TorrentUse, TrackPreference,
     choose::{
         acceptable, has_player, next_candidate, next_video, quality_options, startable, video_label,
     },
 };
 use crate::{
-    history::{StartHistory, StartRecord, StartTiming},
+    history::{self, StartHistory, StartRecord, StartTiming},
     language::same,
     model::{StreamSource, Video},
     player::{
-        FailReason, LoadRequest, Player, PlayerEvent, SubtitleFile, TorrentSource, Track, TrackKind,
+        FailReason, LoadRequest, OpenTorrent, Player, PlayerEvent, SubtitleFile, TorrentActivity,
+        TorrentRequest, TorrentSource, Track, TrackKind,
     },
     ranking::{Candidate, Filters, Follow, Quality, RankContext, Ranked},
     router::{AddonStatus, SessionSnapshot},
@@ -48,6 +49,7 @@ const TEST_NEXT_BEFORE_END: f64 = 60.0;
 const COUNTDOWN: Duration = Duration::from_secs(10);
 const COUNTDOWN_STEP: Duration = Duration::from_secs(1);
 const NOT_LISTED: &str = "That source is no longer listed.";
+const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 const POSITION_EVERY: Duration = Duration::from_millis(250);
 
 pub(super) fn spawn(
@@ -60,6 +62,7 @@ pub(super) fn spawn(
     let worker = Worker {
         player,
         torrents,
+        torrent_use: TorrentUse::default(),
         history,
         current: None,
         paused: false,
@@ -69,6 +72,7 @@ pub(super) fn spawn(
         subtitle_delay: 0.0,
         subtitle_scale: 1.0,
         preferred: ChosenTracks::default(),
+        autoplay: true,
         revision: 0,
     };
     let (updates_in, updates) = watch::channel(worker.snapshot());
@@ -79,6 +83,7 @@ pub(super) fn spawn(
 struct Worker {
     player: Arc<dyn Player>,
     torrents: Option<Arc<dyn TorrentSource>>,
+    torrent_use: TorrentUse,
     history: StartHistory,
     current: Option<Current>,
     paused: bool,
@@ -89,6 +94,8 @@ struct Worker {
     subtitle_scale: f64,
     /// For titles in which the user picked nothing.
     preferred: ChosenTracks,
+    /// Whether the next episode starts by itself.
+    autoplay: bool,
     revision: u64,
 }
 
@@ -137,6 +144,18 @@ struct Current {
     tracks_applied: bool,
     buffered_until: f64,
     buffering_percent: Option<u8>,
+    /// Waits for the user to accept or refuse torrents.
+    asking: Option<Asking>,
+    activity: TorrentActivity,
+    /// When to look at the torrent's activity again.
+    sample_at: Option<Instant>,
+}
+
+enum Asking {
+    /// The user picked this torrent.
+    Picked(Box<Candidate>),
+    /// There is nothing else to start.
+    OnlyTorrents,
 }
 
 impl ChosenTracks {
@@ -211,14 +230,39 @@ struct Source {
     load_id: Option<u64>,
     /// The address came from a link test and may have expired since.
     from_probe: bool,
+    torrent: Option<Arc<dyn OpenTorrent>>,
 }
 
+fn is_torrent(candidate: &Candidate) -> bool {
+    matches!(candidate.stream.source, StreamSource::Torrent { .. })
+}
+
+/// What to ask the torrent engine for, if it is a torrent.
+fn torrent_request(candidate: &Candidate) -> Option<TorrentRequest> {
+    let StreamSource::Torrent {
+        info_hash,
+        file_idx,
+        trackers,
+    } = &candidate.stream.source
+    else {
+        return None;
+    };
+    Some(TorrentRequest {
+        info_hash: info_hash.clone(),
+        file_idx: *file_idx,
+        filename: candidate.stream.filename.clone(),
+        trackers: trackers.clone(),
+    })
+}
+
+type OpenedTorrent = Result<Arc<dyn OpenTorrent>, FailReason>;
+
 enum Done {
-    TorrentReady(Result<Url, FailReason>),
+    TorrentReady(OpenedTorrent),
     Tested,
     ReopenNow,
-    /// The stream ID, and the address when it is a torrent.
-    SwitchReady(String, Result<Option<Url>, FailReason>),
+    /// The stream ID, and the torrent if it is one.
+    SwitchReady(String, Result<Option<Arc<dyn OpenTorrent>>, FailReason>),
 }
 
 enum Input {
@@ -227,6 +271,7 @@ enum Input {
     Task(Done),
     SourcesChanged,
     TimeUp,
+    SampleDue,
     PublishDue,
 }
 
@@ -251,6 +296,7 @@ impl Worker {
         let mut publish_at = None;
         loop {
             let deadline = self.current.as_ref().and_then(Current::deadline);
+            let sample_at = self.current.as_ref().and_then(|c| c.sample_at);
             let (tasks, sources) = match &mut self.current {
                 Some(current) => (Some(&mut current.tasks), Some(&mut current.sources)),
                 None => (None, None),
@@ -265,6 +311,7 @@ impl Worker {
                 done = next_done(tasks) => Input::Task(done),
                 () = changed(sources) => Input::SourcesChanged,
                 () = reached(deadline) => Input::TimeUp,
+                () = reached(sample_at) => Input::SampleDue,
                 () = reached(publish_at) => Input::PublishDue,
             };
             let publish = match input {
@@ -277,6 +324,7 @@ impl Worker {
                     Publish::Now
                 }
                 Input::TimeUp => self.time_up(),
+                Input::SampleDue => self.sample_activity(),
                 Input::PublishDue => Publish::Now,
             };
             if publish == Publish::Soon {
@@ -328,7 +376,7 @@ impl Worker {
             }
             Command::SetSpeed(speed) => self.set_speed(speed),
             Command::SelectTrack(kind, id) => self.select_track(kind, id),
-            Command::SelectSubtitleFile(file) => self.select_subtitle_file(file),
+            Command::SelectSubtitleFile(file, picked) => self.select_subtitle_file(file, picked),
             Command::SetSubtitleDelay(seconds) => self.set_subtitle_delay(seconds),
             Command::SetSubtitleScale(scale) => {
                 if self.player.set_subtitle_scale(scale).is_ok() {
@@ -337,6 +385,22 @@ impl Worker {
             }
             Command::Prefer(preferred) => {
                 self.preferred = preferred;
+                return Publish::No;
+            }
+            Command::SetAutoplay(on) => {
+                self.autoplay = on;
+                if on {
+                    return Publish::No;
+                }
+                self.cancel_next();
+            }
+            // The player goes on as before when it cannot.
+            Command::SetHardwareDecoding(on) => {
+                let _ = self.player.set_hardware_decoding(on);
+                return Publish::No;
+            }
+            Command::SetSubtitleStyle(style) => {
+                let _ = self.player.set_subtitle_style(style);
                 return Publish::No;
             }
             Command::TryNext => return self.try_next(),
@@ -360,13 +424,138 @@ impl Worker {
                 }
             }
             Command::PlayNext => return self.play_next(),
-            Command::CancelNext => {
-                if let Some(next) = self.current.as_mut().and_then(|c| c.next.as_mut()) {
-                    next.countdown = None;
+            Command::CancelNext => self.cancel_next(),
+            Command::SetTorrentUse(torrents) => return self.set_torrent_use(torrents),
+            Command::DismissTorrentNotice => {
+                let Some(current) = &mut self.current else {
+                    return Publish::No;
+                };
+                let waiting = matches!(current.stage, Stage::Choosing { .. });
+                match current.asking.take() {
+                    // What played was lost behind the notice, so another may take over.
+                    Some(Asking::Picked(_)) if waiting && !current.chosen => {
+                        self.choose();
+                    }
+                    Some(_) if waiting => self.stop(),
+                    _ => {}
                 }
             }
         }
         Publish::Now
+    }
+
+    fn plays_torrents(&self) -> bool {
+        self.torrents.is_some() && self.torrent_use == TorrentUse::On
+    }
+
+    fn must_ask(&self) -> bool {
+        self.torrents.is_some() && self.torrent_use == TorrentUse::Ask
+    }
+
+    fn set_torrent_use(&mut self, torrents: TorrentUse) -> Publish {
+        self.torrent_use = torrents;
+        let on = self.plays_torrents();
+        let Some(current) = &mut self.current else {
+            return Publish::No;
+        };
+        let next = current.next.as_mut().and_then(|next| next.title.as_mut());
+        for title in [Some(&mut current.title), next].into_iter().flatten() {
+            title.context.plays.torrents = on;
+            title.context.filters.allow_torrents = torrents != TorrentUse::Off;
+            title.session.set_context(title.context.clone());
+        }
+        if torrents == TorrentUse::Ask {
+            return Publish::Now;
+        }
+        let asking = current.asking.take();
+        if !on {
+            self.stop_torrents();
+        }
+        let Some(current) = &mut self.current else {
+            return Publish::No;
+        };
+        let waiting = matches!(current.stage, Stage::Choosing { .. });
+        let only_torrents = matches!(asking, Some(Asking::OnlyTorrents));
+        match asking {
+            Some(Asking::Picked(candidate)) if on => self.switch_to(*candidate),
+            // Fails with the reason, and offers another.
+            Some(Asking::Picked(candidate)) if waiting && current.chosen => {
+                self.start(*candidate, None)
+            }
+            Some(Asking::OnlyTorrents) if on => {
+                current.pressed = Instant::now();
+                self.choose()
+            }
+            _ => {
+                self.choose();
+                if let Some(current) = &mut self.current
+                    && only_torrents
+                    && matches!(current.stage, Stage::Failed)
+                {
+                    current.notice = Some(FailReason::TorrentsOff.to_string());
+                }
+                Publish::Now
+            }
+        }
+    }
+
+    /// Ends what the user no longer wants. The place in the film stays.
+    fn stop_torrents(&mut self) {
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        let testing = current
+            .switch
+            .as_mut()
+            .and_then(|s| s.testing.take_if(|c| is_torrent(c)));
+        if testing.is_some()
+            && let Some(mut switch) = current.switch.take()
+        {
+            switch.task = None;
+            match switch.target {
+                Target::Stream => current.notice = Some(FailReason::TorrentsOff.to_string()),
+                Target::Quality => {
+                    current.switch = Some(switch);
+                    self.advance_switch();
+                }
+            }
+        }
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        let source = current.source.as_ref();
+        if !source.is_some_and(|source| is_torrent(&source.candidate)) {
+            return;
+        }
+        match current.stage {
+            Stage::Playing if current.switch.is_some() => {
+                self.lost(FailReason::TorrentsOff);
+            }
+            Stage::Playing | Stage::Starting { .. } => {
+                self.source_failed(FailReason::TorrentsOff);
+            }
+            _ => {}
+        }
+    }
+
+    fn sample_activity(&mut self) -> Publish {
+        let Some(current) = &mut self.current else {
+            return Publish::No;
+        };
+        if !current.uses_torrent() {
+            current.sample_at = None;
+            return Publish::No;
+        }
+        current.sample_at = Some(Instant::now() + SAMPLE_EVERY);
+        let source = current.source.as_ref();
+        let torrent = source.and_then(|source| source.torrent.as_ref());
+        let now = torrent
+            .map(|torrent| torrent.activity())
+            .unwrap_or_default();
+        match std::mem::replace(&mut current.activity, now) == now {
+            true => Publish::No,
+            false => Publish::Now,
+        }
     }
 
     fn play(&mut self, title: OpenTitle, stream_id: Option<String>, start_seconds: f64) -> Publish {
@@ -422,6 +611,9 @@ impl Worker {
             tracks_applied: false,
             buffered_until: 0.0,
             buffering_percent: None,
+            asking: None,
+            activity: TorrentActivity::default(),
+            sample_at: None,
         });
         match (stream_id, picked) {
             (None, _) => self.choose(),
@@ -464,7 +656,7 @@ impl Worker {
     }
 
     fn try_next(&mut self) -> Publish {
-        let torrents = self.torrents.is_some();
+        let torrents = self.plays_torrents();
         let Some(current) = &mut self.current else {
             return Publish::No;
         };
@@ -544,6 +736,12 @@ impl Worker {
         }
     }
 
+    fn cancel_next(&mut self) {
+        if let Some(next) = self.current.as_mut().and_then(|c| c.next.as_mut()) {
+            next.countdown = None;
+        }
+    }
+
     fn select_track(&mut self, kind: TrackKind, id: Option<i64>) {
         let Some(current) = &mut self.current else {
             return;
@@ -553,7 +751,7 @@ impl Worker {
         let language = track.and_then(|track| track.language.clone());
         *current.chosen_tracks.slot(kind) = match id {
             None => Some(TrackPreference::Off),
-            Some(_) => language.clone().map(TrackPreference::Language),
+            Some(_) => language.clone().map(TrackPreference::language),
         };
         if kind == TrackKind::Subtitle {
             current.subtitle_file = track.and_then(|track| {
@@ -568,11 +766,14 @@ impl Worker {
         let _ = self.player.select_track(kind, id);
     }
 
-    fn select_subtitle_file(&mut self, file: SubtitleFile) {
+    fn select_subtitle_file(&mut self, file: SubtitleFile, picked: bool) {
         let Some(current) = &mut self.current else {
             return;
         };
-        current.chosen_tracks.subtitle = file.language.clone().map(TrackPreference::Language);
+        if picked {
+            let language = file.language.clone();
+            current.chosen_tracks.subtitle = language.map(TrackPreference::language);
+        }
         // Otherwise it is added once the video is open.
         if current.tracks_applied || matches!(current.stage, Stage::Playing) {
             current.tracks_applied = true;
@@ -615,10 +816,12 @@ impl Worker {
             let id = match chosen.or(self.preferred.slot(kind).as_ref()) {
                 None => continue,
                 Some(TrackPreference::Off) => None,
-                Some(TrackPreference::Language(language)) => {
-                    let found = current.tracks.iter().find(|track| {
-                        let own = track.language.as_ref();
-                        track.kind == kind && own.is_some_and(|own| same(own, language))
+                Some(TrackPreference::Languages(languages)) => {
+                    let found = languages.iter().find_map(|language| {
+                        current.tracks.iter().find(|track| {
+                            let own = track.language.as_ref();
+                            track.kind == kind && own.is_some_and(|own| same(own, language))
+                        })
                     });
                     match found {
                         Some(track) => Some(track.id),
@@ -632,13 +835,17 @@ impl Worker {
 
     /// Starts a source if it is time to.
     fn choose(&mut self) -> Publish {
-        let torrents = self.torrents.is_some();
+        let torrents = self.plays_torrents();
+        let must_ask = self.must_ask();
         let Some(current) = &mut self.current else {
             return Publish::No;
         };
         let Stage::Choosing { settle_for_less_at } = current.stage else {
             return Publish::No;
         };
+        if matches!(current.asking, Some(Asking::Picked(_))) {
+            return Publish::Now;
+        }
         let best = {
             let snapshot = current.sources.borrow();
             if snapshot.quality != current.title.context.quality {
@@ -663,6 +870,10 @@ impl Worker {
                 }
                 None => {
                     drop(snapshot);
+                    if must_ask && current.next_candidate(true).is_some() {
+                        current.asking = Some(Asking::OnlyTorrents);
+                        return Publish::Now;
+                    }
                     return self.give_up();
                 }
             }
@@ -670,16 +881,25 @@ impl Worker {
         self.start(best, None)
     }
 
-    /// Moves to a new source. A torrent may already have its address.
-    fn start(&mut self, candidate: Candidate, torrent: Option<Url>) -> Publish {
+    /// Moves to a new source. A torrent may be open already.
+    fn start(&mut self, candidate: Candidate, torrent: Option<Arc<dyn OpenTorrent>>) -> Publish {
+        let must_ask = self.must_ask();
         if let Some(current) = &mut self.current {
+            if must_ask && is_torrent(&candidate) {
+                current.stage = Stage::Choosing {
+                    settle_for_less_at: None,
+                };
+                current.asking = Some(Asking::Picked(Box::new(candidate)));
+                return Publish::Now;
+            }
+            current.asking = None;
             current.attempt += 1;
             current.reopened = false;
             current.stopped_near_end_at = None;
         }
         self.make_current(candidate);
         match torrent {
-            Some(url) => self.send_to_player(url, Vec::new()),
+            Some(torrent) => self.play_torrent(torrent),
             None => self.load(),
         }
     }
@@ -692,7 +912,9 @@ impl Worker {
             next.countdown = None;
         }
         let now = Instant::now();
-        let is_torrent = matches!(candidate.stream.source, StreamSource::Torrent { .. });
+        let is_torrent = is_torrent(&candidate);
+        current.activity = TorrentActivity::default();
+        current.sample_at = is_torrent.then_some(now + SAMPLE_EVERY);
         current.tried.insert(candidate.stream_id.clone());
         current.duration = None;
         current.buffering = false;
@@ -714,7 +936,16 @@ impl Worker {
             candidate,
             load_id: None,
             from_probe: false,
+            torrent: None,
         });
+    }
+
+    fn play_torrent(&mut self, torrent: Arc<dyn OpenTorrent>) -> Publish {
+        let url = torrent.url();
+        if let Some(source) = self.current.as_mut().and_then(|c| c.source.as_mut()) {
+            source.torrent = Some(torrent);
+        }
+        self.send_to_player(url, Vec::new())
     }
 
     /// Hands the current source to the player, or first asks for its torrent.
@@ -726,19 +957,17 @@ impl Worker {
             return Publish::No;
         };
         source.load_id = None;
-        if let StreamSource::Torrent {
-            info_hash,
-            file_idx,
-            trackers,
-        } = &source.candidate.stream.source
-        {
+        source.torrent = None;
+        if let Some(request) = torrent_request(&source.candidate) {
             let Some(torrents) = self.torrents.clone() else {
                 return self.source_failed(FailReason::TorrentUnavailable);
             };
-            let (hash, file, trackers) = (info_hash.clone(), *file_idx, trackers.clone());
-            current.tasks.spawn(async move {
-                Done::TorrentReady(torrents.open(&hash, file, &trackers).await)
-            });
+            if self.torrent_use != TorrentUse::On {
+                return self.source_failed(FailReason::TorrentsOff);
+            }
+            current
+                .tasks
+                .spawn(async move { Done::TorrentReady(torrents.open(&request).await) });
             return Publish::Now;
         }
         let Some(address) = current.title.preparer.address(&source.candidate.stream_id) else {
@@ -763,6 +992,7 @@ impl Worker {
             url,
             headers,
             start_seconds: current.position,
+            patient: current.is_torrent(),
         });
         match (loaded, &mut current.source) {
             (Ok(load_id), Some(source)) => {
@@ -778,7 +1008,7 @@ impl Worker {
             Done::Tested => Publish::No,
             Done::ReopenNow => self.load(),
             Done::SwitchReady(stream_id, result) => self.switch_ready(&stream_id, result),
-            Done::TorrentReady(Ok(url)) => self.send_to_player(url, Vec::new()),
+            Done::TorrentReady(Ok(torrent)) => self.play_torrent(torrent),
             Done::TorrentReady(Err(reason)) => self.source_failed(reason),
         }
     }
@@ -859,8 +1089,7 @@ impl Worker {
             }
             PlayerEvent::Ended { .. } if current.ends_here() => {
                 current.switch = None;
-                current.stage = Stage::Ended;
-                current.start_countdown();
+                current.end(self.autoplay);
                 Publish::Now
             }
             PlayerEvent::Ended { .. } if matches!(current.stage, Stage::Starting { .. }) => {
@@ -879,8 +1108,7 @@ impl Worker {
             }
             PlayerEvent::Ended { .. } => {
                 current.switch = None;
-                current.stage = Stage::Ended;
-                current.start_countdown();
+                current.end(self.autoplay);
                 Publish::Now
             }
             PlayerEvent::Failed { reason, .. } if matches!(current.stage, Stage::Playing) => {
@@ -928,6 +1156,7 @@ impl Worker {
             let record = StartRecord {
                 install_id: install_id.clone(),
                 host: host.to_owned(),
+                recorded_at: history::now(),
                 timing: current.timing.clone(),
             };
             let history = self.history.clone();
@@ -997,6 +1226,7 @@ impl Worker {
     }
 
     fn source_failed(&mut self, reason: FailReason) -> Publish {
+        let torrents = self.plays_torrents();
         let Some(current) = &mut self.current else {
             return Publish::No;
         };
@@ -1014,7 +1244,8 @@ impl Worker {
             }
         }
         current.tasks = JoinSet::new();
-        if let Some(previous) = current.previous.take() {
+        let previous = current.previous.take();
+        if let Some(previous) = previous.filter(|p| has_player(&p.candidate, torrents)) {
             current.notice = Some(format!(
                 "{reason} Playback returned to the previous source."
             ));
@@ -1042,6 +1273,7 @@ impl Worker {
             return Publish::No;
         };
         current.notice = None;
+        current.asking = None;
         // While a switch is under way, what plays is still the quality before it.
         let old_quality = current
             .switch
@@ -1116,7 +1348,7 @@ impl Worker {
             return Publish::No;
         };
         current.notice = None;
-        let playing = matches!(current.stage, Stage::Playing);
+        current.asking = None;
         let candidate = find(&current.sources.borrow().streams, stream_id).cloned();
         let Some(candidate) = candidate else {
             current.notice = Some(NOT_LISTED.to_owned());
@@ -1124,6 +1356,23 @@ impl Worker {
         };
         if !has_player(&candidate, self.torrents.is_some()) {
             current.notice = Some("This source cannot be played here.".to_owned());
+            return Publish::Now;
+        }
+        if is_torrent(&candidate) && self.torrent_use == TorrentUse::Off {
+            current.notice = Some(FailReason::TorrentsOff.to_string());
+            return Publish::Now;
+        }
+        self.switch_to(candidate)
+    }
+
+    fn switch_to(&mut self, candidate: Candidate) -> Publish {
+        let must_ask = self.must_ask();
+        let Some(current) = &mut self.current else {
+            return Publish::No;
+        };
+        let playing = matches!(current.stage, Stage::Playing);
+        if playing && must_ask && is_torrent(&candidate) {
+            current.asking = Some(Asking::Picked(Box::new(candidate)));
             return Publish::Now;
         }
         if !playing {
@@ -1146,7 +1395,7 @@ impl Worker {
         let same = current
             .source
             .as_ref()
-            .is_some_and(|source| source.candidate.stream_id == stream_id);
+            .is_some_and(|source| source.candidate.stream_id == candidate.stream_id);
         if !same {
             current.switch = Some(Switch {
                 target: Target::Stream,
@@ -1162,7 +1411,7 @@ impl Worker {
 
     /// Looks for the next source to test for a quality change.
     fn advance_switch(&mut self) -> Publish {
-        let torrents = self.torrents.is_some();
+        let torrents = self.plays_torrents();
         let Some(current) = &mut self.current else {
             return Publish::No;
         };
@@ -1224,20 +1473,13 @@ impl Worker {
             return;
         };
         let stream_id = candidate.stream_id.clone();
-        if let (
-            StreamSource::Torrent {
-                info_hash,
-                file_idx,
-                trackers,
-            },
-            Some(torrents),
-        ) = (&candidate.stream.source, self.torrents.clone())
+        if let (Some(request), Some(torrents)) =
+            (torrent_request(&candidate), self.torrents.clone())
         {
-            let (hash, file, trackers) = (info_hash.clone(), *file_idx, trackers.clone());
             switch.task = Some(AbortOnDrop(current.tasks.spawn(async move {
-                let url = timeout(TORRENT_LIMIT, torrents.open(&hash, file, &trackers)).await;
-                let url = url.unwrap_or(Err(FailReason::TimedOut));
-                Done::SwitchReady(stream_id, url.map(Some))
+                let opened = timeout(TORRENT_LIMIT, torrents.open(&request)).await;
+                let opened = opened.unwrap_or(Err(FailReason::TimedOut));
+                Done::SwitchReady(stream_id, opened.map(Some))
             })));
         } else {
             let test = current.title.preparer.test(&stream_id);
@@ -1251,7 +1493,7 @@ impl Worker {
     fn switch_ready(
         &mut self,
         stream_id: &str,
-        result: Result<Option<Url>, FailReason>,
+        result: Result<Option<Arc<dyn OpenTorrent>>, FailReason>,
     ) -> Publish {
         let Some(current) = &mut self.current else {
             return Publish::No;
@@ -1269,8 +1511,10 @@ impl Worker {
         match result {
             Ok(torrent) => {
                 let chosen = matches!(switch.target, Target::Stream);
-                current.previous = current.source.take().map(|source| Previous {
-                    candidate: source.candidate,
+                // Kept until the player has the new one, which it would wait for otherwise.
+                let old = current.source.take();
+                current.previous = old.as_ref().map(|source| Previous {
+                    candidate: source.candidate.clone(),
                     quality: switch.old_quality,
                     chosen: current.chosen,
                 });
@@ -1282,7 +1526,9 @@ impl Worker {
                 current.attempt = 0;
                 current.pressed = Instant::now();
                 current.starting_as = PlaybackPhase::Switching;
-                self.start(candidate, torrent)
+                let publish = self.start(candidate, torrent);
+                drop(old);
+                publish
             }
             Err(reason) if matches!(switch.target, Target::Stream) => {
                 current.notice = Some(format!("{reason} Playback stayed on the previous source."));
@@ -1305,7 +1551,7 @@ impl Worker {
 
     fn time_up(&mut self) -> Publish {
         let now = Instant::now();
-        let torrents = self.torrents.is_some();
+        let torrents = self.plays_torrents();
         let Some(current) = &mut self.current else {
             return Publish::No;
         };
@@ -1367,19 +1613,29 @@ impl Worker {
             subtitle_delay: self.subtitle_delay,
             subtitle_scale: self.subtitle_scale,
             tracks: current.map_or(Vec::new(), |c| c.tracks.clone()),
+            chosen_subtitles: current.and_then(|c| c.chosen_tracks.subtitle.clone()),
             failures: current.map_or(Vec::new(), |c| c.failures.clone()),
             offered_stream_id: current
                 .filter(|c| matches!(c.stage, Stage::Failed))
-                .and_then(|c| c.offered(self.torrents.is_some()))
+                .and_then(|c| c.offered(self.plays_torrents()))
                 .map(|candidate| candidate.stream_id),
             chosen_by_user: current.is_some_and(|c| c.chosen),
             timing: current.map(|c| c.timing.clone()),
             quality: current.map_or(Quality::Auto, |c| c.title.context.quality),
             qualities: current.map_or(Vec::new(), |c| {
                 let ranked = &c.sources.borrow().streams;
-                quality_options(ranked, &c.title.context, self.torrents.is_some())
+                quality_options(ranked, &c.title.context, self.plays_torrents())
             }),
             notice: current.and_then(|c| c.notice.clone()),
+            torrent: current.filter(|c| c.uses_torrent()).map(|c| c.activity),
+            torrent_notice: current
+                .and_then(|c| c.asking.as_ref())
+                .map(|asking| TorrentNotice {
+                    stream_id: match asking {
+                        Asking::Picked(candidate) => Some(candidate.stream_id.clone()),
+                        Asking::OnlyTorrents => None,
+                    },
+                }),
             next: current
                 .and_then(|c| c.next.as_ref())
                 .map(|next| NextEpisode {
@@ -1471,10 +1727,29 @@ impl Current {
         }
     }
 
-    fn start_countdown(&mut self) {
-        if !self.series.as_ref().is_some_and(|series| series.autoplay) {
-            return;
+    fn is_torrent(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|s| is_torrent(&s.candidate))
+    }
+
+    /// Whether a torrent opens or plays.
+    fn uses_torrent(&self) -> bool {
+        self.is_torrent() && matches!(self.stage, Stage::Starting { .. } | Stage::Playing)
+    }
+
+    /// The film is over. Watching it again opens it again.
+    fn end(&mut self, autoplay: bool) {
+        self.stage = Stage::Ended;
+        if let Some(source) = &mut self.source {
+            source.torrent = None;
         }
+        if autoplay {
+            self.start_countdown();
+        }
+    }
+
+    fn start_countdown(&mut self) {
         self.open_next();
         self.test_next();
         if let Some(next) = &mut self.next {

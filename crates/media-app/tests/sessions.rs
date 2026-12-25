@@ -119,13 +119,15 @@ async fn embedded_streams_ask_no_addon() {
 }
 
 #[tokio::test]
-async fn unsupported_kinds_say_why() {
+async fn play_picks_neither_youtube_nor_web_links() {
     let r = rig();
     let library = library(&r).await;
-    let hash = "abcdef0123456789abcdef0123456789abcdef01";
     let list = json!({"streams": [
-        {"name": "2160p", "infoHash": hash}, {"name": "1080p", "ytId": "x"},
+        {"name": "1080p", "ytId": "aaaaaaa_-9Z"},
         {"name": "1080p", "externalUrl": "https://a.example/SECRET"},
+        {"name": "1080p", "ytId": "../../x"},
+        {"name": "1080p", "ytId": "aaaaaaaaaaa?x=1"},
+        {"name": "1080p", "ytId": "aaaaaaaaaaaa"},
         {"name": "1080p", "nzbUrl": "https://a.example/SECRET"},
     ]});
     library.reply("/stream/movie/m.json", list).await;
@@ -137,21 +139,88 @@ async fn unsupported_kinds_say_why() {
             done.hidden_count,
             &done.picked_stream_id
         ),
-        (4, 0, &None)
+        (6, 0, &None)
     );
     for item in &done.streams {
-        let why = item.unsupported_reason.as_deref().unwrap();
-        let want = if item.kind == StreamKind::Unsupported {
-            "Usenet sources are not supported."
-        } else {
-            "Not available in this version yet."
-        };
-        assert_eq!(why, want);
+        let why = item.unsupported_reason.as_deref();
+        let about = (item.youtube_id.as_deref(), item.destination.as_deref());
+        match item.kind {
+            StreamKind::Youtube => assert_eq!((why, about), (None, (Some("aaaaaaa_-9Z"), None))),
+            StreamKind::External => assert_eq!((why, about), (None, (None, Some("a.example")))),
+            _ => assert!(why.is_some_and(|why| why.ends_with('.')) && about == (None, None)),
+        }
     }
     r.ok(json!({"type": "playBest", "sessionId": id, "quality": null}))
         .await;
     let failed = player(&r, |p| p.phase == PlayerPhase::Failed).await;
     assert_eq!(failed.error.unwrap().code, ErrorCode::NothingToPlay);
+}
+
+#[tokio::test]
+async fn links_open_in_the_browser() {
+    let r = rig();
+    let library = library(&r).await;
+    let list = json!({"streams": [
+        {"name": "Shop", "externalUrl": "https://shop.example/x?key=SECRET"},
+        {"name": "1080p", "url": "https://a.example/SECRET/film.mkv"},
+    ]});
+    library.reply("/stream/movie/m.json", list).await;
+    let details = json!({"meta": {"id": "m", "type": "movie", "name": "M",
+    "trailers": [{"source": "aaaaaaaaaaa"}, {"source": "x\"onload="}],
+    "links": [
+        {"name": "Page", "category": "share", "url": "https://info.example/SECRET"},
+        {"name": "File", "category": "share", "url": "file:///C:/x"},
+        {"name": "Settings", "category": "share", "url": "ms-settings:privacy"},
+        {"name": "Actor", "category": "Cast", "url": "stremio:///search?search=SECRET"},
+    ]}});
+    library.reply("/meta/movie/m.json", details).await;
+    let id = open(&r, "movie", "m", None).await.session_id;
+    let done = complete(&r, &id).await;
+    let Reply::Meta { meta } = r
+        .ok(json!({"type": "getMeta", "kind": "movie", "id": "m"}))
+        .await
+    else {
+        panic!("no details")
+    };
+    let sites: Vec<_> = meta
+        .links
+        .iter()
+        .map(|l| l.destination.as_deref())
+        .collect();
+    assert_eq!(sites, [Some("info.example"), None, None, None]);
+    assert_eq!(meta.trailers.len(), 1);
+
+    let link = |target| json!({"type": "openLink", "target": target});
+    let in_details =
+        |index| json!({"type": "details", "metaKind": "movie", "metaId": "m", "index": index});
+    for index in 1..5 {
+        assert_eq!(
+            r.error(link(in_details(index))).await.code,
+            ErrorCode::NotFound
+        );
+    }
+    for stream in done.streams.iter() {
+        let target = json!({"type": "stream", "sessionId": id, "streamId": stream.stream_id});
+        match stream.kind {
+            StreamKind::External => drop(r.ok(link(target)).await),
+            _ => assert_eq!(r.error(link(target)).await.code, ErrorCode::NotFound),
+        }
+    }
+    let bad = link(json!({"type": "youtube", "id": "a&b"}));
+    assert_eq!(r.error(bad).await.code, ErrorCode::InvalidValue);
+    r.ok(link(in_details(0))).await;
+    r.ok(link(json!({"type": "youtube", "id": "aaaaaaaaaaa"})))
+        .await;
+    r.ok(link(json!({"type": "sourceCode"}))).await;
+    assert_eq!(
+        *r.opened.lock().unwrap(),
+        [
+            "https://shop.example/x?key=SECRET",
+            "https://info.example/SECRET",
+            "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+            env!("CARGO_PKG_REPOSITORY"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -448,7 +517,12 @@ async fn volume_is_restored_on_next_launch() {
     assert_eq!(now.volume, 35);
     assert_eq!(
         *again.player.calls.lock().unwrap(),
-        ["volume 35", "muted true"]
+        [
+            "volume 35",
+            "muted true",
+            "hardware true",
+            "yellow false boxed false"
+        ]
     );
 }
 

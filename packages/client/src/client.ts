@@ -1,6 +1,6 @@
 import type {
   AddonChange, AddonItem, AppError, AppEvent, Command, ConfigTarget, Filters, Inspection, Meta,
-  Quality, Reply, StreamSession,
+  ImportedAddon, LinkTarget, Quality, RecentStart, Reply, Settings, StreamSession,
 } from "./generated/api.ts";
 import { Store, titleKey, type RowSet, type State } from "./store.ts";
 
@@ -70,6 +70,24 @@ export interface Client {
 
   /** Applies at once, but never stops what plays. */
   setFilters(filters: Filters): Promise<void>;
+  updateSettings(settings: Settings): Promise<void>;
+  answerTorrentNotice(accept: boolean): Promise<void>;
+  /** Closes the notice without an answer. */
+  dismissTorrentNotice(): Promise<void>;
+  clearTorrentData(): Promise<void>;
+
+  /** Forgets positions and watched marks. The library stays. */
+  clearHistory(): Promise<void>;
+  /** Forgets how long sources took to start. */
+  clearTimings(): Promise<void>;
+  /** Newest first. */
+  getRecentStarts(): Promise<RecentStart[]>;
+  /** Leaves the app as it was at its first start. */
+  deleteAllData(): Promise<void>;
+  /** Saves it in the Downloads folder. Resolves to the file's name. */
+  exportLog(): Promise<string>;
+  /** The user has seen the link that came from the browser. */
+  dismissLink(): Promise<void>;
 
   /** Shows what an addon offers without saving anything. */
   inspectAddon(text: string): Promise<Inspection>;
@@ -78,8 +96,24 @@ export interface Client {
   reorderAddons(installIds: string[]): Promise<void>;
   pinMetaAddon(installId: string | null): Promise<void>;
   openConfiguration(target: ConfigTarget): Promise<void>;
+  /** In the browser. */
+  openLink(target: LinkTarget): Promise<void>;
   refreshAddon(installId: string): Promise<AddonItem>;
   removeAddon(installId: string): Promise<void>;
+
+  /** These four also switch to the profile. */
+  createProfile(name: string): Promise<void>;
+  duplicateProfile(profileId: string, name: string): Promise<void>;
+  importProfile(text: string, name: string): Promise<void>;
+  switchProfile(profileId: string): Promise<void>;
+  renameProfile(profileId: string, name: string): Promise<void>;
+  deleteProfile(profileId: string): Promise<void>;
+  /** Saves it in the Downloads folder. Resolves to the file's name. */
+  exportProfile(profileId: string, withLinks: boolean): Promise<string>;
+  /** Shows what a profile file holds without saving anything. */
+  inspectImport(text: string): Promise<{ name: string; addons: ImportedAddon[] }>;
+  /** Stops the active profile from waiting for an addon. */
+  forgetMissing(addonId: string): Promise<void>;
 }
 
 export function createClient(transport: Transport): Client {
@@ -198,6 +232,19 @@ export function createClient(transport: Transport): Client {
     setSubtitleDelay: (delayMs) => control({ type: "setSubtitleDelay", delayMs }),
     setSubtitleSize: (percent) => control({ type: "setSubtitleSize", percent }),
     setFilters: (filters) => done({ type: "setFilters", filters }),
+    updateSettings: (settings) => done({ type: "updateSettings", settings }),
+    answerTorrentNotice: (accept) => done({ type: "answerTorrentNotice", accept }),
+    dismissTorrentNotice: () => done({ type: "dismissTorrentNotice" }),
+    clearTorrentData: () => done({ type: "clearTorrentData" }),
+    clearHistory: () => done({ type: "clearHistory" }),
+    clearTimings: () => done({ type: "clearTimings" }),
+    getRecentStarts: async () => (await send({ type: "getRecentStarts" }, "recentStarts")).starts,
+    deleteAllData: () => done({ type: "deleteAllData" }),
+    dismissLink: () => {
+      store.dismissLink();
+      return done({ type: "dismissLink" });
+    },
+    exportLog: async () => (await send({ type: "exportLog" }, "savedFile")).name,
 
     inspectAddon: async (text) =>
       (await send({ type: "inspectAddon", text }, "inspection")).inspection,
@@ -206,8 +253,23 @@ export function createClient(transport: Transport): Client {
     reorderAddons: (installIds) => done({ type: "reorderAddons", installIds }),
     pinMetaAddon: (installId) => done({ type: "pinMetaAddon", installId }),
     openConfiguration: (target) => done({ type: "openConfiguration", target }),
+    openLink: (target) => done({ type: "openLink", target }),
     refreshAddon: (installId) => addon({ type: "refreshAddon", installId }),
     removeAddon: (installId) => done({ type: "removeAddon", installId }),
+
+    createProfile: (name) => done({ type: "createProfile", name }),
+    duplicateProfile: (profileId, name) => done({ type: "duplicateProfile", profileId, name }),
+    importProfile: (text, name) => done({ type: "importProfile", text, name }),
+    switchProfile: (profileId) => done({ type: "switchProfile", profileId }),
+    renameProfile: (profileId, name) => done({ type: "renameProfile", profileId, name }),
+    deleteProfile: (profileId) => done({ type: "deleteProfile", profileId }),
+    exportProfile: async (profileId, withLinks) =>
+      (await send({ type: "exportProfile", profileId, withLinks }, "savedFile")).name,
+    inspectImport: async (text) => {
+      const { name, addons } = await send({ type: "inspectImport", text }, "importPreview");
+      return { name, addons };
+    },
+    forgetMissing: (addonId) => done({ type: "forgetMissing", addonId }),
   };
 }
 

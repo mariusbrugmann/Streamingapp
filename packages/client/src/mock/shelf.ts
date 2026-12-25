@@ -51,6 +51,21 @@ export class Shelf {
     }
   }
 
+  clearHistory() {
+    for (const [key, title] of this.#titles) {
+      if (title.addedAt) Object.assign(title, { hidden: false, watch: {} });
+      else this.#titles.delete(key);
+    }
+  }
+
+  keys(): [kind: string, id: string][] {
+    return [...this.#titles.values()].map(({ meta }) => [meta.kind, meta.id]);
+  }
+
+  clear() {
+    this.#titles.clear();
+  }
+
   hide(kind: string, id: string) {
     const saved = this.#titles.get(`${kind}/${id}`);
     if (saved) saved.hidden = true;

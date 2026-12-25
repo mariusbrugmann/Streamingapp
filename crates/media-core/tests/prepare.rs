@@ -10,7 +10,7 @@ use std::{
 use common::*;
 use media_core::{
     database::Database,
-    history::{StartHistory, StartRecord, StartTiming},
+    history::{self, StartHistory, StartRecord, StartTiming},
     player::FailReason,
     prepare::Preparer,
     probe::ProbeOk,
@@ -263,6 +263,7 @@ async fn history_sets_the_estimate() {
             .record(&StartRecord {
                 install_id,
                 host,
+                recorded_at: history::now(),
                 timing,
             })
             .unwrap();

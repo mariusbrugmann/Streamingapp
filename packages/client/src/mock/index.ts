@@ -1,13 +1,13 @@
 import type { Transport } from "../client.ts";
 import type {
-  AddonItem, AppError, AppEvent, CatalogRow, Command, ErrorCode, Filters, Inspection, MetaPreview,
-  PlayerSnapshot, Quality, Reply, StreamSession, Track, Warning,
+  AddonItem, AppError, AppEvent, AppSnapshot, CatalogRow, Command, ErrorCode, Filters, Inspection, MetaPreview,
+  PlayerSnapshot, ProfileItem, Quality, Reply, Settings, StreamSession, TorrentUse, Track, Warning,
 } from "../generated/api.ts";
-import { idlePlayer, noFilters } from "../store.ts";
+import { idlePlayer, newSettings, noFilters } from "../store.ts";
 import { ADDONS, EPISODES, SOURCES, addon, details, series, title, titles } from "./data.ts";
 import { Shelf } from "./shelf.ts";
 import {
-  CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, REOPENING, scenarios, type RowPlan, type ScenarioName,
+  CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, REOPENING, scenarios, type MockProfile, type RowPlan, type ScenarioName,
   type SourcePlan,
 } from "./scenarios.ts";
 
@@ -26,6 +26,7 @@ export const installHosts = {
 };
 
 const FILM_MS = 6_720_000;
+const TORRENTS_OFF = "Torrents are turned off.";
 const TICK_MS = 250;
 
 function fail(code: ErrorCode, message: string, retryable = false): AppError {
@@ -53,13 +54,109 @@ export function mockTransport(name: ScenarioName): Transport {
 
   const shelf = new Shelf(scenario.saved?.() ?? []);
   let filters: Filters = { ...noFilters, ...scenario.filters };
+  let settings: Settings = {
+    ...newSettings, ...scenario.settings, torrents: { ...newSettings.torrents, ...scenario.torrents },
+  };
   let addons: AddonItem[] = scenario.addons ?? ADDONS;
   const plans = scenario.plans ?? NORMAL_ROWS;
   const catalogs = () => {
     const usable = new Set(addons.filter((a) => a.enabled).map((a) => a.installId));
     return (scenario.catalogs ?? CATALOGS).filter((c) => usable.has(c.installId));
   };
-  const addonsChanged = () => emit({ type: "addonsChanged", addons, catalogs: catalogs() });
+  // Profiles. What the active one holds is in `addons` and `filters`.
+
+  type Profile = Required<MockProfile> & { id: string };
+  const setups: MockProfile[] = scenario.profiles ?? [{ name: "Default", addons }];
+  let profiles = setups.map((profile, at): Profile => ({
+    missing: [], ...profile, id: String(at + 1), filters: { ...noFilters, ...profile.filters },
+  }));
+  let active = profiles[0]!;
+  let profileCount = profiles.length;
+  /** Its content, also while it is the active one. */
+  const content = (profile: Profile): Profile =>
+    profile === active ? { ...profile, addons, filters } : profile;
+
+  function profileItems(): ProfileItem[] {
+    const items = profiles.map((profile): ProfileItem => {
+      const own = content(profile).addons;
+      const elsewhere = new Set(profiles.filter((other) => other !== profile)
+        .flatMap((other) => content(other).addons.map((a) => a.installId)));
+      return {
+        id: profile.id, name: profile.name, addonCount: own.length, active: profile === active,
+        onlyHere: own.filter((a) => !elsewhere.has(a.installId)).map((a) => a.name),
+        missing: profile.missing,
+      };
+    });
+    return items.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+  }
+
+  const profilesChanged = () => emit({ type: "profilesChanged", profiles: profileItems() });
+  const addonsChanged = () => {
+    profilesChanged();
+    emit({ type: "addonsChanged", addons, catalogs: catalogs() });
+  };
+
+  function findProfile(id: string): Profile {
+    const found = profiles.find((profile) => profile.id === id);
+    if (!found) throw fail("notFound", "That profile no longer exists.");
+    return found;
+  }
+
+  function freeName(text: string, own?: Profile): string {
+    const name = text.trim();
+    if (!name || name.length > 50) {
+      throw fail("invalidValue", "Give the profile a name of 1 to 50 characters.");
+    }
+    const taken = profiles.some((p) => p !== own && p.name.toLowerCase() === name.toLowerCase());
+    if (taken) throw fail("invalidValue", "Another profile already has this name.");
+    return name;
+  }
+
+  function activate(profile: Profile) {
+    Object.assign(active, content(active));
+    active = profile;
+    ({ addons } = profile);
+    filters = { ...noFilters, ...profile.filters };
+    addonsChanged();
+    filtersChanged();
+  }
+
+  function filtersChanged() {
+    emit({ type: "filtersChanged", filters });
+    for (const id of sessions.keys()) change(id, () => ({}));
+  }
+
+  function addProfile(name: string, from: Partial<MockProfile> = {}) {
+    const added: Profile = {
+      addons: [], missing: [], ...from, filters: from.filters ?? noFilters,
+      name: freeName(name), id: String(++profileCount),
+    };
+    profiles = [...profiles, added];
+    activate(added);
+  }
+
+  function readProfile(text: string) {
+    let file: { kind?: string; name: string; addons: { id: string; name: string; link?: string }[] };
+    try {
+      file = JSON.parse(text);
+    } catch {
+      file = { name: "", addons: [] };
+    }
+    if (scenario.refuseImport) throw fail("invalidValue", scenario.refuseImport);
+    if (file?.kind !== "media-client-profile") {
+      throw fail("invalidValue", "This file is not a profile from this app.");
+    }
+    return file;
+  }
+
+  const savedFiles = new Map<string, number>();
+  function savedName(name: string, extension: string): string {
+    const count = (savedFiles.get(name) ?? 0) + 1;
+    savedFiles.set(name, count);
+    return `${name}${count > 1 ? ` (${count})` : ""}.${extension}`;
+  }
+  let starts = scenario.starts ?? [];
+  let receivedLink = scenario.receivedLink ?? null;
 
   // Rows
 
@@ -164,8 +261,13 @@ export function mockTransport(name: ScenarioName): Transport {
       throw fail("notFound", "Details about this title were not found.", true);
     }
     noDetails = false;
-    return { type: "meta", meta: details(preview(kind, id)) };
+    return { type: "meta", meta: { ...details(preview(kind, id)), ...scenario.more } };
   }
+
+  const use = (): TorrentUse => settings.torrents.useTorrents;
+  /** Whether Play may start it without a question. */
+  const startable = (source: Source) =>
+    playable(source) && !source.youtubeId && !source.destination && (source.kind !== "torrent" || use() === "on");
 
   const sessions = new Map<string, StreamSession & { metaId: string; metaKind: string }>();
   let sessionCount = 0;
@@ -177,13 +279,13 @@ export function mockTransport(name: ScenarioName): Transport {
     const known = sessions.get(sessionId);
     if (!known) return;
     const next = { ...known, ...update(known), revision: known.revision + 1 };
-    next.streams = next.streams.map((s) => ({ ...s, hiddenBy: hiddenBy(s, filters) }));
+    next.streams = next.streams.map((s) => ({ ...s, hiddenBy: hiddenBy(s, filters, use()) }));
     const { addons, streams } = next;
     const enough = addons.some((a) => a.status === "skipped");
     next.phase = addons.some((a) => a.status === "waiting")
       ? "fetching" : enough ? "enough" : "complete";
     next.hiddenCount = streams.filter((s) => s.hiddenBy).length;
-    next.pickedStreamId = streams.find(playable)?.streamId ?? null;
+    next.pickedStreamId = streams.find(startable)?.streamId ?? null;
     sessions.set(sessionId, next);
     emit({ type: "streamSessionChanged", session: view(next) });
   }
@@ -295,13 +397,61 @@ export function mockTransport(name: ScenarioName): Transport {
       previous: index < 0 ? null : episode(index - 1),
       durationMs: FILM_MS,
       qualities: QUALITIES.map((value) => {
-        const available = session.streams.some((s) => playable(s) && meets(s.resolution, value));
+        const available = session.streams.some((s) => startable(s) && meets(s.resolution, value));
         return { value, available, reason: available ? null : "No source at this quality" };
       }),
       audioTracks: [track(1, "English 5.1", "eng", true), track(2, "Deutsch", "ger")],
       subtitleTracks: [track(1, "English", "eng"), track(2, "English (forced)", "eng"),
         track(3, "Nederlands", "dut")],
     };
+  }
+
+  /** What waits for the user's answer about torrents. */
+  let waiting: ((accepted: boolean) => void) | null = null;
+
+  /** Never returns when something else was asked for instead of an answer. */
+  function mayUseTorrents(streamId: string | null): Promise<boolean> {
+    setPlayer({ torrentNotice: { streamId } });
+    return new Promise((done) => (waiting = done));
+  }
+
+  function forgetQuestion() {
+    waiting = null;
+    if (player.torrentNotice) player = { ...player, torrentNotice: null };
+  }
+
+  function changeSettings(next: Settings) {
+    const { uploadLimitKb: upload, diskLimitGb: disk } = next.torrents;
+    if (upload !== null && (upload < 64 || upload > 100_000)) {
+      throw fail("invalidValue", "The upload limit must be from 64 to 100000 kB/s.");
+    }
+    if (disk < 1 || disk > 500) {
+      throw fail("invalidValue", "The disk space must be from 1 to 500 GB.");
+    }
+    if ([next.languages.audio, next.languages.subtitles].some((list) => list.length > 10)) {
+      throw fail("invalidValue", "Choose at most 10 languages.");
+    }
+    settings = next;
+    emit({ type: "settingsChanged", settings });
+    for (const id of sessions.keys()) change(id, () => ({}));
+    if (use() === "ask") return;
+    const answered = waiting;
+    if (player.torrentNotice) setPlayer({ torrentNotice: null });
+    waiting = null;
+    if (answered) return answered(use() === "on");
+    if (use() === "off" && player.torrent) {
+      start++;
+      giveUp(null, TORRENTS_OFF);
+    }
+  }
+
+  /** People who have it are found after a while. */
+  async function findPeers(mine: number) {
+    setPlayer({ torrent: { peers: 0, downloadBps: 0, uploadBps: 0 } });
+    await wait(700);
+    if (mine === start) {
+      setPlayer({ torrent: { peers: 3, downloadBps: 1_200_000, uploadBps: 40_000 } });
+    }
   }
 
   /** Goes through the same phases as the engine. */
@@ -312,6 +462,7 @@ export function mockTransport(name: ScenarioName): Transport {
     const { metaKind = "", metaId = "", videoId = "" } = about.title ?? {};
     const watch = shelf.state(metaKind, metaId).videos[videoId];
     const mine = ++start;
+    forgetQuestion();
     setPlayer({
       ...idlePlayer, revision: player.revision, volume: player.volume, muted: player.muted,
       ...about, phase: "choosing", quality, attempt: 1,
@@ -324,11 +475,21 @@ export function mockTransport(name: ScenarioName): Transport {
       while (mine === start && sessions.get(sessionId)?.phase === "fetching"
         && !choose(sessionId, quality, tried)) await wait(100);
       if (mine !== start) return;
-      const source = streamId
-        ? sessions.get(sessionId)?.streams.find((s) => s.streamId === streamId)
-        : choose(sessionId, quality, tried);
+      const { streams } = sessions.get(sessionId) ?? { streams: [] };
+      const find = () => streamId
+        ? streams.find((s) => s.streamId === streamId) : choose(sessionId, quality, tried);
+      let source = find();
+      const torrent = source ? source.kind === "torrent" : streams.some(
+        (s) => s.kind === "torrent" && playable(s));
+      if (torrent && use() === "ask") {
+        const accepted = await mayUseTorrents(streamId);
+        if (mine !== start) return;
+        if (!accepted) return giveUp(offered(sessionId, quality, tried), TORRENTS_OFF);
+        source = find();
+      }
       if (!source) return giveUp(offered(sessionId, quality, tried));
       setPlayer({ phase: attempt > 1 ? "fallback" : "opening", streamId: source.streamId, attempt });
+      if (source.kind === "torrent") await findPeers(mine);
       await wait(500);
       if (mine !== start) return;
       if (!source.name?.includes("dead")) {
@@ -344,10 +505,10 @@ export function mockTransport(name: ScenarioName): Transport {
     }
   }
 
-  function giveUp(offeredStreamId: string | null) {
+  function giveUp(offeredStreamId: string | null, message = "No source could be played.") {
     setPlayer({
-      phase: "failed", offeredStreamId, streamId: null,
-      error: fail("nothingToPlay", "No source could be played."),
+      phase: "failed", offeredStreamId, streamId: null, torrent: null,
+      error: fail("nothingToPlay", message),
     });
   }
 
@@ -357,14 +518,21 @@ export function mockTransport(name: ScenarioName): Transport {
 
   function choose(sessionId: string, quality: Quality, tried: Set<string>) {
     const left = sessions.get(sessionId)?.streams.filter(
-      (s) => playable(s) && !tried.has(s.streamId)) ?? [];
+      (s) => startable(s) && !tried.has(s.streamId)) ?? [];
     return left.find((s) => meets(s.resolution, quality)) ?? left[0];
   }
 
   async function switchTo(streamId: string | undefined, quality: Quality) {
     const mine = ++start;
-    if (player.phase === "failed" || player.phase === "ended") {
+    forgetQuestion();
+    if (player.phase === "failed" || player.phase === "ended" || player.phase === "choosing") {
       return play(player.sessionId ?? "", streamId ?? null, quality);
+    }
+    const source = sessions.get(player.sessionId ?? "")?.streams
+      .find((s) => s.streamId === streamId);
+    const torrent = source?.kind === "torrent";
+    if (torrent && use() === "ask") {
+      if (!(await mayUseTorrents(source.streamId)) || mine !== start) return;
     }
     setPlayer({ phase: "switching", quality, notice: null });
     await wait(600);
@@ -374,7 +542,10 @@ export function mockTransport(name: ScenarioName): Transport {
       setPlayer({ streamId, durationMs: null, timing: REOPENING, chosenByUser: true });
       await wait(400);
       if (mine !== start) return;
-      return setPlayer({ phase: "playing", durationMs, timing });
+      return setPlayer({
+        phase: "playing", durationMs, timing,
+        torrent: torrent ? { peers: 3, downloadBps: 1_200_000, uploadBps: 40_000 } : null,
+      });
     }
     setPlayer({ phase: "playing", notice: "No source at this quality." });
   }
@@ -499,16 +670,18 @@ export function mockTransport(name: ScenarioName): Transport {
     return { type: "addon", addon: added };
   }
 
+  const snapshot = (): AppSnapshot => ({
+    addons, catalogs: catalogs(), player, library: shelf.library(),
+    continueWatching: shelf.continueWatching(), filters, settings, profiles: profileItems(),
+    about: { version: "0.1.0", playerVersion: "preview" }, receivedLink,
+  });
+
   async function handle(command: Command): Promise<Reply> {
     const done: Reply = { type: "done" };
     if (scenario.startError) throw fail("storage", scenario.startError);
     switch (command.type) {
       case "getSnapshot":
-        return { type: "snapshot", snapshot: {
-          addons, catalogs: catalogs(), player, library: shelf.library(),
-          continueWatching: shelf.continueWatching(),
-          filters,
-        } };
+        return { type: "snapshot", snapshot: snapshot() };
       case "getHome":
         return { type: "home", rows: rows("home", command.requestId) };
       case "search":
@@ -541,9 +714,109 @@ export function mockTransport(name: ScenarioName): Transport {
         return done;
       case "setFilters":
         filters = command.filters;
-        emit({ type: "filtersChanged", filters });
-        for (const id of sessions.keys()) change(id, () => ({}));
+        filtersChanged();
         return done;
+      case "createProfile":
+        addProfile(command.name);
+        return done;
+      case "duplicateProfile":
+        addProfile(command.name, content(findProfile(command.profileId)));
+        return done;
+      case "switchProfile":
+        activate(findProfile(command.profileId));
+        return done;
+      case "renameProfile": {
+        const profile = findProfile(command.profileId);
+        profile.name = freeName(command.name, profile);
+        profilesChanged();
+        return done;
+      }
+      case "deleteProfile": {
+        const gone = findProfile(command.profileId);
+        if (profiles.length === 1) {
+          throw fail("invalidValue", "The last profile cannot be deleted.");
+        }
+        profiles = profiles.filter((profile) => profile !== gone);
+        const first = profileItems()[0]!;
+        activate(gone === active ? findProfile(first.id) : active);
+        return done;
+      }
+      case "exportProfile": {
+        const { name } = findProfile(command.profileId);
+        await wait(200);
+        return { type: "savedFile", name: savedName(name, "profile.json") };
+      }
+      case "inspectImport": {
+        const { name, addons: found } = readProfile(command.text);
+        await wait(200);
+        return {
+          type: "importPreview", name,
+          addons: found.map((a) => ({ name: a.name, included: Boolean(a.link) })),
+        };
+      }
+      case "importProfile": {
+        const { addons: found } = readProfile(command.text);
+        const included = found.filter((a) => a.link);
+        addProfile(command.name, {
+          addons: included.map((a, at) => addon(`imported-${a.id}`, a.name, { order: at + 1 })),
+          missing: found.filter((a) => !a.link).map((a) => ({ addonId: a.id, name: a.name })),
+        });
+        return done;
+      }
+      case "forgetMissing":
+        active.missing = active.missing.filter((a) => a.addonId !== command.addonId);
+        profilesChanged();
+        return done;
+      case "updateSettings":
+        if (scenario.refuse) throw fail("internal", scenario.refuse);
+        changeSettings(command.settings);
+        return done;
+      case "answerTorrentNotice":
+        changeSettings({
+          ...settings, torrents: { ...settings.torrents, useTorrents: command.accept ? "on" : "off" },
+        });
+        return done;
+      case "dismissTorrentNotice": {
+        if (!player.torrentNotice) return done;
+        waiting = null;
+        setPlayer({ torrentNotice: null });
+        return player.phase === "choosing" ? handle({ type: "stop" }) : done;
+      }
+      case "clearTorrentData":
+        await wait(200);
+        return done;
+      case "clearHistory": {
+        await handle({ type: "stop" });
+        const known = [...shelf.keys()];
+        shelf.clearHistory();
+        for (const [kind, id] of known) shelfChanged(kind, id);
+        return done;
+      }
+      case "clearTimings":
+        starts = [];
+        return done;
+      case "getRecentStarts":
+        return { type: "recentStarts", starts };
+      case "deleteAllData":
+        await handle({ type: "stop" });
+        await wait(300);
+        shelf.clear();
+        sessions.clear();
+        starts = [];
+        settings = newSettings;
+        filters = noFilters;
+        addons = [];
+        active = { id: "1", name: "Default", addons, filters, missing: [] };
+        profiles = [active];
+        setPlayer({ ...idlePlayer, revision: player.revision });
+        emit({ type: "reset", snapshot: snapshot() });
+        return done;
+      case "dismissLink":
+        receivedLink = null;
+        return done;
+      case "exportLog":
+        await wait(200);
+        return { type: "savedFile", name: savedName("Player log", "txt") };
       case "openStreamSession":
         await wait(scenario.meta === "never" ? Infinity : 100);
         return {
@@ -559,11 +832,11 @@ export function mockTransport(name: ScenarioName): Transport {
         if (player.sessionId !== command.sessionId) sessions.delete(command.sessionId);
         return done;
       case "playBest":
-        void play(command.sessionId, null, command.quality ?? "auto", command.fromStart);
+        void play(command.sessionId, null, command.quality ?? settings.playback.quality, command.fromStart);
         return done;
       case "playStream":
         if (player.sessionId === command.sessionId) void switchTo(command.streamId, player.quality);
-        else void play(command.sessionId, command.streamId, "auto");
+        else void play(command.sessionId, command.streamId, settings.playback.quality);
         return done;
       case "setQuality": {
         const source = choose(player.sessionId ?? "", command.quality, new Set());
@@ -577,6 +850,7 @@ export function mockTransport(name: ScenarioName): Transport {
       case "stop": {
         record();
         start++;
+        waiting = null;
         const { volume, muted, revision } = player;
         setPlayer({ ...idlePlayer, volume, muted, revision });
         return done;
@@ -663,6 +937,7 @@ export function mockTransport(name: ScenarioName): Transport {
         addonsChanged();
         return done;
       case "openConfiguration":
+      case "openLink":
         return done;
       case "refreshAddon":
         await wait(600);
@@ -705,12 +980,14 @@ function playable(source: Source): boolean {
 }
 
 function rank(source: Source): number {
-  const last = playable(source) ? 0 : 10;
+  const elsewhere = source.youtubeId || source.destination;
+  const last = !playable(source) ? 10 : elsewhere ? 8 : 0;
   return last + (source.probe === "failed" ? 5 : 0) - (source.resolution === 1080 ? 1 : 0);
 }
 
 /** Only as strict as trying out the interface needs. */
-function hiddenBy(source: Source, filters: Filters): string | null {
+function hiddenBy(source: Source, filters: Filters, torrents: TorrentUse): string | null {
+  if (source.kind === "torrent" && torrents === "off") return "Torrents are off";
   const { resolution, sizeBytes, bitrateMbps, name } = source;
   const {
     minResolution, maxResolution, maxSizeBytes, minMbps, maxMbps, blockedCodecs, blockedWords,

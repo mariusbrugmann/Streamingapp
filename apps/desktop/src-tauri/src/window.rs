@@ -13,7 +13,7 @@ use std::{
 
 use media_app::{
     App, Services,
-    api::{AppError, Command, ErrorCode, Reply},
+    api::{About, AppError, Command, ErrorCode, Reply},
 };
 use media_core::{
     database::Database, player::PlayerEvent, probe::HttpProber, secrets_windows::DpapiSecretBox,
@@ -29,7 +29,9 @@ use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 use crate::{
     layering,
-    startup::{StartupError, is_own_page, is_web_address},
+    startup::{StartupError, is_own_page, is_web_address, is_youtube, link_in},
+    stremio_links::windows::Registration,
+    torrents::Torrents,
 };
 
 const EXIT_LIMIT: Duration = Duration::from_millis(1500);
@@ -119,6 +121,7 @@ fn bring_forward(app: &AppHandle) {
 
 fn build_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let config = &app.config().app.windows[0];
+    let browser = app.clone();
     WebviewWindowBuilder::from_config(app, config)?
         // It would save whatever is typed, and so the private keys in addon links.
         .general_autofill_enabled(false)
@@ -126,7 +129,13 @@ fn build_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .incognito(true)
         .prevent_overflow()
         .on_navigation(is_own_page)
-        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_new_window(move |url, _| {
+            if is_youtube(&url) {
+                // Without a browser there is nothing to open.
+                let _ = browser.opener().open_url(url.as_str(), None::<&str>);
+            }
+            NewWindowResponse::Deny
+        })
         .build()
 }
 
@@ -173,6 +182,7 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
         secrets: Arc::new(DpapiSecretBox),
         player: player.clone(),
         player_events,
+        torrents: Arc::new(Torrents::new(&cache_dir)),
         prober: Arc::new(HttpProber::new().map_err(|_| StartupError::Player)?),
         open_in_browser: Arc::new(move |url| {
             if is_web_address(url) {
@@ -181,6 +191,13 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
             }
         }),
         cache_dir,
+        // Without this folder, saving a file says so.
+        downloads: app.path().download_dir().ok(),
+        about: About {
+            version: app.package_info().version.to_string(),
+            player_version: player.mpv_version(),
+        },
+        links: Arc::new(Registration),
         display_height: u16::try_from(height).unwrap_or(u16::MAX),
     };
     // Setting up starts tasks, so it has to happen inside the runtime.
@@ -190,10 +207,20 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
             let _ = page.emit("app", event);
         })
     })?;
+    // `args` would panic at one that is not Unicode, which no link is.
+    let arguments = std::env::args_os().filter_map(|a| a.into_string().ok());
+    receive_link(&app, &arguments.collect::<Vec<_>>());
     Ok(Running {
         app: Arc::new(app),
         player,
     })
+}
+
+fn receive_link(app: &App, arguments: &[String]) {
+    if let Some(link) = link_in(arguments) {
+        trace("link");
+        app.receive_link(link);
+    }
 }
 
 /// Closing mpv's window needs the main thread to keep running, so it happens elsewhere.
@@ -262,8 +289,15 @@ pub fn run() {
     trace("started");
     tauri::Builder::default()
         // Must come first, so that a second start ends before it does anything.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
             trace("started again");
+            // Missing while the first start is still setting up.
+            if let Some(shell) = app.try_state::<Shell>() {
+                let running = lock(&shell.running).as_ref().map(|r| r.app.clone());
+                if let Some(app) = running {
+                    receive_link(&app, &arguments);
+                }
+            }
             bring_forward(app);
         }))
         .plugin(tauri_plugin_opener::init())

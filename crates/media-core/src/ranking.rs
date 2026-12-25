@@ -83,8 +83,8 @@ pub struct Filters {
     pub blocked_codecs: Vec<String>,
     pub blocked_releases: Vec<ReleaseType>,
     pub blocked_words: Vec<String>,
-    /// Off until the user has accepted that torrents expose their IP address. Not saved: there
-    /// is no switch for it yet.
+    /// Off until the user has accepted that torrents expose their IP address. Saved
+    /// with that answer, not here.
     #[serde(skip)]
     pub allow_torrents: bool,
 }

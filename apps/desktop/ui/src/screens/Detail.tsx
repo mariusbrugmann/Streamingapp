@@ -4,8 +4,9 @@ import {
   type TitleState, type Video,
 } from "@app/client";
 import { Choice } from "../parts/Choice.tsx";
+import { LinkDialog, type WebLink } from "../parts/LinkDialog.tsx";
 import { Failure } from "../parts/Notice.tsx";
-import { SourceList } from "../parts/SourceList.tsx";
+import { SourceList, watchOnYouTube } from "../parts/SourceList.tsx";
 import { WatchBar, WatchNote } from "../parts/Watch.tsx";
 import { clock, dayName, qualityName, releaseDay } from "../format.ts";
 import { go, paths, replace } from "../router.ts";
@@ -19,7 +20,9 @@ export function Detail({ kind, id, videoId }: {
   videoId: string | null;
 }) {
   const client = useClient();
-  const [details, setDetails] = useKept<Details>("details", { meta: null, error: null });
+  // Another profile may have other addons to ask.
+  const profile = useApp((s) => s.profiles.find((p) => p.active)?.id);
+  const [details, setDetails] = useKept<Details>(`details/${profile}`, { meta: null, error: null });
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const { meta, error } = details;
@@ -105,6 +108,7 @@ export function Detail({ kind, id, videoId }: {
           session={session}
           video={meta && meta.videos.length > 1 ? video : undefined}
           resumeMs={watch?.positionMs ?? 0}
+          name={name}
           play={(quality, fromStart) =>
             session && void play(client.playBest(session.sessionId, quality, fromStart))}
         />
@@ -120,6 +124,7 @@ export function Detail({ kind, id, videoId }: {
         {error && <Failure message={error} retry={retryDetails} />}
         {about?.description && <p className="text">{about.description}</p>}
         {meta && <People meta={meta} />}
+        {meta && <Links meta={meta} />}
         {meta && meta.videos.length > 1 && (
           <Episodes
             videos={meta.videos}
@@ -133,6 +138,7 @@ export function Detail({ kind, id, videoId }: {
       {session ? (
         <SourceList
           session={session}
+          name={name}
           play={(streamId) => void play(client.playStream(session.sessionId, streamId))}
         />
       ) : (
@@ -200,32 +206,44 @@ function Mark({ what, videos, known, mark }: {
 
 const QUALITIES: Quality[] = ["auto", 2160, 1440, 1080, 720, "lower"];
 
-function Play({ session, video, resumeMs, play }: {
+function Play({ session, name, video, resumeMs, play }: {
   session: StreamSession | undefined;
+  /** Of the title. */
+  name: string;
   /** The chosen episode of a series. */
   video: Video | undefined;
   resumeMs: number;
   play: (quality: Quality | null, fromStart: boolean) => void;
 }) {
-  const [quality, setQuality] = useKept<Quality>("quality", "auto");
+  const usual = useApp((s) => s.settings.playback.quality);
+  const [quality, setQuality] = useKept<Quality>("quality", usual);
   const [starting, setStarting] = useState(false);
   const picked = session?.streams.find((s) => s.streamId === session.pickedStreamId);
+  const useTorrents = useApp((s) => s.settings.torrents.useTorrents);
+  /** Then pressing Play asks whether they may be used. */
+  const mayAsk = useTorrents === "ask" && !!session?.streams.some(
+    (s) => s.kind === "torrent" && !s.hiddenBy && !s.unsupportedReason);
   const finding = !session || session.phase === "fetching";
+  const youtubeId = !finding && !picked && !mayAsk
+    ? session.streams.find((s) => s.youtubeId && !s.hiddenBy)?.youtubeId : null;
   const day = releaseDay(video?.released ?? null);
 
   let note = "Finding sources";
   if (picked) note = picked.reasons.join(", ");
+  else if (!finding && mayAsk) note = "Only torrents were found.";
+  else if (youtubeId) note = "Only found on YouTube.";
   else if (!finding) {
     const { streams, hiddenCount } = session;
     note = !streams.length ? "There is nothing to play."
       : hiddenCount === streams.length ? "Every source is hidden."
+      : streams.some((s) => s.destination && !s.hiddenBy) ? "Only web pages were found."
       : "None of these sources can be played.";
   }
-  const disabled = !session || (!finding && !picked);
+  const disabled = !session || (!finding && !picked && !mayAsk);
   const start = (fromStart: boolean) => {
     setStarting(true);
     setTimeout(() => setStarting(false), 1000);
-    play(quality === "auto" ? null : quality, fromStart);
+    play(quality === usual ? null : quality, fromStart);
   };
   return (
     <div className="play">
@@ -237,15 +255,26 @@ function Play({ session, video, resumeMs, play }: {
       )}
       {day && day > new Date() && <p>Not released until {dayName(day)}</p>}
       <div className="choices">
-        <button
-          type="button"
-          className="primary"
-          disabled={disabled}
-          onClick={() => start(false)}
-        >
-          {starting ? "Play starting" : resumeMs ? `Resume from ${clock(resumeMs)}` : "Play"}
-        </button>
-        {resumeMs > 0 && (
+        {youtubeId ? (
+          <button
+            type="button"
+            className="primary"
+            data-focus="play"
+            onClick={() => watchOnYouTube(youtubeId, name)}
+          >
+            Play on YouTube
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="primary"
+            disabled={disabled}
+            onClick={() => start(false)}
+          >
+            {starting ? "Play starting" : resumeMs ? `Resume from ${clock(resumeMs)}` : "Play"}
+          </button>
+        )}
+        {resumeMs > 0 && !youtubeId && (
           <button type="button" disabled={disabled} onClick={() => start(true)}>
             Start from the beginning
           </button>
@@ -274,6 +303,39 @@ function People({ meta }: { meta: Meta }) {
         <div key={label}><dt>{label}</dt><dd>{text}</dd></div>
       ))}
     </dl>
+  );
+}
+
+/** Trailers, and pages about the title that open in the browser. */
+function Links({ meta }: { meta: Meta }) {
+  const [link, setLink] = useState<WebLink | null>(null);
+  const { kind: metaKind, id: metaId, trailers, links } = meta;
+  if (!trailers.length && !links.some((l) => l.destination)) return null;
+  return (
+    <div className="actions" role="group" aria-label="Trailers and links">
+      {trailers.map(({ youtubeId }, n) => (
+        <button
+          key={n}
+          type="button"
+          data-focus={`trailer-${n}`}
+          onClick={() => watchOnYouTube(youtubeId, meta.name)}
+        >
+          {n ? `Trailer ${n + 1}` : "Trailer"}
+        </button>
+      ))}
+      {links.map(({ name, category, destination }, index) => destination && (
+        <button
+          key={index}
+          type="button"
+          onClick={() => setLink({
+            target: { type: "details", metaKind, metaId, index }, site: destination,
+          })}
+        >
+          {name || category}
+        </button>
+      ))}
+      {link && <LinkDialog link={link} close={() => setLink(null)} />}
+    </div>
   );
 }
 

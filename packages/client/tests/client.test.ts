@@ -3,7 +3,7 @@ import { createClient, type Transport } from "../src/index.ts";
 import type {
   AppEvent, CatalogRow, Command, PlayerSnapshot, Reply, StreamSession,
 } from "../src/index.ts";
-import { idlePlayer, noFilters } from "../src/store.ts";
+import { idlePlayer, newSettings, noFilters } from "../src/store.ts";
 
 type Answer = (command: Command) => Reply | Promise<Reply>;
 
@@ -17,7 +17,8 @@ function wire(answer: Answer) {
       if (command.type === "getSnapshot") {
         return { type: "snapshot", snapshot: {
           addons: [], catalogs: [], player: idlePlayer, library: [], continueWatching: [],
-          filters: noFilters,
+          filters: noFilters, settings: newSettings, profiles: [],
+          about: { version: "1", playerVersion: "2" }, receivedLink: null,
         } };
       }
       return answer(command);
@@ -181,4 +182,26 @@ test("a library that changes before the app's first answer is kept", async () =>
   say({ type: "filtersChanged", filters });
   await vi.waitFor(() => expect(client.state().ready).toBe(true));
   expect(client.state().filters).toBe(filters);
+});
+
+test("a reset forgets everything, whatever the first answer says", async () => {
+  const { client, say } = wire(() => ({ type: "home", rows: [row("old", "ready")] }));
+  await client.getHome();
+  say({ type: "streamSessionChanged", session: session("s", 1) });
+  say({ type: "titleStateChanged", state: { metaKind: "movie", metaId: "m", inLibrary: true, videos: {} } });
+  say({ type: "playerChanged", player: player("s", 7) });
+  const about = { version: "3", playerVersion: "4" };
+  say({ type: "reset", snapshot: {
+    addons: [], catalogs: [], player: player(null, 8), library: [], continueWatching: [],
+    filters: noFilters, settings: newSettings, profiles: [], about,
+    receivedLink: null,
+  } });
+  await new Promise((done) => setTimeout(done));
+  const state = client.state();
+  expect([state.rows, state.sessions, state.titles]).toEqual([{}, {}, {}]);
+  expect([state.player.sessionId, state.ready, state.about]).toEqual([null, true, about]);
+  // Rows of the old addons are late.
+  const old = client.state().rows;
+  say({ type: "catalogRowChanged", requestId: "home-1", row: row("old", "error") });
+  expect(client.state().rows).toBe(old);
 });

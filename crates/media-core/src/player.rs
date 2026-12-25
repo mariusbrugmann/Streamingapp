@@ -1,6 +1,6 @@
 //! What the playback engine needs from a video player, and what the player reports.
 
-use std::{fmt, path::PathBuf};
+use std::{fmt, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use serde::{Serialize, Serializer};
@@ -32,6 +32,18 @@ pub trait Player: Send + Sync {
     fn set_subtitle_delay(&self, seconds: f64) -> Result<(), PlayerError>;
     /// 1 is the normal size. Stays for the files after this one.
     fn set_subtitle_scale(&self, scale: f64) -> Result<(), PlayerError>;
+    /// Whether the graphics card may decode video, also for the files after this one.
+    fn set_hardware_decoding(&self, on: bool) -> Result<(), PlayerError>;
+    /// Stays for the files after this one. Subtitles with a style of their own keep it.
+    fn set_subtitle_style(&self, style: SubtitleStyle) -> Result<(), PlayerError>;
+}
+
+/// White without a box unless said otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SubtitleStyle {
+    pub yellow: bool,
+    /// Dark, behind the text.
+    pub boxed: bool,
 }
 
 /// Must hold recognised subtitles, see [`crate::subtitle_file`].
@@ -70,6 +82,8 @@ pub struct LoadRequest {
     /// Sent with this file's requests only.
     pub headers: Vec<(String, String)>,
     pub start_seconds: f64,
+    /// Waits longer for data, because the people who share a torrent come and go.
+    pub patient: bool,
 }
 
 impl LoadRequest {
@@ -82,6 +96,7 @@ impl LoadRequest {
             url,
             headers: Vec::new(),
             start_seconds: 0.0,
+            patient: false,
         })
     }
 }
@@ -159,15 +174,43 @@ pub enum PlayerEvent {
     },
 }
 
+/// Which video of which torrent.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TorrentRequest {
+    pub info_hash: String,
+    /// The number of the file. Without it, `filename` decides, or else the size.
+    pub file_idx: Option<u32>,
+    pub filename: Option<String>,
+    pub trackers: Vec<String>,
+}
+
+/// Says what someone watches, so nothing of it is printed.
+impl fmt::Debug for TorrentRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TorrentRequest")
+    }
+}
+
+/// Speeds are in bytes per second.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentActivity {
+    pub peers: u32,
+    pub download_bps: u64,
+    pub upload_bps: u64,
+}
+
 /// Provides torrents as addresses the player can open.
 #[async_trait]
 pub trait TorrentSource: Send + Sync {
-    async fn open(
-        &self,
-        info_hash: &str,
-        file_idx: Option<u32>,
-        trackers: &[String],
-    ) -> Result<Url, FailReason>;
+    /// Can wait for ever for others who have it. Dropping the future gives up.
+    async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason>;
+}
+
+/// Dropping it stops the traffic.
+pub trait OpenTorrent: Send + Sync {
+    fn url(&self) -> Url;
+    fn activity(&self) -> TorrentActivity;
 }
 
 /// Why a source did not play. Never holds an address, so it is safe to show and log.
@@ -191,6 +234,10 @@ pub enum FailReason {
     ConnectionLost,
     #[error("The torrent could not be opened.")]
     TorrentUnavailable,
+    #[error("There is not enough free disk space for this torrent.")]
+    DiskFull,
+    #[error("Torrents are turned off.")]
+    TorrentsOff,
     #[error("This source could not be played.")]
     Unknown,
 }

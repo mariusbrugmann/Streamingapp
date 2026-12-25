@@ -28,6 +28,8 @@ pub struct StartTiming {
 pub struct StartRecord {
     pub install_id: String,
     pub host: String,
+    /// Seconds since 1970.
+    pub recorded_at: i64,
     pub timing: StartTiming,
 }
 
@@ -41,10 +43,6 @@ impl StartHistory {
         StartHistory { db }
     }
 
-    pub fn record(&self, record: &StartRecord) -> Result<(), DatabaseError> {
-        self.record_at(record, now())
-    }
-
     /// Typical time from handing the link to the player until the first frame.
     pub fn expected_ms(&self, install_id: &str, host: &str) -> Option<u32> {
         self.expected_at(install_id, host, now())
@@ -54,19 +52,20 @@ impl StartHistory {
     pub fn recent(&self, limit: u32) -> Result<Vec<StartRecord>, DatabaseError> {
         let db = self.db.lock();
         let mut query = db.prepare_cached(
-            "SELECT install_id, host, chosen_ms, load_sent_ms, opened_ms, first_frame_ms, attempts
+            "SELECT install_id, host, recorded_at, chosen_ms, load_sent_ms, opened_ms, first_frame_ms, attempts
              FROM start_timings ORDER BY id DESC LIMIT ?",
         )?;
         let rows = query.query_map([limit], |row| {
             Ok(StartRecord {
                 install_id: row.get(0)?,
                 host: row.get(1)?,
+                recorded_at: row.get(2)?,
                 timing: StartTiming {
-                    chosen_ms: row.get(2)?,
-                    load_sent_ms: row.get(3)?,
-                    opened_ms: row.get(4)?,
-                    first_frame_ms: row.get(5)?,
-                    attempts: row.get(6)?,
+                    chosen_ms: row.get(3)?,
+                    load_sent_ms: row.get(4)?,
+                    opened_ms: row.get(5)?,
+                    first_frame_ms: row.get(6)?,
+                    attempts: row.get(7)?,
                 },
             })
         })?;
@@ -78,7 +77,7 @@ impl StartHistory {
         Ok(())
     }
 
-    fn record_at(&self, record: &StartRecord, now: i64) -> Result<(), DatabaseError> {
+    pub fn record(&self, record: &StartRecord) -> Result<(), DatabaseError> {
         let mut db = self.db.lock();
         let tx = db.transaction()?;
         // Inserts nothing if the addon was removed while its source was playing.
@@ -88,7 +87,7 @@ impl StartHistory {
              SELECT install_id, ?, ?, ?, ?, ?, ?, ? FROM addons WHERE install_id = ?",
             params![
                 record.host,
-                now,
+                record.recorded_at,
                 record.timing.chosen_ms,
                 record.timing.load_sent_ms,
                 record.timing.opened_ms,
@@ -125,7 +124,8 @@ impl StartHistory {
     }
 }
 
-fn now() -> i64 {
+/// Seconds since 1970.
+pub fn now() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |time| i64::try_from(time.as_secs()).unwrap_or(i64::MAX))
 }
@@ -158,6 +158,7 @@ mod tests {
         StartRecord {
             install_id: install_id.into(),
             host: host.into(),
+            recorded_at: NOW,
             timing: StartTiming {
                 chosen_ms: 1,
                 load_sent_ms: 100,
@@ -172,19 +173,22 @@ mod tests {
     fn needs_two_starts() {
         let (_dir, h) = history();
         assert_eq!(h.expected_at("a", "x", NOW), None);
-        h.record_at(&record("a", "x", Some(400)), NOW).unwrap();
+        h.record(&record("a", "x", Some(400))).unwrap();
         assert_eq!(h.expected_at("a", "x", NOW), None);
-        h.record_at(&record("a", "x", Some(600)), NOW).unwrap();
+        h.record(&record("a", "x", Some(600))).unwrap();
         assert!(h.expected_at("a", "x", NOW).is_some());
     }
 
     #[test]
     fn median_ignores_failures_and_old() {
         let (_dir, h) = history();
-        h.record_at(&record("a", "x", Some(9000)), NOW - 15 * DAY)
-            .unwrap();
+        let old = StartRecord {
+            recorded_at: NOW - 15 * DAY,
+            ..record("a", "x", Some(9000))
+        };
+        h.record(&old).unwrap();
         for took in [Some(400), None, Some(5000), Some(600)] {
-            h.record_at(&record("a", "x", took), NOW).unwrap();
+            h.record(&record("a", "x", took)).unwrap();
         }
         assert_eq!(h.expected_at("a", "x", NOW), Some(600));
     }
@@ -193,7 +197,7 @@ mod tests {
     fn uses_the_last_five_starts() {
         let (_dir, h) = history();
         for took in [9000, 9000, 9000, 100, 200, 300, 400, 500] {
-            h.record_at(&record("a", "x", Some(took)), NOW).unwrap();
+            h.record(&record("a", "x", Some(took))).unwrap();
         }
         assert_eq!(h.expected_at("a", "x", NOW), Some(300));
     }
@@ -202,7 +206,7 @@ mod tests {
     fn other_host_or_addon_is_separate() {
         let (_dir, h) = history();
         for _ in 0..2 {
-            h.record_at(&record("a", "x", Some(400)), NOW).unwrap();
+            h.record(&record("a", "x", Some(400))).unwrap();
         }
         assert_eq!(h.expected_at("a", "y", NOW), None);
         assert_eq!(h.expected_at("b", "x", NOW), None);
@@ -212,7 +216,7 @@ mod tests {
     fn keeps_newest_500() {
         let (_dir, h) = history();
         for n in 0..510 {
-            h.record_at(&record("a", "x", Some(n)), NOW).unwrap();
+            h.record(&record("a", "x", Some(n))).unwrap();
         }
         let kept = h.recent(1000).unwrap();
         assert_eq!(kept.len(), 500);

@@ -11,34 +11,37 @@ use media_core::{
     library::Library,
     model::{Meta, StreamSource, Video},
     playback::{
-        Engine, OpenTitle, TitleOpener,
+        Engine, OpenTitle, PlaybackPhase, PlaybackSnapshot, TitleOpener, TorrentUse,
+        TrackPreference,
         choose::{first_video, previous_video, video_label},
     },
     prepare::Preparer,
     probe::Prober,
     ranking::{self, Filters, Plays, Probe, RankContext, Ranked},
     registry::InstalledAddon,
-    router::{RouterAddon, SessionSnapshot, StreamRouter, StreamSession},
+    router::{Phase, RouterAddon, SessionSnapshot, StreamRouter, StreamSession},
     watching::{resume_ms, video_to_open},
 };
+use tokio::time::timeout;
+use url::Url;
 
 use crate::{
     Emit,
     addons::Addons,
     api::{
-        AddonProgress, AppError, AppEvent, Command, ErrorCode, NextEpisode, PlayerSnapshot,
-        PlayingTitle, ProbeState, Reply, StreamItem, StreamKind, StreamSessionView,
+        AddonProgress, AppError, AppEvent, Command, ErrorCode, NextEpisode, PlaybackSettings,
+        PlayerSnapshot, PlayingTitle, ProbeState, Reply, Settings, StreamItem, StreamKind,
+        StreamSessionView,
     },
     browse::Browser,
+    journal::{Journal, describe_source},
     library::title_info,
-    lock,
+    links, lock,
     player::Reporter,
     recorder::{Recorder, Watching},
     subtitles::{SourceInfo, Subtitles},
     text::{clean, clean_without_links, image, runtime},
 };
-
-const NOT_YET: &str = "Not available in this version yet.";
 
 pub struct Sessions {
     titles: Arc<Titles>,
@@ -59,6 +62,9 @@ pub struct Titles {
     library: Library,
     /// For every title. Always changed while `open` is locked.
     filters: Mutex<Filters>,
+    plays: Mutex<Plays>,
+    playback: Mutex<PlaybackSettings>,
+    journal: Arc<Journal>,
     emit: Emit,
     open: Mutex<Open>,
 }
@@ -154,19 +160,23 @@ impl Titles {
         prober: Arc<dyn Prober>,
         display_height: u16,
         library: Library,
-        filters: Filters,
+        journal: Arc<Journal>,
         emit: Emit,
-    ) -> Titles {
-        Titles {
+    ) -> Result<Titles, AppError> {
+        let filters = addons.filters()?;
+        Ok(Titles {
             addons,
             router,
             prober,
             display_height,
             library,
             filters: Mutex::new(filters),
+            plays: Mutex::default(),
+            playback: Mutex::default(),
+            journal,
             emit,
             open: Mutex::default(),
-        }
+        })
     }
 
     /// Notes when the engine has moved on to the next episode.
@@ -240,6 +250,23 @@ impl Titles {
         })
     }
 
+    /// What the log may say about a source of the title that plays.
+    pub fn describe_source(&self, now: &PlaybackSnapshot, stream_id: &str) -> Option<String> {
+        let open = lock(&self.open);
+        let entry = open.entries.get(now.session_id.as_deref()?)?;
+        let updates = entry.session.updates();
+        let session = updates.borrow();
+        let mut streams = session.streams.iter().map(|ranked| &ranked.candidate);
+        let candidate = streams.find(|candidate| candidate.stream_id == stream_id)?;
+        let source = &candidate.stream.source;
+        let host = match source {
+            StreamSource::Torrent { .. } => Some("torrent"),
+            _ => source.host(),
+        };
+        let addon = candidate.addon_names.first().map_or("", |name| name);
+        Some(describe_source(addon, host))
+    }
+
     /// Where this video was left, in seconds.
     fn resume_at(&self, show: &Show, video_id: &str) -> f64 {
         // Starting at the beginning is better than not starting.
@@ -249,19 +276,33 @@ impl Titles {
         })
     }
 
+    /// For titles in which the user chose no other.
+    fn quality(&self) -> ranking::Quality {
+        lock(&self.playback).quality.0
+    }
+
+    fn tests_links(&self) -> bool {
+        lock(&self.playback).test_links
+    }
+
+    /// Hands new rules to the titles that are open.
+    fn apply(&self, open: &mut Open) {
+        for entry in open.entries.values_mut() {
+            entry.context.filters = lock(&self.filters).clone();
+            entry.context.plays = *lock(&self.plays);
+            entry.session.set_context(entry.context.clone());
+        }
+    }
+
     fn context(&self, show: &Show) -> RankContext {
         RankContext {
-            quality: ranking::Quality::Auto,
+            quality: self.quality(),
             display_height: self.display_height,
             runtime: show.runtime(),
             throughput_mbps: None,
             follow: None,
-            // Torrents are listed with a note, not hidden: there is no switch for them yet.
-            filters: Filters {
-                allow_torrents: true,
-                ..lock(&self.filters).clone()
-            },
-            plays: Plays::default(),
+            filters: lock(&self.filters).clone(),
+            plays: *lock(&self.plays),
         }
     }
 
@@ -295,10 +336,18 @@ impl Titles {
     /// Sends every change until the session is dropped.
     fn report(&self, session: &StreamSession) {
         let mut updates = session.updates();
-        let emit = self.emit.clone();
+        let (emit, journal) = (self.emit.clone(), self.journal.clone());
         tokio::spawn(async move {
+            let mut last = Phase::Fetching;
             while updates.changed().await.is_ok() {
-                let session = view(&updates.borrow_and_update());
+                let session = {
+                    let now = updates.borrow_and_update();
+                    if last != now.phase {
+                        journal.answers(&now);
+                    }
+                    last = now.phase;
+                    view(&now)
+                };
                 emit(AppEvent::StreamSessionChanged { session });
             }
         });
@@ -334,7 +383,7 @@ impl Titles {
         });
         open.entries.insert(id, entry);
         OpenTitle {
-            preparer: Preparer::new(session.clone(), self.prober.clone(), true),
+            preparer: Preparer::new(session.clone(), self.prober.clone(), self.tests_links()),
             session,
             runtime: context.runtime,
             context,
@@ -347,10 +396,13 @@ impl Titles {
         entry.context.quality = quality;
         // The last time it played, another quality may have been chosen.
         entry.session.set_context(entry.context.clone());
-        let preparer = entry
-            .preparer
-            .take()
-            .unwrap_or_else(|| Preparer::start(entry.session.clone(), self.prober.clone(), true));
+        let preparer = entry.preparer.take().unwrap_or_else(|| {
+            Preparer::start(
+                entry.session.clone(),
+                self.prober.clone(),
+                self.tests_links(),
+            )
+        });
         OpenTitle {
             session: entry.session.clone(),
             preparer,
@@ -423,7 +475,7 @@ impl Sessions {
                 quality,
                 from_start,
             } => {
-                let quality = quality.map_or(ranking::Quality::Auto, |quality| quality.0);
+                let quality = quality.map_or_else(|| self.titles.quality(), |quality| quality.0);
                 self.play(&session_id, quality, |engine, title| {
                     let start = if from_start { 0.0 } else { title.resume_at };
                     engine.play_best(title, start);
@@ -437,20 +489,14 @@ impl Sessions {
                 if playing.as_ref() == Some(&session_id) {
                     self.engine.switch_stream(&stream_id);
                 } else {
-                    self.play(&session_id, ranking::Quality::Auto, |engine, title| {
+                    self.play(&session_id, self.titles.quality(), |engine, title| {
                         let start = title.resume_at;
                         engine.play_stream(title, &stream_id, start);
                     })?;
                 }
             }
             Command::TryNext => self.engine.try_next(),
-            Command::Stop => {
-                self.save();
-                let mut open = lock(&self.titles.open);
-                self.engine.stop();
-                open.playing = None;
-                open.tidy();
-            }
+            Command::Stop => self.stop(),
             Command::PlayNext => self.engine.play_next(),
             Command::PlayPrevious => self.play_previous()?,
             Command::CancelNext => self.engine.cancel_next(),
@@ -483,9 +529,60 @@ impl Sessions {
                 self.database
                     .set_setting("subtitle_size", &percent.to_string())?;
             }
+            Command::DismissTorrentNotice => {
+                let now = self.engine.updates().borrow().clone();
+                let only_torrents = now.torrent_notice.is_some_and(|n| n.stream_id.is_none());
+                let waiting =
+                    matches!(now.phase, PlaybackPhase::Choosing | PlaybackPhase::Fallback);
+                if only_torrents || waiting && now.chosen_by_user {
+                    // Nothing plays, and nothing is left to wait for.
+                    self.stop();
+                } else {
+                    self.engine.dismiss_torrent_notice();
+                }
+            }
             _ => unreachable!("App::dispatch handles every other command"),
         }
         Ok(Reply::Done)
+    }
+
+    pub fn stop(&self) {
+        self.save();
+        let mut open = lock(&self.titles.open);
+        self.engine.stop();
+        open.playing = None;
+        open.tidy();
+    }
+
+    /// Stops, and closes the pages of all titles.
+    pub fn close_all(&self) {
+        self.stop();
+        lock(&self.titles.open).entries.clear();
+    }
+
+    /// So that nothing about the last title arrives later.
+    pub async fn wait_until_idle(&self) {
+        let mut updates = self.engine.updates();
+        let idle = updates.wait_for(|now| now.session_id.is_none());
+        // A player that hangs must not keep anyone from deleting data.
+        let _ = timeout(Duration::from_secs(2), idle).await;
+    }
+
+    /// As at the first start.
+    pub fn reset(&self, settings: &Settings) {
+        self.engine.set_volume(100);
+        self.engine.set_muted(false);
+        self.engine.set_speed(1.0);
+        self.engine.set_subtitle_delay(0.0);
+        self.engine.set_subtitle_scale(1.0);
+        self.apply_settings(settings, None);
+    }
+
+    /// Open titles no longer prefer sources that started quickly before.
+    pub fn forget_starts(&self) {
+        for entry in lock(&self.titles.open).entries.values() {
+            entry.session.forget_starts();
+        }
     }
 
     /// Saves the position of what plays, as the last one.
@@ -499,17 +596,52 @@ impl Sessions {
     /// Applies to every open title at once.
     pub fn set_filters(&self, filters: &Filters) {
         let mut open = lock(&self.titles.open);
-        let filters = Filters {
-            allow_torrents: true,
-            ..filters.clone()
+        let filters = {
+            let mut now = lock(&self.titles.filters);
+            *now = Filters {
+                allow_torrents: now.allow_torrents,
+                ..filters.clone()
+            };
+            now.clone()
         };
-        *lock(&self.titles.filters) = filters.clone();
-        for entry in open.entries.values_mut() {
-            entry.context.filters = filters.clone();
-            entry.session.set_context(entry.context.clone());
-        }
+        self.titles.apply(&mut open);
         // Last, because the engine may have changed the quality of its own titles.
         self.engine.set_filters(filters);
+    }
+
+    /// What plays keeps its quality, languages and tests. Everything else applies at once.
+    pub fn apply_settings(&self, now: &Settings, before: Option<&Settings>) {
+        *lock(&self.titles.playback) = now.playback.clone();
+        let list = |languages: &[String]| {
+            (!languages.is_empty()).then(|| TrackPreference::Languages(languages.to_vec()))
+        };
+        let languages = &now.languages;
+        let subtitles = match languages.show_subtitles {
+            true => list(&languages.subtitles),
+            false => Some(TrackPreference::Off),
+        };
+        self.engine
+            .prefer(list(&languages.audio), subtitles.clone());
+        self.subtitles.prefer(subtitles);
+        self.engine.set_autoplay(now.playback.autoplay_next);
+        // Setting these again could disturb the picture.
+        let decoding = |settings: &Settings| settings.playback.hardware_decoding;
+        if before.map(decoding) != Some(decoding(now)) {
+            self.engine.set_hardware_decoding(decoding(now));
+        }
+        if before.map(|b| b.subtitle_style) != Some(now.subtitle_style) {
+            self.engine.set_subtitle_style(now.subtitle_style.into());
+        }
+        self.set_torrent_use(now.torrents.use_torrents.into());
+    }
+
+    /// Applies to every open title at once, and to what plays.
+    fn set_torrent_use(&self, torrents: TorrentUse) {
+        let mut open = lock(&self.titles.open);
+        lock(&self.titles.filters).allow_torrents = torrents != TorrentUse::Off;
+        *lock(&self.titles.plays) = plays(torrents);
+        self.titles.apply(&mut open);
+        self.engine.set_torrent_use(torrents);
     }
 
     async fn open(
@@ -547,10 +679,11 @@ impl Sessions {
         let context = self.titles.context(&show);
         let session = self.titles.session(&show, &video_id, context.clone());
         let prober = self.titles.prober.clone();
+        let tests_links = self.titles.tests_links();
         let entry = Entry {
             show,
             video_id,
-            preparer: Some(Preparer::start(session.clone(), prober, true)),
+            preparer: Some(Preparer::start(session.clone(), prober, tests_links)),
             session: session.clone(),
             context,
             page_open: true,
@@ -560,6 +693,18 @@ impl Sessions {
         let mut open = lock(&self.titles.open);
         open.entries.insert(session.session_id.clone(), entry);
         Ok(Reply::Session { session })
+    }
+
+    /// The page that a source of this kind opens.
+    pub fn web_link(&self, session_id: &str, stream_id: &str) -> Option<Url> {
+        let open = lock(&self.titles.open);
+        let updates = open.entries.get(session_id)?.session.updates();
+        let session = updates.borrow();
+        let mut streams = session.streams.iter().map(|ranked| &ranked.candidate);
+        match &streams.find(|c| c.stream_id == stream_id)?.stream.source {
+            StreamSource::External { url } => Some(url.clone()),
+            _ => None,
+        }
     }
 
     fn with(&self, session_id: &str, act: impl FnOnce(&Entry)) -> Result<(), AppError> {
@@ -619,9 +764,16 @@ impl Sessions {
             });
             let today = self.database.today()?;
             self.engine
-                .set_series(show.videos().to_vec(), opener, true, &today);
+                .set_series(show.videos().to_vec(), opener, &today);
         }
         Ok(())
+    }
+}
+
+fn plays(torrents: TorrentUse) -> Plays {
+    Plays {
+        torrents: torrents == TorrentUse::On,
+        ..Plays::default()
     }
 }
 
@@ -660,12 +812,22 @@ fn item(r: &Ranked) -> StreamItem {
         let text = text.as_deref().map(|text| clean_without_links(text, 2000));
         text.filter(|text| !text.is_empty())
     };
-    let (kind, unsupported_reason) = match &c.stream.source {
-        StreamSource::Direct { .. } => (StreamKind::Direct, None),
-        StreamSource::Torrent { .. } => (StreamKind::Torrent, Some(NOT_YET)),
-        StreamSource::YouTube { .. } => (StreamKind::Youtube, Some(NOT_YET)),
-        StreamSource::External { .. } => (StreamKind::External, Some(NOT_YET)),
-        StreamSource::Unsupported { reason } => (StreamKind::Unsupported, Some(*reason)),
+    let (mut youtube_id, mut destination, mut unsupported_reason) = (None, None, None);
+    let kind = match &c.stream.source {
+        StreamSource::Direct { .. } => StreamKind::Direct,
+        StreamSource::Torrent { .. } => StreamKind::Torrent,
+        StreamSource::YouTube { id } => {
+            youtube_id = Some(id.clone());
+            StreamKind::Youtube
+        }
+        StreamSource::External { url } => {
+            destination = links::site(url);
+            StreamKind::External
+        }
+        StreamSource::Unsupported { reason } => {
+            unsupported_reason = Some((*reason).to_owned());
+            StreamKind::Unsupported
+        }
     };
     StreamItem {
         stream_id: c.stream_id.clone(),
@@ -691,6 +853,8 @@ fn item(r: &Ranked) -> StreamItem {
         },
         reasons: r.reasons.clone(),
         hidden_by: r.hidden_by.clone(),
-        unsupported_reason: unsupported_reason.map(str::to_owned),
+        unsupported_reason,
+        youtube_id,
+        destination,
     }
 }

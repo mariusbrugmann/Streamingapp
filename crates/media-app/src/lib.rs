@@ -7,10 +7,17 @@ mod activity;
 mod addons;
 pub mod api;
 mod browse;
+mod downloads;
+mod era;
+mod journal;
 mod library;
+mod links;
 mod player;
+mod privacy;
+mod profiles;
 mod recorder;
 mod sessions;
+mod settings;
 mod subtitles;
 pub mod text;
 
@@ -20,12 +27,13 @@ use std::{
     time::Duration,
 };
 
+use async_trait::async_trait;
 use media_core::{
     database::Database,
     history::StartHistory,
     library::Library,
     playback::Engine,
-    player::{Player, PlayerEvent},
+    player::{Player, PlayerEvent, TorrentSource},
     probe::Prober,
     registry::{Registry, SecretBox},
     router::StreamRouter,
@@ -37,8 +45,10 @@ use url::Url;
 use crate::{
     activity::Activity,
     addons::Addons,
-    api::{AppError, AppEvent, AppSnapshot, Command, Reply},
+    api::{About, AppError, AppEvent, AppSnapshot, Command, Reply, Settings, TorrentUse},
     browse::{Browser, Page},
+    era::Era,
+    journal::Journal,
     library::Shelf,
     player::Reporter,
     recorder::Recorder,
@@ -53,11 +63,41 @@ pub struct Services {
     pub player: Arc<dyn Player>,
     /// Must deliver everything `player` reports.
     pub player_events: mpsc::UnboundedReceiver<PlayerEvent>,
+    pub torrents: Arc<dyn TorrentControl>,
     pub prober: Arc<dyn Prober>,
     pub open_in_browser: Arc<dyn Fn(&Url) + Send + Sync>,
     pub display_height: u16,
     /// For files that are only needed while the app runs.
     pub cache_dir: PathBuf,
+    /// Where files for the user go.
+    pub downloads: Option<PathBuf>,
+    pub about: About,
+    pub links: Arc<dyn LinkRegistration>,
+}
+
+/// Decides whether `stremio://` links in the browser open this app.
+pub trait LinkRegistration: Send + Sync {
+    /// Turning it on again must do no harm.
+    fn set(&self, on: bool) -> Result<(), LinkError>;
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Windows did not let the app open these links.")]
+pub struct LinkError;
+
+/// Plays torrents. Must do nothing on the network before the first `open`.
+#[async_trait]
+pub trait TorrentControl: TorrentSource {
+    /// Applies at once. Without `upload_kb` (per second) there is no limit.
+    fn set_limits(&self, upload_kb: Option<u32>, disk_gb: u32);
+    /// Deletes what was downloaded. What is open goes on.
+    async fn clear(&self);
+    /// Leaves the network as soon as no torrent is open, instead of staying for the next one.
+    fn leave_when_unused(&self);
+    /// Leaves the network, and deletes everything that was kept about it.
+    async fn forget(&self);
+    /// Ends all traffic for good, without waiting for anything.
+    fn shut_down(&self);
 }
 
 type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
@@ -69,6 +109,18 @@ pub struct App {
     shelf: Arc<Shelf>,
     sessions: Sessions,
     activity: Arc<Activity>,
+    settings: Mutex<Settings>,
+    /// Held while the profile or its filters change.
+    changing_profile: Mutex<()>,
+    era: Arc<Era>,
+    downloads: Option<PathBuf>,
+    about: About,
+    links: Arc<dyn LinkRegistration>,
+    received_link: Mutex<Option<String>>,
+    journal: Arc<Journal>,
+    database: Database,
+    torrents: Arc<dyn TorrentControl>,
+    open_in_browser: Arc<dyn Fn(&Url) + Send + Sync>,
     emit: Emit,
 }
 
@@ -79,32 +131,41 @@ impl App {
         emit: impl Fn(AppEvent) + Send + Sync + 'static,
     ) -> Result<App, AppError> {
         let emit: Emit = Arc::new(emit);
+        let settings = settings::load(&services.database)?;
+        settings::limit(&*services.torrents, &settings);
+        if settings.open_stremio_links {
+            // The app may have moved. If this fails, the links still open the old one.
+            let _ = services.links.set(true);
+        }
         let registry = Registry::new(services.database.clone(), services.secrets.clone())?;
         let library = Library::new(services.database.clone(), services.secrets);
         let client = http_client()?;
+        let era = Arc::new(Era::default());
         let addons = Arc::new(Addons::new(
             registry,
             client.clone(),
-            services.open_in_browser,
+            services.open_in_browser.clone(),
             emit.clone(),
+            era.clone(),
         ));
         let browser = Arc::new(Browser::new(addons.clone(), emit.clone()));
         let history = StartHistory::new(services.database.clone());
         let engine = Arc::new(Engine::new(
             services.player,
             services.player_events,
-            None,
+            Some(services.torrents.clone()),
             history.clone(),
         ));
+        let journal = Arc::new(Journal::new());
         let titles = Arc::new(Titles::new(
             addons.clone(),
             StreamRouter::with_history(history),
             services.prober,
             services.display_height,
             library.clone(),
-            addons.filters()?,
+            journal.clone(),
             emit.clone(),
-        ));
+        )?);
         let activity = Arc::new(Activity::new(addons.clone()));
         let shelf = Arc::new(Shelf::new(
             library.clone(),
@@ -112,6 +173,7 @@ impl App {
             services.database.clone(),
             activity.clone(),
             emit.clone(),
+            era.clone(),
         ));
         let recorder = Arc::new(Recorder::new(
             library.clone(),
@@ -122,55 +184,115 @@ impl App {
             addons.clone(),
             titles.clone(),
             client,
-            services.database.clone(),
             &services.cache_dir,
             &engine,
-        )?);
+        ));
         let reporter = Reporter::start(
             &engine,
             titles.clone(),
             recorder.clone(),
             subtitles.clone(),
+            journal.clone(),
             emit.clone(),
         );
+        let sessions = Sessions::new(
+            titles,
+            browser.clone(),
+            engine,
+            recorder,
+            subtitles,
+            reporter,
+            services.database.clone(),
+        )?;
+        sessions.apply_settings(&settings, None);
         Ok(App {
-            sessions: Sessions::new(
-                titles,
-                browser.clone(),
-                engine,
-                recorder,
-                subtitles,
-                reporter,
-                services.database,
-            )?,
+            sessions,
             addons,
             browser,
             shelf,
             activity,
+            settings: Mutex::new(settings),
+            changing_profile: Mutex::default(),
+            era,
+            downloads: services.downloads,
+            about: services.about,
+            links: services.links,
+            received_link: Mutex::default(),
+            journal,
+            database: services.database.clone(),
+            torrents: services.torrents,
+            open_in_browser: services.open_in_browser,
             emit,
         })
     }
 
-    /// Saves the position and lets the last events out. To be called before closing.
+    /// Ends torrent traffic, saves the position and lets the last events out. To be called
+    /// before closing.
     pub async fn finish(&self, limit: Duration) {
+        self.torrents.shut_down();
         self.sessions.save();
         self.activity.finish(limit).await;
     }
 
+    /// Saved first, so that nothing starts on an answer that would be asked for again.
+    fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<Reply, AppError> {
+        // Held to the end, so that two changes apply in the order they were saved.
+        let mut now = lock(&self.settings);
+        let mut settings = now.clone();
+        change(&mut settings);
+        let settings = settings::check(settings)?;
+        if now.open_stremio_links != settings.open_stremio_links {
+            self.links.set(settings.open_stremio_links)?;
+        }
+        settings::save(&self.database, &settings)?;
+        let before = std::mem::replace(&mut *now, settings.clone());
+        settings::limit(&*self.torrents, &settings);
+        self.sessions.apply_settings(&settings, Some(&before));
+        if settings.torrents.use_torrents == TorrentUse::Off {
+            self.torrents.leave_when_unused();
+        }
+        (self.emit)(AppEvent::SettingsChanged { settings });
+        Ok(Reply::Done)
+    }
+
+    fn snapshot(&self) -> Result<AppSnapshot, AppError> {
+        let (library, continue_watching) = self.shelf.items()?;
+        Ok(AppSnapshot {
+            addons: self.addons.items()?,
+            catalogs: self.addons.catalogs()?,
+            player: self.sessions.player(),
+            library,
+            continue_watching,
+            filters: self.addons.filters()?.into(),
+            settings: lock(&self.settings).clone(),
+            profiles: self.addons.profiles()?,
+            about: self.about.clone(),
+            received_link: lock(&self.received_link).clone(),
+        })
+    }
+
     pub async fn dispatch(&self, command: Command) -> Result<Reply, AppError> {
+        let reply = self.handle(command).await;
+        if let Err(error) = &reply {
+            // Its message can name what the user typed.
+            self.journal.note(format!("Refused: {:?}", error.code));
+        }
+        reply
+    }
+
+    async fn handle(&self, command: Command) -> Result<Reply, AppError> {
         match command {
-            Command::GetSnapshot => {
-                let (library, continue_watching) = self.shelf.items()?;
-                Ok(Reply::Snapshot {
-                    snapshot: AppSnapshot {
-                        addons: self.addons.items()?,
-                        catalogs: self.addons.catalogs()?,
-                        player: self.sessions.player(),
-                        library,
-                        continue_watching,
-                        filters: self.addons.filters()?.into(),
-                    },
-                })
+            Command::GetSnapshot => Ok(Reply::Snapshot {
+                snapshot: self.snapshot()?,
+            }),
+            Command::ClearHistory => self.clear_history().await,
+            Command::ClearTimings => self.clear_timings(),
+            Command::GetRecentStarts => self.recent_starts(),
+            Command::DeleteAllData => self.delete_all_data().await,
+            Command::ExportLog => self.export_log(),
+            Command::DismissLink => {
+                *lock(&self.received_link) = None;
+                Ok(Reply::Done)
             }
             Command::InspectAddon { text } => self.addons.inspect(&text).await,
             Command::InstallAddon { text } => self.addons.install(&text).await,
@@ -178,6 +300,7 @@ impl App {
             Command::ReorderAddons { install_ids } => self.addons.reorder(&install_ids),
             Command::PinMetaAddon { install_id } => self.addons.pin_meta(install_id.as_deref()),
             Command::OpenConfiguration { target } => self.addons.open_configuration(target),
+            Command::OpenLink { target } => self.open_link(target).await,
             Command::RefreshAddon { install_id } => self.addons.refresh(&install_id).await,
             Command::RemoveAddon { install_id } => self.addons.remove(&install_id),
             Command::GetHome { request_id } => self.browser.home(request_id),
@@ -234,12 +357,33 @@ impl App {
             }
             Command::SetFilters { filters } => {
                 let filters = filters.check()?;
+                let _changing = lock(&self.changing_profile);
                 self.addons.set_filters(&filters)?;
                 self.sessions.set_filters(&filters);
                 let filters = filters.into();
                 (self.emit)(AppEvent::FiltersChanged { filters });
                 Ok(Reply::Done)
             }
+            Command::UpdateSettings { settings } => self.change_settings(|now| *now = settings),
+            Command::AnswerTorrentNotice { accept } => self.change_settings(|now| {
+                now.torrents.use_torrents = match accept {
+                    true => TorrentUse::On,
+                    false => TorrentUse::Off,
+                };
+            }),
+            Command::ClearTorrentData => {
+                self.torrents.clear().await;
+                Ok(Reply::Done)
+            }
+            Command::InspectImport { text } => profiles::inspect(&text),
+            command @ (Command::CreateProfile { .. }
+            | Command::DuplicateProfile { .. }
+            | Command::RenameProfile { .. }
+            | Command::SwitchProfile { .. }
+            | Command::DeleteProfile { .. }
+            | Command::ExportProfile { .. }
+            | Command::ImportProfile { .. }
+            | Command::ForgetMissing { .. }) => self.change_profiles(command),
             command => self.sessions.dispatch(command).await,
         }
     }
