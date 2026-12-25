@@ -1,6 +1,11 @@
 mod common;
 
-use std::time::{Duration, Instant};
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    thread,
+    time::{Duration, Instant},
+};
 
 use common::*;
 use media_core::player::{
@@ -328,4 +333,61 @@ fn delay_and_size_reach_mpv() {
     player.set_subtitle_delay(1.5).unwrap();
     player.set_subtitle_scale(1.25).unwrap();
     assert_eq!(player.subtitle_timing_and_size(), (1.5, 1.25));
+}
+
+/// Sends half of the clip, is silent for 12 seconds, and sends the rest. Whoever hangs up in
+/// the meantime gets nothing more.
+fn silent_halfway() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        drop(listener);
+        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+        while lines
+            .next()
+            .is_some_and(|line| line.is_ok_and(|l| !l.is_empty()))
+        {}
+        let clip = clip();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: video/x-matroska\r\nContent-Length: {}\r\n\r\n",
+            clip.len()
+        );
+        let (first, rest) = clip.split_at(clip.len() / 2);
+        let _ = stream.write_all(&[head.as_bytes(), first].concat());
+        thread::sleep(Duration::from_secs(12));
+        let _ = stream.write_all(rest);
+    });
+    format!("http://127.0.0.1:{port}/clip.mkv")
+}
+
+#[test]
+fn waits_longer_for_patient_loads() {
+    let plays_to_the_end = |patient| {
+        let address = silent_halfway();
+        let (player, events) = player_with(&[("ao", "null"), ("speed", "4")]);
+        player
+            .load(&LoadRequest {
+                patient,
+                ..request(&address)
+            })
+            .unwrap();
+        let seen = events.collect_for(Duration::from_secs(15));
+        let last = seen.iter().rev().find_map(|event| match event {
+            PlayerEvent::Position { seconds, .. } => Some(*seconds),
+            _ => None,
+        });
+        let length = seen.iter().find_map(|event| match event {
+            PlayerEvent::Duration { seconds, .. } => Some(*seconds),
+            _ => None,
+        });
+        last.unwrap() > length.unwrap() * 0.8
+    };
+    let (patient, other) = thread::scope(|scope| {
+        let patient = scope.spawn(|| plays_to_the_end(true));
+        let other = plays_to_the_end(false);
+        (patient.join().unwrap(), other)
+    });
+    assert!(patient, "gave up");
+    assert!(!other, "waited too long for an ordinary link");
 }

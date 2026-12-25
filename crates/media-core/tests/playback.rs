@@ -14,12 +14,13 @@ use media_core::{
     history::StartHistory,
     model::Video,
     playback::{
-        Engine, OpenTitle, PlaybackPhase as Phase, PlaybackSnapshot, TitleOpener, TrackPreference,
+        Engine, OpenTitle, PlaybackPhase as Phase, PlaybackSnapshot, TitleOpener, TorrentNotice,
+        TorrentUse, TrackPreference,
         choose::{first_video, next_video, previous_video},
     },
     player::{
-        FailReason, LoadRequest, Player, PlayerError, PlayerEvent as Event, SubtitleFile,
-        TorrentSource, Track, TrackKind,
+        FailReason, LoadRequest, OpenTorrent, Player, PlayerError, PlayerEvent as Event,
+        SubtitleFile, TorrentActivity, TorrentRequest, TorrentSource, Track, TrackKind,
     },
     prepare::Preparer,
     probe::ProbeOk,
@@ -107,13 +108,56 @@ impl Player for FakePlayer {
     }
 }
 
-struct FakeTorrents;
+/// Opens torrents after a second, and counts them.
+#[derive(Default)]
+struct FakeTorrents {
+    asked: Mutex<u32>,
+    closed: Arc<Mutex<u32>>,
+    activity: Arc<Mutex<TorrentActivity>>,
+}
+
+struct FakeTorrent {
+    url: Url,
+    closed: Arc<Mutex<u32>>,
+    activity: Arc<Mutex<TorrentActivity>>,
+}
+
+impl OpenTorrent for FakeTorrent {
+    fn url(&self) -> Url {
+        self.url.clone()
+    }
+    fn activity(&self) -> TorrentActivity {
+        *self.activity.lock().unwrap()
+    }
+}
+
+impl Drop for FakeTorrent {
+    fn drop(&mut self) {
+        *self.closed.lock().unwrap() += 1;
+    }
+}
 
 #[async_trait]
 impl TorrentSource for FakeTorrents {
-    async fn open(&self, hash: &str, _: Option<u32>, _: &[String]) -> Result<Url, FailReason> {
+    async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
+        *self.asked.lock().unwrap() += 1;
+        // Counts as closed, too, when it is given up on the way.
+        let torrent = FakeTorrent {
+            url: format!("http://127.0.0.1:9/{}", request.info_hash)
+                .parse()
+                .unwrap(),
+            closed: self.closed.clone(),
+            activity: self.activity.clone(),
+        };
         sleep(Duration::from_secs(1)).await;
-        Ok(format!("http://127.0.0.1:9/{hash}").parse().unwrap())
+        Ok(Arc::new(torrent))
+    }
+}
+
+impl FakeTorrents {
+    /// How many were asked for, and how many of them were given back.
+    fn counts(&self) -> (u32, u32) {
+        (*self.asked.lock().unwrap(), *self.closed.lock().unwrap())
     }
 }
 
@@ -373,8 +417,9 @@ async fn torrent_gets_20_s() {
         ..Filters::default()
     };
     for (torrents, first) in [(true, HASH), (false, "720p")] {
-        let source: Option<Arc<dyn TorrentSource>> = torrents.then(|| Arc::new(FakeTorrents) as _);
-        let r = rig_with(source);
+        let source = Arc::new(FakeTorrents::default());
+        let r = rig_with(torrents.then_some(source as _));
+        r.engine().set_torrent_use(TorrentUse::On);
         let addons = vec![addon("p", Tier::Primary, &fake(0, Ok(reply.clone())))];
         let title = r.title_in(addons, context.clone());
         settle().await;
@@ -1573,7 +1618,7 @@ struct EmptyTorrents(Arc<()>);
 
 #[async_trait]
 impl TorrentSource for EmptyTorrents {
-    async fn open(&self, _: &str, _: Option<u32>, _: &[String]) -> Result<Url, FailReason> {
+    async fn open(&self, _: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
         let _running = self.0.clone();
         std::future::pending().await
     }
@@ -1583,6 +1628,7 @@ impl TorrentSource for EmptyTorrents {
 async fn switching_to_a_torrent_without_peers_gives_up() {
     let torrents = Arc::new(EmptyTorrents::default());
     let r = rig_with(Some(torrents.clone()));
+    r.engine().set_torrent_use(TorrentUse::On);
     let mut context = context();
     context.filters.allow_torrents = true;
     let reply = json!({"streams": [
@@ -2119,4 +2165,385 @@ async fn buffer_updates_share_the_position_limit() {
     });
     settle().await;
     assert_eq!(r.now().buffering_percent, None);
+}
+
+/// With torrents, and what the user said about them.
+fn torrent_rig(said: TorrentUse) -> (Rig, Arc<FakeTorrents>) {
+    let torrents = Arc::new(FakeTorrents::default());
+    let r = rig_with(Some(torrents.clone()));
+    r.engine().set_torrent_use(said);
+    (r, torrents)
+}
+
+/// Names that begin with "t" are torrents, the others links.
+async fn mixed(r: &Rig, names: &[&str]) -> OpenTitle {
+    let streams: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| match name.starts_with('t') {
+            true => {
+                json!({"name": name, "infoHash": format!("{n:040}"), "description": "1080p cached"})
+            }
+            false => json!({"name": name, "url": format!("https://c.example/{name}")}),
+        })
+        .collect();
+    let mut context = context();
+    context.filters.allow_torrents = true;
+    let reply = Ok(json!({ "streams": streams }));
+    let title = r.title_in(vec![addon("p", Tier::Primary, &fake(0, reply))], context);
+    settle().await;
+    title
+}
+
+fn hash(n: u32) -> String {
+    format!("{n:040}")
+}
+
+#[tokio::test(start_paused = true)]
+async fn play_passes_over_torrents_until_accepted() {
+    let (r, torrents) = torrent_rig(TorrentUse::Ask);
+    r.engine().play_best(mixed(&r, &["t1", "480p"]).await, 0.0);
+    wait_ms(2000).await;
+    assert_eq!(r.loaded(), ["480p"]);
+    assert_eq!(r.now().torrent_notice, None);
+    assert_eq!(r.now().torrent, None);
+    assert_eq!(torrents.counts(), (0, 0));
+
+    let (r, _) = torrent_rig(TorrentUse::On);
+    r.engine().play_best(mixed(&r, &["t1", "480p"]).await, 0.0);
+    wait_ms(1100).await;
+    assert_eq!(r.loaded(), [hash(0)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn asks_when_only_torrents_are_left() {
+    let (r, torrents) = torrent_rig(TorrentUse::Ask);
+    r.engine()
+        .play_best(mixed(&r, &["1080p", "t1"]).await, 30.0);
+    settle().await;
+    assert_eq!(r.now().torrent_notice, None);
+    r.fail().await;
+    let now = r.now();
+    assert_eq!(now.torrent_notice, Some(TorrentNotice { stream_id: None }));
+    assert_eq!(now.phase, Phase::Fallback);
+    wait_ms(60_000).await;
+    assert_eq!(r.now().phase, Phase::Fallback, "it waits for the answer");
+    assert_eq!(torrents.counts(), (0, 0));
+
+    r.engine().set_torrent_use(TorrentUse::On);
+    wait_ms(1100).await;
+    assert_eq!(r.loaded(), ["1080p", &hash(1)]);
+    assert_eq!(r.now().torrent_notice, None);
+    assert_eq!(r.player.loads.lock().unwrap()[1].1.start_seconds, 30.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn asks_when_a_torrent_is_picked() {
+    let (r, torrents) = torrent_rig(TorrentUse::Ask);
+    let title = mixed(&r, &["1080p", "t1"]).await;
+    let id = id_of(&title, "t1");
+    r.engine().play_stream(title, &id, 0.0);
+    wait_ms(30_000).await;
+    let stream_id = Some(id.clone());
+    assert_eq!(r.now().torrent_notice, Some(TorrentNotice { stream_id }));
+    assert_eq!(r.now().phase, Phase::Choosing);
+    assert_eq!((r.loaded().len(), torrents.counts()), (0, (0, 0)));
+
+    // Its 20 seconds begin with the answer.
+    r.engine().set_torrent_use(TorrentUse::On);
+    wait_ms(19_900).await;
+    assert_eq!(r.loaded(), [hash(1)]);
+    assert_eq!(r.now().phase, Phase::Opening);
+    assert_eq!(r.now().timing.unwrap().load_sent_ms, 1000);
+    wait_ms(200).await;
+    assert_eq!(r.now().phase, Phase::Failed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn declining_ends_the_wait() {
+    let (r, torrents) = torrent_rig(TorrentUse::Ask);
+    let title = mixed(&r, &["1080p", "t1"]).await;
+    let (link, id) = (id_of(&title, "1080p"), id_of(&title, "t1"));
+    r.engine().play_stream(title, &id, 0.0);
+    settle().await;
+    r.engine().set_torrent_use(TorrentUse::Off);
+    settle().await;
+    let now = r.now();
+    assert_eq!((now.phase, now.torrent_notice), (Phase::Failed, None));
+    assert_eq!(r.messages(), ["Torrents are turned off."]);
+    assert_eq!(now.offered_stream_id, Some(link));
+
+    let (r, _) = torrent_rig(TorrentUse::Ask);
+    r.engine().play_best(mixed(&r, &["t1"]).await, 0.0);
+    settle().await;
+    assert!(r.now().torrent_notice.is_some());
+    r.engine().set_torrent_use(TorrentUse::Off);
+    settle().await;
+    assert_eq!(r.now().phase, Phase::Failed);
+    assert_eq!(torrents.counts(), (0, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pick_during_playback_does_not_interrupt() {
+    let (r, torrents) = torrent_rig(TorrentUse::Ask);
+    let title = mixed(&r, &["1080p", "t1"]).await;
+    let id = id_of(&title, "t1");
+    r.engine().play_best(title, 0.0);
+    settle().await;
+    r.first_frame().await;
+    r.engine().switch_stream(&id);
+    settle().await;
+    let now = r.now();
+    let asked = Some(TorrentNotice {
+        stream_id: Some(id.clone()),
+    });
+    assert_eq!((now.phase, now.torrent_notice), (Phase::Playing, asked));
+
+    // Not now, which is no answer.
+    r.engine().dismiss_torrent_notice();
+    settle().await;
+    let now = r.now();
+    assert_eq!((now.phase, now.torrent_notice), (Phase::Playing, None));
+
+    r.engine().switch_stream(&id);
+    settle().await;
+    r.engine().set_torrent_use(TorrentUse::On);
+    settle().await;
+    assert_eq!(r.now().phase, Phase::Switching);
+    assert_eq!(r.loaded(), ["1080p"]);
+    wait_ms(1000).await;
+    assert_eq!(r.loaded(), ["1080p", &hash(1)]);
+    assert_eq!(torrents.counts(), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_while_asked_forgets_the_question() {
+    for dismiss in [false, true] {
+        let (r, torrents) = torrent_rig(TorrentUse::Ask);
+        r.engine().play_best(mixed(&r, &["t1"]).await, 0.0);
+        settle().await;
+        if dismiss {
+            r.engine().dismiss_torrent_notice();
+        } else {
+            r.engine().stop();
+        }
+        settle().await;
+        assert_eq!(r.now().torrent_notice, None);
+        assert_eq!(r.now().phase, Phase::Idle);
+        r.engine().set_torrent_use(TorrentUse::On);
+        wait_ms(5000).await;
+        assert_eq!((r.loaded().len(), torrents.counts()), (0, (0, 0)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_choice_replaces_the_question() {
+    let (r, torrents) = torrent_rig(TorrentUse::Ask);
+    let title = mixed(&r, &["1080p", "t1"]).await;
+    let (link, id) = (id_of(&title, "1080p"), id_of(&title, "t1"));
+    r.engine().play_stream(title, &id, 0.0);
+    settle().await;
+    r.engine().switch_stream(&link);
+    settle().await;
+    assert_eq!(r.now().torrent_notice, None);
+    assert_eq!(r.loaded(), ["1080p"]);
+    r.engine().set_torrent_use(TorrentUse::On);
+    wait_ms(1100).await;
+    assert_eq!(torrents.counts(), (0, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_torrent_is_closed_whenever_it_is_done() {
+    for how in ["stop", "end", "failure", "fallback", "stop while opening"] {
+        let (r, torrents) = torrent_rig(TorrentUse::On);
+        r.engine().play_best(mixed(&r, &["t1", "480p"]).await, 0.0);
+        settle().await;
+        if how == "stop while opening" {
+            r.engine().stop();
+            settle().await;
+            assert_eq!(torrents.counts(), (1, 1), "{how}");
+            continue;
+        }
+        wait_ms(1000).await;
+        assert_eq!(torrents.counts(), (1, 0), "{how}");
+        let load_id = 1;
+        match how {
+            "stop" => r.engine().stop(),
+            "end" => {
+                r.first_frame().await;
+                r.send(Event::Ended { load_id });
+            }
+            "failure" => r.fail().await,
+            _ => wait_ms(20_000).await,
+        }
+        settle().await;
+        assert_eq!(torrents.counts(), (1, 1), "{how}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn switching_closes_the_old_one_after_the_new() {
+    let (r, torrents) = torrent_rig(TorrentUse::On);
+    let title = mixed(&r, &["t1", "t2"]).await;
+    let ids = ["t1", "t2"].map(|name| id_of(&title, name));
+    r.engine().play_stream(title, &ids[0], 0.0);
+    wait_ms(1100).await;
+    r.first_frame().await;
+    r.engine().switch_stream(&ids[1]);
+    wait_ms(900).await;
+    assert_eq!(torrents.counts(), (2, 0), "the old one plays on");
+    wait_ms(200).await;
+    assert_eq!(r.loaded().len(), 2);
+    assert_eq!(torrents.counts(), (2, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn turning_off_stops_a_playing_torrent() {
+    let (r, torrents) = torrent_rig(TorrentUse::On);
+    let title = mixed(&r, &["t1", "480p"]).await;
+    let id = id_of(&title, "t1");
+    r.engine().play_stream(title, &id, 0.0);
+    wait_ms(1100).await;
+    r.first_frame().await;
+    r.at(600.0).await;
+    r.engine().set_torrent_use(TorrentUse::Off);
+    settle().await;
+    assert_eq!(torrents.counts(), (1, 1));
+    assert_eq!(r.now().phase, Phase::Failed);
+    assert_eq!(r.messages(), ["Torrents are turned off."]);
+    r.engine().try_next();
+    settle().await;
+    assert_eq!(r.loaded().last().unwrap(), "480p");
+    assert_eq!(r.last_start(), 600.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn reports_activity_once_a_second() {
+    let (r, torrents) = torrent_rig(TorrentUse::On);
+    let title = mixed(&r, &["t1", "t2"]).await;
+    r.engine().play_best(title, 0.0);
+    settle().await;
+    let none = TorrentActivity::default();
+    assert_eq!(r.now().torrent, Some(none), "still looking");
+    wait_ms(1100).await;
+    let some = TorrentActivity {
+        peers: 3,
+        download_bps: 5,
+        upload_bps: 7,
+    };
+    *torrents.activity.lock().unwrap() = some;
+    wait_ms(1000).await;
+    assert_eq!(r.now().torrent, Some(some));
+    let mut updates = r.engine().updates();
+    updates.borrow_and_update();
+    wait_ms(5000).await;
+    assert!(!updates.has_changed().unwrap(), "nothing changed");
+    r.engine().stop();
+    settle().await;
+    assert_eq!(r.now().torrent, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn torrents_are_loaded_patiently() {
+    let (r, _) = torrent_rig(TorrentUse::On);
+    r.engine().play_best(mixed(&r, &["t1", "480p"]).await, 0.0);
+    wait_ms(1100).await;
+    r.fail().await;
+    let patient: Vec<_> = {
+        let loads = r.player.loads.lock().unwrap();
+        loads.iter().map(|(_, request)| request.patient).collect()
+    };
+    assert_eq!(patient, [true, false]);
+}
+
+/// Offers the next episode as a torrent only.
+struct TorrentOpener;
+
+impl TitleOpener for TorrentOpener {
+    fn open(&self, video_id: &str, mut context: RankContext) -> OpenTitle {
+        context.filters.allow_torrents = true;
+        let reply = json!({"streams": [{"name": "1080p", "infoHash": hash(7)}]});
+        let addons = vec![addon("p", Tier::Primary, &fake(0, Ok(reply)))];
+        let router = media_core::router::StreamRouter::new();
+        let session = Arc::new(router.open("movie", video_id, addons, context.clone()));
+        OpenTitle {
+            preparer: Preparer::new(session.clone(), Arc::<FakeProber>::default(), true),
+            session,
+            runtime: None,
+            context,
+            resume_at: 0.0,
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn next_episode_is_never_opened_early() {
+    let (r, torrents) = torrent_rig(TorrentUse::On);
+    r.engine().play_best(mixed(&r, &["1080p"]).await, 0.0);
+    let videos = vec![
+        video("tt1", Some(1), Some(1), None),
+        video("tt1:2", Some(1), Some(2), None),
+    ];
+    r.engine()
+        .set_series(videos, Arc::new(TorrentOpener), true, "2026-12-24");
+    settle().await;
+    r.first_frame().await;
+    r.duration(3000.0).await;
+    r.at(2995.0).await;
+    r.send(Event::Ended { load_id: 1 });
+    wait_ms(9900).await;
+    assert!(r.countdown().is_some());
+    assert_eq!(torrents.counts(), (0, 0));
+    wait_ms(1300).await;
+    assert_eq!(torrents.counts(), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn turning_off_ends_a_switch_to_a_torrent() {
+    let (r, torrents) = torrent_rig(TorrentUse::On);
+    let title = mixed(&r, &["1080p", "t1"]).await;
+    let (link, id) = (id_of(&title, "1080p"), id_of(&title, "t1"));
+    r.engine().play_stream(title, &link, 0.0);
+    settle().await;
+    r.first_frame().await;
+    r.engine().switch_stream(&id);
+    wait_ms(500).await;
+    r.engine().set_torrent_use(TorrentUse::Off);
+    settle().await;
+    assert_eq!(torrents.counts(), (1, 1));
+    let now = r.now();
+    assert_eq!(now.phase, Phase::Playing);
+    assert_eq!(now.notice.as_deref(), Some("Torrents are turned off."));
+
+    r.engine().switch_stream(&id);
+    wait_ms(2000).await;
+    assert_eq!(torrents.counts(), (1, 1));
+    assert_eq!(r.loaded(), ["1080p"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_video_behind_the_notice_keeps_the_question() {
+    for accept in [true, false] {
+        let (r, _) = torrent_rig(TorrentUse::Ask);
+        let title = mixed(&r, &["1080p", "480p", "t1"]).await;
+        let id = id_of(&title, "t1");
+        r.engine().play_best(title, 0.0);
+        settle().await;
+        r.first_frame().await;
+        r.engine().switch_stream(&id);
+        settle().await;
+        r.fail().await;
+        r.fail().await;
+        assert!(r.now().torrent_notice.is_some());
+        assert_eq!(r.now().phase, Phase::Fallback);
+        if accept {
+            r.engine().set_torrent_use(TorrentUse::On);
+            wait_ms(1100).await;
+            assert_eq!(r.loaded().last().unwrap(), &hash(2));
+        } else {
+            r.engine().dismiss_torrent_notice();
+            settle().await;
+            assert_eq!(r.loaded().last().unwrap(), "480p");
+        }
+    }
 }

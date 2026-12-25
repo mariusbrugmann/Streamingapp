@@ -313,6 +313,9 @@ fn load_file(mpv: &Mpv, request: &LoadRequest) -> Result<u64, PlayerError> {
     if request.start_seconds > 0.0 {
         options.push(("start", start.as_str()));
     }
+    if request.patient {
+        options.push(("network-timeout", "60"));
+    }
     let mut option_map = TextMap::new(&options)?;
     let mut option_list = option_map.list();
 

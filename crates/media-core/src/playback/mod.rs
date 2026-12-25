@@ -9,13 +9,13 @@ mod worker;
 use std::{sync::Arc, time::Duration};
 
 use choose::QualityOption;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use crate::{
     history::{StartHistory, StartTiming},
     model::Video,
-    player::{Player, PlayerEvent, SubtitleFile, TorrentSource, Track, TrackKind},
+    player::{Player, PlayerEvent, SubtitleFile, TorrentActivity, TorrentSource, Track, TrackKind},
     prepare::Preparer,
     ranking::{Filters, Quality, RankContext},
     router::StreamSession,
@@ -109,6 +109,28 @@ pub struct PlaybackSnapshot {
     /// Why the last switch did not happen.
     pub notice: Option<String>,
     pub next: Option<NextEpisode>,
+    /// While a torrent opens or plays. Zeros until others were found.
+    pub torrent: Option<TorrentActivity>,
+    /// Set while the user must say whether torrents may be used.
+    pub torrent_notice: Option<TorrentNotice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentNotice {
+    /// What the user picked. `None` when there is nothing but torrents to choose from.
+    pub stream_id: Option<String>,
+}
+
+/// What the user said about torrents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TorrentUse {
+    /// Nothing yet, so ask before the first one.
+    Ask,
+    On,
+    #[default]
+    Off,
 }
 
 /// What to select in a file, by language, because track numbers differ between files.
@@ -158,6 +180,8 @@ enum Command {
     SetSeries(Series),
     PlayNext,
     CancelNext,
+    SetTorrentUse(TorrentUse),
+    DismissTorrentNotice,
 }
 
 /// Dropping it stops the player.
@@ -309,6 +333,17 @@ impl Engine {
     /// Stops the countdown. The next episode stays on offer.
     pub fn cancel_next(&self) {
         self.send(Command::CancelNext);
+    }
+
+    /// Off until this is called. Answers the notice: what waited for it starts, or is given
+    /// up. Turning torrents off also stops one that plays.
+    pub fn set_torrent_use(&self, torrents: TorrentUse) {
+        self.send(Command::SetTorrentUse(torrents));
+    }
+
+    /// Closes the notice without an answer. What plays goes on; a start is cancelled.
+    pub fn dismiss_torrent_notice(&self) {
+        self.send(Command::DismissTorrentNotice);
     }
 
     fn play(&self, title: OpenTitle, stream_id: Option<String>, start_seconds: f64) {

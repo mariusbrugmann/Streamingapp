@@ -1,6 +1,6 @@
 //! What the playback engine needs from a video player, and what the player reports.
 
-use std::{fmt, path::PathBuf};
+use std::{fmt, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use serde::{Serialize, Serializer};
@@ -70,6 +70,8 @@ pub struct LoadRequest {
     /// Sent with this file's requests only.
     pub headers: Vec<(String, String)>,
     pub start_seconds: f64,
+    /// Waits longer for data, because the people who share a torrent come and go.
+    pub patient: bool,
 }
 
 impl LoadRequest {
@@ -82,6 +84,7 @@ impl LoadRequest {
             url,
             headers: Vec::new(),
             start_seconds: 0.0,
+            patient: false,
         })
     }
 }
@@ -188,12 +191,14 @@ pub struct TorrentActivity {
 /// Provides torrents as addresses the player can open.
 #[async_trait]
 pub trait TorrentSource: Send + Sync {
-    async fn open(
-        &self,
-        info_hash: &str,
-        file_idx: Option<u32>,
-        trackers: &[String],
-    ) -> Result<Url, FailReason>;
+    /// Can wait for ever for others who have it. Dropping the future gives up.
+    async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason>;
+}
+
+/// Dropping it stops the traffic.
+pub trait OpenTorrent: Send + Sync {
+    fn url(&self) -> Url;
+    fn activity(&self) -> TorrentActivity;
 }
 
 /// Why a source did not play. Never holds an address, so it is safe to show and log.
@@ -219,6 +224,8 @@ pub enum FailReason {
     TorrentUnavailable,
     #[error("There is not enough free disk space for this torrent.")]
     DiskFull,
+    #[error("Torrents are turned off.")]
+    TorrentsOff,
     #[error("This source could not be played.")]
     Unknown,
 }

@@ -18,11 +18,12 @@ use std::{
     time::Duration,
 };
 
+use async_trait::async_trait;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, Session, SessionOptions,
     dht::DhtPersistenceConfig,
 };
-use media_core::player::{FailReason, TorrentActivity, TorrentRequest};
+use media_core::player::{FailReason, OpenTorrent, TorrentActivity, TorrentRequest, TorrentSource};
 use tokio::{
     sync::{Notify, watch},
     time::sleep,
@@ -58,6 +59,7 @@ pub struct Options {
 
 /// Does nothing until the first torrent is opened. Must be used inside a Tokio runtime.
 pub struct TorrentEngine {
+    me: Weak<TorrentEngine>,
     options: Options,
     limits: Mutex<Limits>,
     session: Mutex<Option<Arc<Session>>>,
@@ -103,11 +105,29 @@ impl Opened {
     }
 }
 
+impl OpenTorrent for Opened {
+    fn url(&self) -> Url {
+        self.url()
+    }
+
+    fn activity(&self) -> TorrentActivity {
+        self.activity()
+    }
+}
+
+#[async_trait]
+impl TorrentSource for TorrentEngine {
+    async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
+        Ok(Arc::new(self.open(request).await?))
+    }
+}
+
 impl TorrentEngine {
     /// Deletes what an earlier run left in the folder.
     pub fn new(options: Options) -> Arc<TorrentEngine> {
         let _ = std::fs::remove_dir_all(&options.folder);
-        Arc::new(TorrentEngine {
+        Arc::new_cyclic(|me| TorrentEngine {
+            me: me.clone(),
             limits: Mutex::new(options.limits),
             options,
             session: Default::default(),
@@ -123,7 +143,7 @@ impl TorrentEngine {
 
     /// Returns once the first byte has arrived, so the player never waits for people to be
     /// found. That can take for ever; dropping the future gives up.
-    pub async fn open(self: &Arc<Self>, request: &TorrentRequest) -> Result<Opened, FailReason> {
+    pub async fn open(&self, request: &TorrentRequest) -> Result<Opened, FailReason> {
         self.busy.send_modify(|n| *n += 1);
         let busy = Busy(self.busy.clone());
         tokio::select! {
@@ -133,11 +153,7 @@ impl TorrentEngine {
         }
     }
 
-    async fn open_now(
-        self: &Arc<Self>,
-        request: &TorrentRequest,
-        busy: Busy,
-    ) -> Result<Opened, FailReason> {
+    async fn open_now(&self, request: &TorrentRequest, busy: Busy) -> Result<Opened, FailReason> {
         let session = self.session().await;
         let session = session.map_err(|_| FailReason::TorrentUnavailable)?;
         let server = self.server.get_or_try_init(Server::start).await;
@@ -251,7 +267,7 @@ impl TorrentEngine {
         true
     }
 
-    async fn session(self: &Arc<Self>) -> anyhow::Result<Arc<Session>> {
+    async fn session(&self) -> anyhow::Result<Arc<Session>> {
         let _changing = self.changing.lock().await;
         if let Some(session) = &*lock(&self.session) {
             return Ok(session.clone());
@@ -278,7 +294,7 @@ impl TorrentEngine {
         let session = Session::new_with_opts(folder, options).await?;
         *lock(&self.session) = Some(session.clone());
         self.limit_upload();
-        tokio::spawn(look_after(Arc::downgrade(self)));
+        tokio::spawn(look_after(self.me.clone()));
         Ok(session)
     }
 
