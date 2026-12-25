@@ -14,43 +14,43 @@ on:
       - package-lock.json
       - Cargo.lock
       - .github/workflows/windows-app.yml
+      - .github/actions/**
 permissions:
   contents: read
   actions: read
 concurrency:
   group: windows-app-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # So the app runs on PCs without the Visual C++ runtime.
+  RUSTFLAGS: -C target-feature=+crt-static
 jobs:
   mpv:
     uses: ./.github/workflows/mpv.yml
-  build:
-    needs: mpv
-    runs-on: windows-latest
-    timeout-minutes: 90
-    env:
-      # So the app runs on PCs without the Visual C++ runtime.
-      RUSTFLAGS: -C target-feature=+crt-static
+  find:
+    runs-on: ubuntu-24.04
+    outputs:
+      key: ${{ steps.have.outputs.key }}
+      app: ${{ steps.have.outputs.app }}
+      updates: ${{ steps.have.outputs.updates }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - id: have
+        run: bash scripts/find-app.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+  build:
+    needs: [mpv, find]
+    if: needs.find.outputs.app == ''
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/windows-build
         with:
-          node-version: 22
-          cache: npm
-      - run: rustup toolchain install 1.97 --profile minimal && rustup default 1.97
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/download-artifact@v4
-        with:
-          name: libmpv-${{ needs.mpv.outputs.key }}
-          run-id: ${{ needs.mpv.outputs.run }}
-          github-token: ${{ github.token }}
-          path: vendor/mpv
-      - run: ./scripts/import-mpv.ps1
-      - name: Build the interface
-        run: |
-          npm ci
-          if ($LASTEXITCODE) { exit 1 }
-          npm run build
-      - run: ./scripts/make-notices.ps1
+          mpv-key: ${{ needs.mpv.outputs.key }}
+          mpv-run: ${{ needs.mpv.outputs.run }}
+          token: ${{ github.token }}
       - name: Build the app
         run: |
           $env:LIB = "$pwd\vendor\mpv;$env:LIB"
@@ -65,29 +65,83 @@ jobs:
         run: ./scripts/make-compare.ps1
       - name: Collect files
         run: |
-          New-Item -ItemType Directory streamingapp, unzipped | Out-Null
-          Copy-Item target/release/bundle/nsis/*-setup.exe, docs/app/checklist.md streamingapp
-          Copy-Item target/release/streamingapp.exe, vendor/mpv/libmpv-2.dll unzipped
+          New-Item -ItemType Directory build/setup, build/unzipped | Out-Null
+          Copy-Item target/release/bundle/nsis/*-setup.exe build/setup
+          Copy-Item target/release/streamingapp.exe, vendor/mpv/libmpv-2.dll build/unzipped
+          Copy-Item target/release/examples/seed.exe build
+          Copy-Item -Recurse start-compare build
       - uses: actions/upload-artifact@v4
         with:
-          name: streamingapp
-          path: streamingapp
-      # Not a part of the app either: see item 33 of the checklist.
-      - uses: actions/upload-artifact@v4
+          name: app-${{ needs.find.outputs.key }}
+          path: build
+          if-no-files-found: error
+  updates:
+    needs: [mpv, find]
+    if: needs.find.outputs.updates == ''
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/windows-build
         with:
-          name: start-compare
-          path: start-compare
-      # Only for the test, and not a part of the app.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: test-seeder
-          path: target/release/examples/seed.exe
+          mpv-key: ${{ needs.mpv.outputs.key }}
+          mpv-run: ${{ needs.mpv.outputs.run }}
+          token: ${{ github.token }}
       - name: Build installers for the update test
         run: ./scripts/build-test-updates.ps1 updates
-      - run: ./scripts/try-app.ps1 (Get-Item streamingapp/*-setup.exe)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updates-${{ needs.find.outputs.key }}
+          path: updates
+          if-no-files-found: error
+  test:
+    needs: [find, build, updates]
+    # Also when something was built before and those jobs were skipped.
+    if: ${{ !cancelled() && !failure() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app, installer]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-${{ needs.find.outputs.key }}
+          run-id: ${{ needs.find.outputs.app || github.run_id }}
+          github-token: ${{ github.token }}
+          path: build
+      - if: matrix.part == 'installer'
+        uses: actions/download-artifact@v4
+        with:
+          name: updates-${{ needs.find.outputs.key }}
+          run-id: ${{ needs.find.outputs.updates || github.run_id }}
+          github-token: ${{ github.token }}
+          path: updates
+      - run: ./scripts/try-app.ps1 build ${{ matrix.part }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: app-screenshots
+          name: screenshots-${{ matrix.part }}
           path: screenshots
           if-no-files-found: ignore
+      # For people to try.
+      - if: always() && matrix.part == 'app'
+        run: Copy-Item docs/app/checklist.md build/setup
+      - if: always() && matrix.part == 'app'
+        uses: actions/upload-artifact@v4
+        with:
+          name: streamingapp
+          path: build/setup
+      # Not a part of the app: see item 33 of the checklist.
+      - if: always() && matrix.part == 'app'
+        uses: actions/upload-artifact@v4
+        with:
+          name: start-compare
+          path: build/start-compare

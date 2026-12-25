@@ -47,7 +47,9 @@ async function uninstall(...args) {
   execFileSync(uninstaller, ["/S", ...args], { timeout: 60_000 });
   await expect.poll(() => existsSync(FOLDER), { timeout: 60_000 }).toBe(false);
   expect(app.running()).toBe(0);
-  expect(menuEntries()).toEqual([]);
+  // These go after the folder, and nothing may be installed before it has ended.
+  await expect.poll(menuEntries, { timeout: 10_000 }).toEqual([]);
+  await sleep(2000);
 }
 
 /** The addon, and the place in the film, from before. */
@@ -234,3 +236,5 @@ try {
   app.printTrace();
 }
 process.exit(app.failures ? 1 : 0);
+// Something left open must not keep it waiting.
+process.exit(0);

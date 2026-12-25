@@ -16,7 +16,7 @@ export const ready = expect.configure({ timeout: 10_000 });
 
 export const powershell = (...args) =>
   execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", ...args], {
-    encoding: "utf8",
+    encoding: "utf8", timeout: 60_000,
   });
 
 const LINKS = "HKCU\\Software\\Classes\\stremio\\shell\\open\\command";
@@ -169,10 +169,13 @@ export class Driver {
   }
 
   /** With `goOn`, the steps after it do not depend on this one. */
-  async step(name, work, { goOn = false } = {}) {
+  async step(name, work, { goOn = false, minutes = 2 } = {}) {
     const started = Date.now();
+    const limit = sleep(minutes * 60_000, undefined, { ref: false }).then(() => {
+      throw new Error(`Not done after ${minutes} minutes`);
+    });
     try {
-      await work();
+      await Promise.race([work(), limit]);
       console.log(`ok   ${name} (${Date.now() - started} ms)`);
     } catch (error) {
       console.log(`FAIL ${name} (${Date.now() - started} ms)`);

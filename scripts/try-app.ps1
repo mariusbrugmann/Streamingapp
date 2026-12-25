@@ -1,6 +1,6 @@
-# Runs both tests of the real app on a GitHub computer, with an installer, what is in unzipped/ and
-# updates/, the seeder and start-compare/. The second one runs even when the first fails.
-param([Parameter(Mandatory)] [string] $Setup)
+# Runs one of the two tests of the real app on a GitHub computer: "installer" or "app". The folder
+# holds setup/, unzipped/, start-compare/ and seed.exe. "installer" also needs updates/ beside it.
+param([Parameter(Mandatory)] [string] $Build, [Parameter(Mandatory)] [ValidateSet('installer', 'app')] [string] $Part)
 $ErrorActionPreference = 'Stop'
 
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
@@ -12,15 +12,16 @@ foreach ($root in 'HKLM:', 'HKCU:') {
     New-Item -Force $key | Out-Null
     Set-ItemProperty $key -Name streamingapp.exe -Value '--remote-debugging-port=9222'
 }
+$setup = (Get-Item $Build/setup/*-setup.exe).FullName
 
-node scripts/smoke-installer.mjs $Setup unzipped/streamingapp.exe screenshots updates
-$failed = $LASTEXITCODE
+if ($Part -eq 'installer') {
+    node scripts/smoke-installer.mjs $setup $Build/unzipped/streamingapp.exe screenshots updates
+    exit $LASTEXITCODE
+}
 
 $config = Get-Content apps/desktop/src-tauri/tauri.conf.json | ConvertFrom-Json
-Get-Process streamingapp -ErrorAction SilentlyContinue | Stop-Process -Force
-foreach ($folder in $env:APPDATA, $env:LOCALAPPDATA) {
-    Remove-Item -Recurse -Force "$folder\$($config.identifier)" -ErrorAction SilentlyContinue
-}
-if ((Start-Process $Setup /S -Wait -PassThru).ExitCode) { throw 'It could not be installed' }
-node scripts/smoke-app.mjs "$env:LOCALAPPDATA\$($config.productName)\streamingapp.exe" screenshots target/release/examples/seed.exe start-compare/start-compare.exe
-if ($failed -or $LASTEXITCODE) { exit 1 }
+$installing = Start-Process $setup /S -PassThru
+if (-not $installing.WaitForExit(120000)) { throw 'The installer did not end' }
+if ($installing.ExitCode) { throw 'It could not be installed' }
+node scripts/smoke-app.mjs "$env:LOCALAPPDATA\$($config.productName)\streamingapp.exe" screenshots $Build/seed.exe $Build/start-compare/start-compare.exe
+exit $LASTEXITCODE

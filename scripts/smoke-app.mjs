@@ -2,6 +2,7 @@
 //
 //   node scripts/smoke-app.mjs path\to\streamingapp.exe folder-for-screenshots path\to\seed.exe
 
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -225,10 +226,10 @@ try {
   });
 
   await step("a second launch leaves one window", async () => {
-    const second = spawn(app, []);
+    const second = spawn(app.path, []);
     const ended = new Promise((done) => second.once("exit", () => done(true)));
     expect(await Promise.race([ended, sleep(5000, false)])).toBe(true);
-    expect(running()).toBe(1);
+    expect(app.running()).toBe(1);
     await wake(page);
     await ready(button(page, "Pause")).toBeVisible();
   });
@@ -480,7 +481,7 @@ try {
     page = await launch();
     await meetsTargets(page, addon);
     await close();
-  }, { goOn: true });
+  }, { goOn: true, minutes: 6 });
 
   const dialog = () => page.getByRole("dialog", { name: "Torrents work differently" });
   await step("asks before the first torrent", async () => {
@@ -598,7 +599,7 @@ try {
     powershell("-Command", `Start-Process '${link}'`);
     const dialog = page.getByRole("dialog", { name: "Install an addon" });
     await ready(dialog.getByRole("heading", { name: "Test addon" })).toBeVisible();
-    await ready.poll(running).toBe(1);
+    await ready.poll(() => app.running()).toBe(1);
     look("link");
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
@@ -646,7 +647,7 @@ try {
       page = await launch();
       await comparisonAgrees(page, compare, out);
       await close();
-    }, { goOn: true });
+    }, { goOn: true, minutes: 6 });
   }
 
   await step("opens fully on the screen", async () => {

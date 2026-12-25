@@ -64,19 +64,24 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           cargo build --release -p torrent-engine --example seed
           if ($LASTEXITCODE) { exit 1 }
-          New-Item -ItemType Directory release, unzipped | Out-Null
+          New-Item -ItemType Directory release, build/setup, build/unzipped | Out-Null
           Copy-Item target/release/bundle/nsis/*-setup.exe release
-          Copy-Item target/release/streamingapp.exe, vendor/mpv/libmpv-2.dll unzipped
+          Copy-Item target/release/bundle/nsis/*-setup.exe build/setup
+          Copy-Item target/release/streamingapp.exe, vendor/mpv/libmpv-2.dll build/unzipped
+          Copy-Item target/release/examples/seed.exe build
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: installer
           path: release
       - name: Build the comparison program
-        run: ./scripts/make-compare.ps1
+        run: |
+          ./scripts/make-compare.ps1
+          Move-Item start-compare build
       # The very file that will be released.
       - name: Build installers for the update test
         run: ./scripts/build-test-updates.ps1 updates
-      - run: ./scripts/try-app.ps1 (Get-Item release/*-setup.exe)
+      - run: ./scripts/try-app.ps1 build installer
+      - run: ./scripts/try-app.ps1 build app
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
