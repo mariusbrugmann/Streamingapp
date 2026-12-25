@@ -1,14 +1,18 @@
 // A small addon with its own videos, for tests. It serves invented titles from this computer.
 //
-//   node scripts/test-addon.mjs [port]
+//   node scripts/test-addon.mjs [port] [seed]
 //
-// Needs ffmpeg to make the videos.
+// Needs ffmpeg to make the videos. With the program "seed", one more film is offered as a torrent:
+// cargo build -p torrent-engine --example seed
 
-import { execFileSync } from "node:child_process";
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import {
+  copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -16,6 +20,10 @@ import { fileURLToPath } from "node:url";
 export const KEY = "KEY-5f2b91";
 /** The app remembers no position in videos under 3 minutes. */
 export const SECONDS = 200;
+/** What the shared file is called. The app has no reason to write it anywhere. */
+export const TORRENT_NAME = "NAME-8c31d0";
+/** In bytes per second: enough to play, and slow enough to still be busy a while later. */
+const SEED_SPEED = 3_000_000;
 
 const folder = join(tmpdir(), "test-addon");
 
@@ -51,7 +59,7 @@ const SUBTITLES = Object.fromEntries([["eng", "Good day"], ["ger", "Guten Tag"]]
   },
 ));
 
-const titles = (poster) => [
+const titles = (poster, torrent) => [
   {
     id: "film", type: "movie", name: "Test film", releaseInfo: "2020", runtime: "3 min",
     description: "A pattern that moves.", poster,
@@ -63,10 +71,31 @@ const titles = (poster) => [
       released: `2020-01-0${episode}T00:00:00.000Z`,
     })),
   },
+  ...(torrent ? [{ id: "shared", type: "movie", name: "Shared film", poster }] : []),
 ];
 
-function answers(origin) {
-  const [film, series] = titles(`${origin}/${KEY}/poster.png`);
+/** Shares a video with this computer only. */
+async function share(seed) {
+  const path = join(folder, `${TORRENT_NAME}.mkv`);
+  if (!existsSync(path)) copyFileSync(makeVideo(720), path);
+  const child = spawn(resolve(seed), [path, String(SEED_SPEED)], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const torrent = { uploaded: 0, asked: 0, stop: () => child.kill() };
+  const lines = createInterface({ input: child.stdout });
+  await new Promise((done, failed) => {
+    child.once("error", failed);
+    child.once("exit", (code) => failed(new Error(`The seeder ended with code ${code}`)));
+    lines.on("line", (line) => {
+      Object.assign(torrent, JSON.parse(line));
+      done();
+    });
+  });
+  return torrent;
+}
+
+function answers(origin, torrent) {
+  const [film, series, shared] = titles(`${origin}/${KEY}/poster.png`, torrent);
   const source = (name, path) => ({ name, url: `${origin}/${KEY}/video/${path}` });
   // The dead one looks best, so the app has to notice.
   const streams = [
@@ -74,9 +103,7 @@ function answers(origin) {
     source("Alive 1080p", "1080.mkv"),
     source("Alive 720p", "720.mkv"),
   ];
-  const catalog = (type, meta) => ({
-    [`/catalog/${type}/all.json`]: { metas: [meta] },
-  });
+  const catalog = (type, ...metas) => ({ [`/catalog/${type}/all.json`]: { metas } });
   return {
     "/manifest.json": {
       id: "test.addon", version: "1.0.0", name: "Test addon", description: "For tests only.",
@@ -85,13 +112,22 @@ function answers(origin) {
         type, id: "all", name: "Everything", extra: [{ name: "search" }],
       })),
     },
-    ...catalog("movie", film),
+    ...catalog("movie", film, ...(shared ? [shared] : [])),
     ...catalog("series", series),
     "/meta/movie/film.json": { meta: film },
     "/meta/series/series.json": { meta: series },
     "/stream/movie/film.json": { streams },
     "/stream/series/series:1:1.json": { streams },
     "/stream/series/series:1:2.json": { streams },
+    ...(shared && {
+      "/meta/movie/shared.json": { meta: shared },
+      "/stream/movie/shared.json": {
+        streams: [{
+          name: "Shared 720p", infoHash: torrent.infoHash,
+          sources: [`tracker:${torrent.tracker}`, `dht:${torrent.infoHash}`],
+        }],
+      },
+    }),
   };
 }
 
@@ -124,14 +160,15 @@ function sendVideo(request, response, path) {
 }
 
 /** Returns the address to install and a function that stops the server. */
-export async function startAddon(port = 7123) {
+export async function startAddon(port = 7123, seed) {
+  const torrent = seed && await share(seed);
   const videos = { "1080.mkv": makeVideo(1080), "720.mkv": makeVideo(720), "short.mkv": makeVideo(720, 60) };
   const origin = `http://127.0.0.1:${port}`;
-  const known = answers(origin);
+  const known = answers(origin, torrent);
   const subtitles = ["eng", "ger"].map((lang) => ({
     id: lang, lang, url: `${origin}/${KEY}/subtitle/${lang}.srt`,
   }));
-  const all = titles(`${origin}/${KEY}/poster.png`);
+  const all = titles(`${origin}/${KEY}/poster.png`, torrent);
   const poster = makePoster();
   const addon = {
     address: `${origin}/${KEY}/manifest.json`,
@@ -141,7 +178,10 @@ export async function startAddon(port = 7123) {
     hangs: false,
     /** The best-looking source is a version of one minute. */
     offersShort: false,
+    /** Where it is, how much of it was uploaded and how often its tracker was asked. */
+    torrent,
     stop() {
+      torrent?.stop();
       server.closeAllConnections();
       server.close();
     },
@@ -184,6 +224,6 @@ export async function startAddon(port = 7123) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { address } = await startAddon(Number(process.argv[2] ?? 7123));
+  const { address } = await startAddon(Number(process.argv[2] ?? 7123), process.argv[3]);
   console.log(`Install this address in the app:\n${address}`);
 }

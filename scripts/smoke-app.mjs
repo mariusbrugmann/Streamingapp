@@ -1,15 +1,15 @@
 // Works the real app on Windows the way a person would, and fails when something is off.
 //
-//   node scripts/smoke-app.mjs path\to\streamingapp.exe folder-for-screenshots
+//   node scripts/smoke-app.mjs path\to\streamingapp.exe folder-for-screenshots path\to\seed.exe
 
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
-import { KEY, SECONDS, startAddon } from "./test-addon.mjs";
+import { KEY, SECONDS, TORRENT_NAME, startAddon } from "./test-addon.mjs";
 
-const [app, out] = process.argv.slice(2).map((path) => resolve(path));
+const [app, out, seed] = process.argv.slice(2).map((path) => resolve(path));
 const exe = basename(app);
 const PORT = 9222;
 const IDENTIFIER = "io.github.mariusbrugmann.streamingapp";
@@ -17,6 +17,7 @@ const FOLDERS = [process.env.APPDATA, process.env.LOCALAPPDATA].map((f) => join(
 const trace = join(out, "trace.txt");
 const ready = expect.configure({ timeout: 10_000 });
 
+if (!seed) throw new Error("Name the app, a folder and the seeder.");
 mkdirSync(out, { recursive: true });
 if (FOLDERS.some((folder) => existsSync(folder))) {
   throw new Error("This computer already has data of the app, and this test would change it.");
@@ -160,28 +161,50 @@ async function chooseSubtitles(page, name) {
 }
 
 const home = (page) => page.getByRole("link", { name: "Home" }).click();
-const openFilm = async (page) => {
+const openFilm = async (page, name = /^Test film/) => {
   await home(page);
-  await page.getByRole("link", { name: /^Test film/ }).first().click({ timeout: 10_000 });
+  await page.getByRole("link", { name }).first().click({ timeout: 10_000 });
   await ready(button(page, /^(Play|Resume from)/)).toBeEnabled();
 };
 
-/** Files of the app that contain the private part of the addon's address. */
+const files = (folder) => readdirSync(folder, { recursive: true, withFileTypes: true })
+  .filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+
+/** Files of the app that say which addon or torrent was used. */
 function leaks() {
-  const forms = [Buffer.from(KEY), Buffer.from(KEY, "utf16le")];
-  const found = [];
-  for (const folder of FOLDERS) {
-    const files = readdirSync(folder, { recursive: true, withFileTypes: true });
-    for (const file of files.filter((f) => f.isFile())) {
-      const path = join(file.parentPath, file.name);
-      const text = readFileSync(path);
-      if (forms.some((form) => text.includes(form))) found.push(path);
-    }
-  }
-  return found;
+  const { infoHash, tracker } = addon.torrent;
+  const forms = [KEY, infoHash, infoHash.toUpperCase(), new URL(tracker).host, TORRENT_NAME]
+    .flatMap((text) => [Buffer.from(text), Buffer.from(text, "utf16le")]);
+  forms.push(Buffer.from(infoHash, "hex"));
+  return [trace, ...FOLDERS.flatMap(files)].filter((path) => {
+    const text = readFileSync(path);
+    return path.includes(TORRENT_NAME) || forms.some((form) => text.includes(form));
+  });
 }
 
-const addon = await startAddon();
+/** What the app keeps of torrents. */
+const parts = () => {
+  const folder = FOLDERS.map((f) => join(f, "cache", "torrents")).find((f) => existsSync(f));
+  return folder ? files(folder).filter((path) => /^\d+-\d+$/.test(basename(path))) : [];
+};
+
+/** Waits for a report of the seeder that was made after now. */
+async function uploaded() {
+  await sleep(1200);
+  return addon.torrent.uploaded;
+}
+
+/** Playing, and not only waiting for more. */
+async function moves(page, timeout) {
+  await wake(page);
+  const from = await position(page);
+  await expect.poll(async () => {
+    await wake(page);
+    return position(page);
+  }, { timeout }).toBeGreaterThan(from + 1);
+}
+
+const addon = await startAddon(7123, seed);
 try {
   let page = await launch();
 
@@ -431,6 +454,79 @@ try {
     await close();
   }, { goOn: true });
 
+  const dialog = () => page.getByRole("dialog", { name: "Torrents work differently" });
+  await step("asks before the first torrent", async () => {
+    addon.offersShort = false;
+    page = await launch();
+    await openFilm(page, /^Shared film/);
+    await button(page, "Play").click();
+    await ready(dialog()).toBeVisible();
+    await ready(button(dialog(), "Keep torrents off")).toBeFocused();
+    look("torrent-notice");
+    await sleep(3000);
+    expect(addon.torrent.asked).toBe(0);
+    expect(parts()).toEqual([]);
+  });
+
+  await step("plays and seeks a torrent", async () => {
+    const pressed = Date.now();
+    await button(dialog(), "Use torrents").click();
+    await page.waitForSelector("html.video", { state: "attached", timeout: 20_000 });
+    console.log(`picture after ${Date.now() - pressed} ms`);
+    await moves(page, 5000);
+    await button(page, "Sources").click();
+    await ready(page.getByText(/^1 peer, .* down, .* up$/)).toBeVisible();
+    look("torrent");
+    await button(page, "Close").click();
+    await seek(page, 150);
+    const jumped = Date.now();
+    await moves(page, 20_000);
+    console.log(`goes on ${Date.now() - jumped} ms after the jump`);
+    expect(await position(page)).toBeGreaterThan(148);
+    look("torrent-later");
+  });
+
+  await step("opens no port to other computers", async () => {
+    const list = powershell("-Command",
+      `Get-NetTCPConnection -State Listen -OwningProcess ${child.pid} | ForEach-Object LocalAddress`);
+    // It has one for the player, or the question was wrong.
+    expect(new Set(list.trim().split(/\s+/))).toEqual(new Set(["127.0.0.1"]));
+  });
+
+  await step("stops uploading when playback stops", async () => {
+    // Back to what is not there yet, so that there is something to stop.
+    await seek(page, 80);
+    const before = await uploaded();
+    const during = await uploaded();
+    await page.keyboard.press("Escape");
+    await ready(button(page, /^(Play|Resume from)/)).toBeVisible();
+    const stopped = await uploaded();
+    await sleep(3000);
+    const after = await uploaded();
+    console.log(`uploaded: ${[before, during, stopped, after].join(", ")}`);
+    expect(during).toBeGreaterThan(before);
+    expect(after).toBe(stopped);
+  });
+
+  await step("closes within 2 s during a torrent", async () => {
+    await button(page, /^(Play|Resume from)/).click();
+    await page.waitForSelector("html.video", { state: "attached", timeout: 20_000 });
+    await expect(dialog()).toHaveCount(0);
+    await close();
+    expect(parts()).not.toEqual([]);
+  });
+
+  await step("remembers the answer and deletes old data after a restart", async () => {
+    page = await launch();
+    await ready.poll(parts).toEqual([]);
+    await openFilm(page, /^Shared film/);
+    await button(page, /^(Play|Resume from)/).click();
+    await page.waitForSelector("html.video", { state: "attached", timeout: 20_000 });
+    await expect(dialog()).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await close();
+  });
+
   await step("opens fully on the screen", async () => {
     page = await launch();
     look("whole-window");
@@ -446,7 +542,7 @@ try {
     expect(box.bottom).toBeLessThanOrEqual(box.height);
   }, { goOn: true });
 
-  await step("stores no readable address of an addon, video, subtitle or poster", async () => {
+  await step("stores no readable address of an addon, video, subtitle, poster or torrent", async () => {
     await sleep(2000);
     expect(leaks()).toEqual([]);
   });
