@@ -6,10 +6,10 @@ use std::{
     pin::{Pin, pin},
     sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use librqbit::{ManagedTorrent, Session};
+use librqbit::{AddTorrent, AddTorrentOptions, ManagedTorrent, Session};
 use media_core::player::TorrentActivity;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt},
@@ -18,7 +18,7 @@ use tokio::{
 };
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::{lock, parts::Parts};
+use crate::{add_options, lock, parts::Parts};
 
 const HOLD_AGAIN: Duration = Duration::from_secs(2);
 
@@ -27,7 +27,15 @@ pub struct Torrent {
     /// Empty while the torrent is being started afresh.
     live: watch::Sender<Option<Arc<Live>>>,
     files: Vec<(PathBuf, u64)>,
-    users: Mutex<usize>,
+    trackers: Vec<String>,
+    /// Locked before `live` whenever both are needed.
+    usage: Mutex<Usage>,
+    restarting: tokio::sync::Mutex<()>,
+}
+
+struct Usage {
+    users: usize,
+    last: Instant,
 }
 
 /// The library's side of it, with the place where its data is.
@@ -41,6 +49,7 @@ impl Torrent {
         session: Arc<Session>,
         handle: Arc<ManagedTorrent>,
         parts: Parts,
+        trackers: Vec<String>,
     ) -> anyhow::Result<Arc<Torrent>> {
         let files = handle.with_metadata(|metadata| {
             let files = metadata.file_infos.iter();
@@ -52,7 +61,12 @@ impl Torrent {
             session,
             live: watch::Sender::new(Some(Arc::new(Live { handle, parts }))),
             files,
-            users: Mutex::new(0),
+            trackers,
+            usage: Mutex::new(Usage {
+                users: 0,
+                last: Instant::now(),
+            }),
+            restarting: Default::default(),
         }))
     }
 
@@ -75,11 +89,98 @@ impl Torrent {
         }
     }
 
+    /// In bytes.
+    pub fn used(&self) -> u64 {
+        self.live.borrow().as_ref().map_or(0, |l| l.parts.used())
+    }
+
+    /// Whether something could not be written.
+    pub fn has_failed(&self) -> bool {
+        let live = self.live.borrow();
+        live.as_ref()
+            .is_some_and(|l| l.parts.failed().is_cancelled())
+    }
+
+    /// When it was last used, unless it is used now.
+    pub fn unused_since(&self) -> Option<Instant> {
+        let usage = lock(&self.usage);
+        (usage.users == 0).then_some(usage.last)
+    }
+
+    /// Deletes the data and starts again with the same people. Whoever is reading goes on.
+    pub async fn restart(self: &Arc<Self>, parts: Parts) {
+        let torrent = self.clone();
+        // On its own, because stopping halfway would leave nothing to go on with.
+        let _ = tokio::spawn(async move { torrent.start_again(parts).await }).await;
+    }
+
+    async fn start_again(&self, parts: Parts) {
+        let _one_at_a_time = self.restarting.lock().await;
+        let Some(old) = self.live.borrow().clone() else {
+            return;
+        };
+        let people = old.handle.live().map(|live| {
+            let peers = live.per_peer_stats_snapshot(Default::default()).peers;
+            peers.keys().filter_map(|peer| peer.parse().ok()).collect()
+        });
+        self.live.send_replace(None);
+        self.remove(&old).await;
+        let added = match old.handle.with_metadata(|m| m.torrent_bytes.clone()) {
+            Ok(torrent) => {
+                let options = AddTorrentOptions {
+                    initial_peers: people,
+                    trackers: Some(self.trackers.clone()),
+                    ..add_options(&parts)
+                };
+                let torrent = AddTorrent::from_bytes(torrent);
+                self.session.add_torrent(torrent, Some(options)).await
+            }
+            Err(e) => Err(e),
+        };
+        let handle = added.ok().and_then(|added| added.into_handle());
+        // Readers must not wait for something that does not come.
+        let handle = handle.unwrap_or_else(|| {
+            parts.failed().cancel();
+            old.handle.clone()
+        });
+        let usage = lock(&self.usage);
+        if usage.users == 0 {
+            at_once(self.session.pause(&handle));
+        }
+        self.live
+            .send_replace(Some(Arc::new(Live { handle, parts })));
+    }
+
+    /// Ends it and deletes its data. Nobody may use it any more.
+    pub async fn delete(self: Arc<Self>) {
+        let deleting = tokio::spawn(async move {
+            let _one_at_a_time = self.restarting.lock().await;
+            let live = self.live.borrow().clone();
+            if let Some(live) = live {
+                self.remove(&live).await;
+            }
+        });
+        let _ = deleting.await;
+    }
+
+    async fn remove(&self, live: &Live) {
+        let hash = live.handle.info_hash();
+        let _ = self.session.delete(hash.into(), false).await;
+        live.parts.delete();
+    }
+
+    /// Ends the traffic for good.
+    pub fn stop(&self) {
+        if let Some(live) = &*self.live.borrow() {
+            at_once(self.session.pause(&live.handle));
+        }
+    }
+
     /// Starts the traffic if nobody used it.
     pub fn lease(self: &Arc<Self>) -> Lease {
-        let mut users = lock(&self.users);
-        *users += 1;
-        if *users == 1
+        let mut usage = lock(&self.usage);
+        usage.users += 1;
+        if usage.users == 1
             && let Some(live) = &*self.live.borrow()
             && live.handle.is_paused()
         {
@@ -101,9 +202,10 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let torrent = &self.0;
-        let mut users = lock(&torrent.users);
-        *users -= 1;
-        if *users == 0
+        let mut usage = lock(&torrent.usage);
+        usage.users -= 1;
+        usage.last = Instant::now();
+        if usage.users == 0
             && let Some(live) = &*torrent.live.borrow()
         {
             at_once(torrent.session.pause(&live.handle));

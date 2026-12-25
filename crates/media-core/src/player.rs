@@ -217,6 +217,8 @@ pub enum FailReason {
     ConnectionLost,
     #[error("The torrent could not be opened.")]
     TorrentUnavailable,
+    #[error("There is not enough free disk space for this torrent.")]
+    DiskFull,
     #[error("This source could not be played.")]
     Unknown,
 }

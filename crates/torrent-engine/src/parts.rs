@@ -127,7 +127,8 @@ fn split(offset: u64, len: usize) -> impl Iterator<Item = (u64, u64, usize)> {
 
 impl TorrentStorage for Parts {
     fn init(&mut self, _: &ManagedTorrentShared, _: &TorrentMetadata) -> anyhow::Result<()> {
-        Ok(std::fs::create_dir_all(&self.0.folder)?)
+        let created = std::fs::create_dir_all(&self.0.folder);
+        Ok(created.inspect_err(|_| self.0.failed.cancel())?)
     }
 
     fn pread_exact(&self, file: usize, offset: u64, mut buf: &mut [u8]) -> anyhow::Result<()> {

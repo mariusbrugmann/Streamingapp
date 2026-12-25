@@ -5,6 +5,7 @@
 mod common;
 
 use std::{
+    num::NonZeroU32,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
@@ -33,13 +34,17 @@ struct Setup {
     dir: TempDir,
 }
 
+fn limit(disk_megabytes: usize) -> Limits {
+    Limits {
+        upload: None,
+        disk_bytes: (disk_megabytes * MB) as u64,
+    }
+}
+
 fn options(folder: PathBuf) -> Options {
     Options {
         folder,
-        limits: Limits {
-            upload: None,
-            disk_bytes: 10 << 30,
-        },
+        limits: limit(10 << 10),
         public_network: false,
         idle_after: Duration::from_secs(600),
     }
@@ -380,4 +385,219 @@ async fn a_jump_does_not_wait_for_sleeping_peers() {
         sleep(Duration::from_millis(1200)).await;
     }
     assert!(slowest < Duration::from_secs(1), "{slowest:?}");
+}
+
+/// How much space the files take, in bytes.
+fn size_of(folder: &Path) -> u64 {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .map(|entry| match entry.metadata() {
+            Ok(m) if m.is_dir() => size_of(&entry.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// Reads everything from `at` on, and returns the most space that was used on the way.
+async fn read_and_watch(opened: &Opened, film: &[u8], mut at: usize, stored: &Path) -> u64 {
+    let mut response = get(opened, Some(&format!("bytes={at}-"))).await;
+    let mut most = 0;
+    let mut looked = Instant::now();
+    while let Some(piece) = within(10, response.chunk()).await.unwrap() {
+        assert!(piece == film[at..at + piece.len()], "wrong bytes at {at}");
+        at += piece.len();
+        if looked.elapsed() > Duration::from_millis(20) {
+            most = most.max(size_of(stored));
+            looked = Instant::now();
+        }
+    }
+    assert_eq!(at, film.len());
+    most
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plays_a_film_larger_than_the_limit() {
+    let big = film(300);
+    let setup = setup(&[("film.mkv", &big)]).await;
+    setup.engine.set_limits(limit(96));
+    let opened = setup.open().await;
+    let most = read_and_watch(&opened, &big, 0, &setup.stored()).await;
+    assert!(most > 40 * MB as u64, "{most}");
+    // A part or two can be added before the oldest are gone.
+    assert!(most <= 144 * MB as u64, "{most}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drops_the_oldest_other_torrent_first() {
+    let big = film(120);
+    let first = setup(&[("film.mkv", &big)]).await;
+    let mut seeders = Vec::new();
+    let mut requests = vec![first.request()];
+    for n in 0..2 {
+        let shared = first.dir.path().join(format!("other{n}"));
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::write(shared.join(format!("{n}.mkv")), &FILM[..]).unwrap();
+        let seeder = Seeder::start(&shared).await;
+        requests.push(TorrentRequest {
+            info_hash: seeder.info_hash.clone(),
+            trackers: vec![seeder.tracker.clone()],
+            ..first.request()
+        });
+        seeders.push(seeder);
+    }
+    // Each of the small ones takes three parts, 48 MB, and the big one 128 MB.
+    first.engine.set_limits(limit(200));
+    for request in &requests[1..] {
+        let opened = first.engine.open(request).await.unwrap();
+        bytes(&opened, "bytes=0-").await;
+    }
+    let folders = || std::fs::read_dir(first.stored()).unwrap().count();
+    assert_eq!(folders(), 2);
+    let opened = first.engine.open(&requests[0]).await.unwrap();
+    bytes(&opened, "bytes=0-").await;
+    eventually("the oldest is still there", || folders() == 2).await;
+    // The newer one was kept: it still plays with nobody to fetch it from.
+    seeders[1].stop().await;
+    let again = within(5, first.engine.open(&requests[2])).await.unwrap();
+    assert!(bytes(&again, "bytes=0-99").await == FILM[..100]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lower_limit_applies_at_once() {
+    let setup = film_setup().await;
+    let opened = setup.open().await;
+    bytes(&opened, "bytes=0-").await;
+    drop(opened);
+    assert!(setup.engine.disk_used() >= 48 * MB as u64);
+    setup.engine.set_limits(limit(20));
+    eventually("nothing was deleted", || size_of(&setup.stored()) == 0).await;
+    assert_eq!(setup.engine.disk_used(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keeps_to_the_upload_limit() {
+    let setup = film_setup().await;
+    let opened = setup.open().await;
+    bytes(&opened, "bytes=0-").await;
+    setup.engine.set_limits(Limits {
+        upload: NonZeroU32::new(2_000_000),
+        ..limit(1000)
+    });
+    setup.seeder.stop().await;
+    let other = setup.dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let other = setup.seeder.another(&other).await;
+    let got = || other.stats().progress_bytes;
+    let started = Instant::now();
+    while got() == 0 {
+        assert!(started.elapsed() < Duration::from_secs(30), "nothing came");
+        sleep(Duration::from_millis(50)).await;
+    }
+    let before = got();
+    sleep(Duration::from_secs(3)).await;
+    let rate = (got() - before) / 3;
+    assert!((500_000..3_000_000).contains(&rate), "{rate}");
+    assert!(opened.activity().upload_bps > 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clearing_does_not_interrupt() {
+    let big = film(120);
+    let setup = setup(&[("film.mkv", &big)]).await;
+    let opened = setup.open().await;
+    let mut response = get(&opened, None).await;
+    let mut all = Vec::new();
+    let mut cleared = false;
+    while let Some(piece) = within(10, response.chunk()).await.unwrap() {
+        all.extend_from_slice(&piece);
+        if all.len() > 50 * MB && !cleared {
+            cleared = true;
+            within(5, setup.engine.clear()).await;
+            assert!(!setup.stored().join("1").exists());
+        }
+    }
+    assert!(all == big);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_disk_has_a_reason() {
+    let setup = film_setup().await;
+    let opened = setup.open().await;
+    let mut response = get(&opened, None).await;
+    within(10, response.chunk()).await.unwrap();
+    // From now on nothing can be written.
+    std::fs::remove_dir_all(setup.stored().join("1")).unwrap();
+    std::fs::write(setup.stored().join("1"), "").unwrap();
+    let ended = async { while let Ok(Some(_)) = response.chunk().await {} };
+    within(10, ended).await;
+    drop(opened);
+    // Opening it again starts afresh, which works once there is room.
+    let opened = setup.open().await;
+    assert!(bytes(&opened, "bytes=0-99").await == FILM[..100]);
+    drop(opened);
+
+    std::fs::remove_dir_all(setup.stored()).unwrap();
+    std::fs::write(setup.stored(), "").unwrap();
+    setup.engine.clear().await;
+    let result = within(10, setup.engine.open(&setup.request())).await;
+    assert_eq!(result.err(), Some(FailReason::DiskFull));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn old_data_is_deleted_at_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let stored = dir.path().join("torrents");
+    std::fs::create_dir_all(stored.join("7")).unwrap();
+    std::fs::write(stored.join("7/0-0"), "old").unwrap();
+    std::fs::write(dir.path().join("other.txt"), "mine").unwrap();
+    let _engine = TorrentEngine::new(options(stored.clone()));
+    assert_eq!(files_in(dir.path()), ["other.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaves_the_network_when_idle() {
+    let mut setup = film_setup().await;
+    setup.engine = TorrentEngine::new(Options {
+        idle_after: Duration::from_millis(300),
+        ..options(setup.stored())
+    });
+    let opened = setup.open().await;
+    bytes(&opened, "bytes=0-").await;
+    sleep(Duration::from_millis(600)).await;
+    assert!(setup.engine.is_running());
+    drop(opened);
+    eventually("still running", || !setup.engine.is_running()).await;
+    eventually("data is left", || size_of(&setup.stored()) == 0).await;
+    let opened = setup.open().await;
+    assert!(bytes(&opened, "bytes=0-99").await == FILM[..100]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutting_down_is_quick() {
+    let setup = film_setup().await;
+    let opened = setup.open().await;
+    setup.seeder.limit(Some(4_000_000));
+    let mut response = get(&opened, Some("bytes=20000000-")).await;
+    within(10, response.chunk()).await.unwrap();
+    let unknown = TorrentRequest {
+        info_hash: "a".repeat(40),
+        ..setup.request()
+    };
+    let engine = setup.engine.clone();
+    let search = tokio::spawn(async move { engine.open(&unknown).await.map(|_| ()) });
+    sleep(Duration::from_millis(300)).await;
+
+    let started = Instant::now();
+    setup.engine.shut_down();
+    assert!(started.elapsed() < Duration::from_millis(100));
+    assert!(within(1, search).await.unwrap().is_err());
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(setup.seeder.peers(), 0);
+    let (before, asked) = (setup.seeder.uploaded(), setup.seeder.asked());
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(setup.seeder.uploaded(), before);
+    assert_eq!(setup.seeder.asked(), asked);
+    let refused = within(1, setup.engine.open(&setup.request())).await;
+    assert_eq!(refused.err(), Some(FailReason::TorrentUnavailable));
 }
