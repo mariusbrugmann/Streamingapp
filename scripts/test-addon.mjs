@@ -285,8 +285,10 @@ export async function startAddon(port = 7123, seed) {
     }
     const video = videos[inside.replace(/^\/video\//, "")];
     if (video) {
-      // Otherwise the app may find a longer version working first, and never try the short one.
-      if (addon.offersShort && !inside.endsWith("short.mkv")) await sleep(400);
+      // The test of any other link takes longer than Play waits for a better one. Otherwise the app
+      // may find a longer version working first, and never try the short one.
+      const tests = request.headers.range === "bytes=0-1024";
+      if (addon.offersShort && tests && !inside.endsWith("short.mkv")) await sleep(1700);
       return sendVideo(request, response, video);
     }
     if (inside === "/poster.png") {

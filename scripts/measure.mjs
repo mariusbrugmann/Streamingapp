@@ -38,6 +38,20 @@ const watchFor = (page, text) => page.evaluate((wanted) => {
   watcher.observe(document.body, { childList: true, subtree: true, characterData: true });
 }, text);
 
+/** Notes when the button is let go, when the page lets the video through, and when that is drawn. */
+const watchPlay = (page) => page.evaluate(() => {
+  const times = (window.playTimes = {});
+  addEventListener("pointerup", () => (times.up = performance.now()), { once: true, capture: true });
+  const root = document.documentElement;
+  const watcher = new MutationObserver(() => {
+    if (!root.classList.contains("video")) return;
+    watcher.disconnect();
+    times.open = performance.now();
+    requestAnimationFrame(() => requestAnimationFrame(() => (times.drawn = performance.now())));
+  });
+  watcher.observe(root, { attributes: true, attributeFilter: ["class"] });
+});
+
 /** Plays film number `n`, and says how long each part took. */
 async function start(page, addon, n) {
   const id = `timed${String(n).padStart(2, "0")}`;
@@ -96,7 +110,7 @@ export async function comparisonAgrees(page, program, out) {
     await installAddon(page, link().trim(), "Start times");
     compare.stdin.write("This app\n1.0\n");
 
-    const own = [];
+    const [own, opened, drew] = [[], [], []];
     const counted = () => said.filter((line) => / of 30: /.test(line)).length;
     for (let n = 1; n <= 30; n++) {
       await goTo(page, `/title/movie/start${String(n).padStart(2, "0")}`);
@@ -109,10 +123,14 @@ export async function comparisonAgrees(page, program, out) {
           y: Math.round((screenY + top + height / 2) * devicePixelRatio),
         };
       });
+      await watchPlay(page);
       mouse.stdin.write(`${x} ${y}\n`);
       await picture(page);
       await ready.poll(counted).toBe(n);
       own.push((await timing(page)).firstFrameMs);
+      const { up, open, drawn } = await page.evaluate(() => window.playTimes);
+      opened.push(Math.round(open - up));
+      drew.push(Math.round(drawn - up));
       await page.keyboard.press("Escape");
     }
     compare.stdin.write("\n\n");
@@ -122,6 +140,7 @@ export async function comparisonAgrees(page, program, out) {
     mkdirSync(out, { recursive: true });
     copyFileSync(join(program, "../comparison.txt"), join(out, "comparison.txt"));
     const seen = Number(/median (\d+) ms/.exec(text)[1]);
+    console.log(`MEASURED until the page lets it through: median ${within(opened, 50)} ms, is drawn: ${within(drew, 50)} ms`);
     console.log(`MEASURED by the app itself: median ${within(own, 50)} ms, from outside: ${seen} ms`);
     expect(Math.abs(seen - within(own, 50))).toBeLessThanOrEqual(60);
   } catch (error) {
