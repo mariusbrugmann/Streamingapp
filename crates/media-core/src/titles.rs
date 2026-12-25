@@ -51,14 +51,13 @@ impl TitleIndex {
         TitleIndex { db, secrets }
     }
 
-    /// Says how many of the titles were not in this list before. Does nothing if the addon was
-    /// removed in the meantime.
+    /// Does nothing if the addon was removed in the meantime.
     pub fn save(
         &self,
         list: &ListKey,
         items: &[MetaPreview],
         now: i64,
-    ) -> Result<usize, DatabaseError> {
+    ) -> Result<(), DatabaseError> {
         // The address can hold a private key. Without a poster the title is still useful.
         let seal = |address: &String| self.secrets.seal(address.as_bytes()).ok();
         let items: Vec<_> = items
@@ -77,18 +76,9 @@ impl TitleIndex {
             .prepare_cached("SELECT 1 FROM addons WHERE install_id = ?")?
             .exists([install_id])?;
         if !is_installed {
-            return Ok(0);
+            return Ok(());
         }
-        let mut new = 0;
         for (item, poster) in items {
-            let known = tx
-                .prepare_cached(
-                    "SELECT 1 FROM list_titles
-                     WHERE install_id = ? AND list_kind = ? AND catalog_id = ? AND kind = ?
-                         AND meta_id = ?",
-                )?
-                .exists([install_id, list_kind, catalog_id, &item.kind, &item.id])?;
-            new += usize::from(!known);
             let details = Details {
                 rating: item.imdb_rating.as_deref().map(|text| cut(text, 20)),
                 genres: item
@@ -128,8 +118,7 @@ impl TitleIndex {
                 now,
             ])?;
         }
-        tx.commit()?;
-        Ok(new)
+        Ok(tx.commit()?)
     }
 
     /// Titles in which every word of the text begins a word of the name, best first. A year may
@@ -194,13 +183,13 @@ impl TitleIndex {
         Ok(titles.collect::<Result<_, _>>()?)
     }
 
-    /// What the lists say about a title, the latest first.
+    /// What the latest list with this title says about it, and the addon the list is from.
     pub fn find(
         &self,
         kind: &str,
         id: &str,
         addons: &[String],
-    ) -> Result<Option<MetaPreview>, DatabaseError> {
+    ) -> Result<Option<(String, MetaPreview)>, DatabaseError> {
         let db = self.db.lock();
         let addons = serde_json::to_string(addons).unwrap_or_else(|_| "[]".into());
         let mut query = db.prepare_cached(
@@ -208,7 +197,9 @@ impl TitleIndex {
              WHERE kind = ?1 AND meta_id = ?2 AND install_id IN (SELECT value FROM json_each(?3))
              ORDER BY seen_at DESC, id LIMIT 1",
         )?;
-        let found = query.query_row([kind, id, &addons], |row| self.read(row));
+        let found = query.query_row([kind, id, &addons], |row| {
+            Ok((row.get("install_id")?, self.read(row)?))
+        });
         Ok(found.optional()?)
     }
 
@@ -370,8 +361,8 @@ mod tests {
 
     impl Setup {
         fn with(self, texts: &[&str]) -> Setup {
-            let new = self.index.save(&list("a", "top"), &films(texts), 100);
-            assert_eq!(new.unwrap(), texts.len());
+            let key = list("a", "top");
+            self.index.save(&key, &films(texts), 100).unwrap();
             self
         }
 
@@ -409,12 +400,10 @@ mod tests {
     fn what_was_saved_comes_back() {
         let s = setup().with(&["The Secret Garden (1993)"]);
         let want = film("The Secret Garden (1993)");
-        assert_eq!(
-            s.index.search("garden", &both(), 9).unwrap(),
-            [want.clone()]
-        );
+        let found = s.index.search("garden", &both(), 9).unwrap();
+        assert_eq!(found, std::slice::from_ref(&want));
         let find = |kind, id| s.index.find(kind, id, &both()).unwrap();
-        assert_eq!(find("movie", &want.id), Some(want.clone()));
+        assert_eq!(find("movie", &want.id), Some(("a".into(), want.clone())));
         assert_eq!(find("series", &want.id), None);
         assert_eq!(find("movie", "x"), None);
     }
@@ -500,9 +489,6 @@ mod tests {
             .save(&list("a", "new"), &films(&["Abd"]), 200)
             .unwrap();
         assert_eq!(s.ids("ab"), ["Ab", "Abc", "Abd"]);
-        // The same title again is not new.
-        let again = s.index.save(&list("a", "top"), &films(&["Ab", "New"]), 200);
-        assert_eq!(again.unwrap(), 1);
         // A new name replaces the old one.
         let mut renamed = film("Ab");
         renamed.name = "Zoo".into();
@@ -551,7 +537,8 @@ mod tests {
         assert_eq!((s.count("list_titles"), s.count("list_reads")), (0, 0));
         s.check();
         // What arrives late is not saved.
-        assert_eq!(s.index.save(&key, &films(&["PRIVATENAME"]), 2).unwrap(), 0);
+        s.index.save(&key, &films(&["PRIVATENAME"]), 2).unwrap();
+        assert_eq!(s.count("list_titles"), 0);
         s.index.finish_reading(&key, 2).unwrap();
         assert_eq!(s.index.last_read(&key).unwrap(), None);
         let data = fs::read(s.dir.path().join("app.db")).unwrap();

@@ -1,8 +1,8 @@
 import type {
-  RecentStart, Settings, AddonItem, AddonStatus, CatalogInfo, LoadStatus, Meta, MissingItem, MetaPreview, PlayerPhase, PlayerSnapshot,
+  RecentStart, Settings, AddonItem, AddonStatus, CatalogInfo, ListsState, LoadStatus, Meta, MissingItem, MetaPreview, PlayerPhase, PlayerSnapshot,
   Filters, StreamItem, StreamPhase, TorrentSettings, TorrentState, Track,
 } from "../generated/api.ts";
-import { ADDONS, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
+import { ADDONS, ALL_TITLES, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
 import type { Saved } from "./shelf.ts";
 
 /** What one catalog answers. Without an outcome it never does. */
@@ -45,7 +45,14 @@ export type Scenario = {
   /** How Discover's list answers. */
   discover?: "endless" | "never" | "stuckOnMore" | "empty" | "error" | "ends";
   /** An `error` goes away when tried again; `gone` does not. */
-  meta?: "never" | "error" | "gone";
+  meta?: "never" | "error" | "gone" | "fromList";
+  /** What the app has read of the addons' lists. Otherwise everything. */
+  lists?: {
+    titles: MetaPreview[];
+    state?: ListsState;
+    later?: { afterMs: number; titles: MetaPreview[] };
+    answersAfterMs?: (text: string) => number;
+  };
   /** The title's own text, when it matters. */
   title?: MetaPreview;
   /** Trailers, and pages about the title. */
@@ -249,8 +256,24 @@ const all = {
 
   "search-before": { about: "Nothing typed yet", route: "/search" },
   "search-no-addon": {
-    about: "No addon can search", route: SEARCH, catalogs: [], plans: [],
+    about: "No addon has lists or can search", route: SEARCH, catalogs: [], plans: [],
+    lists: { titles: [], state: "empty" },
     rows: { page: "search", statuses: [] },
+  },
+  "search-lists-only": {
+    about: "Titles from the lists, and no addon that searches", route: SEARCH, catalogs: [],
+    plans: [], rows: { page: "search", statuses: [] },
+  },
+  "search-reading": {
+    about: "The lists are being read for the first time", route: SEARCH,
+    plans: [empty, empty, empty, empty],
+    lists: {
+      titles: titles(0, 12), state: "reading", later: { afterMs: 2000, titles: ALL_TITLES },
+    },
+  },
+  "search-slow-answer": {
+    about: "The first answer comes after the second", route: "/",
+    lists: { titles: ALL_TITLES, answersAfterMs: (text) => (text === "sm" ? 600 : 5) },
   },
   "search-partial": {
     about: "Some results, others on the way", route: SEARCH,
@@ -258,7 +281,7 @@ const all = {
     rows: { page: "search", statuses: ["ready", "loading", "empty", "loading"] },
   },
   "search-none": {
-    about: "Nothing found", route: SEARCH, plans: [empty, empty, empty, empty],
+    about: "Nothing found", route: SEARCH, lists: { titles: [] }, plans: [empty, empty, empty, empty],
     rows: { page: "search", statuses: ["empty", "empty", "empty", "empty"] },
   },
   "search-some-failed": {
@@ -267,12 +290,17 @@ const all = {
     rows: { page: "search", statuses: ["ready", "error", "empty", "empty"] },
   },
   "search-all-failed": {
-    about: "Every addon failed", route: SEARCH, plans: [failed, failed, failed, failed],
+    about: "Every addon failed", route: SEARCH, lists: { titles: [] },
+    plans: [failed, failed, failed, failed],
     rows: { page: "search", statuses: ["error", "error", "error", "error"] },
   },
 
   detail: {
     about: "A film, ready to play", route: MOVIE,
+    sources: { phase: "complete", addons: ["done", "done"] },
+  },
+  "detail-from-list": {
+    about: "A film that only a list knows", route: MOVIE, meta: "fromList",
     sources: { phase: "complete", addons: ["done", "done"] },
   },
   "detail-series": {

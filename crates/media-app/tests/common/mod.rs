@@ -15,7 +15,8 @@ use std::{
 
 use async_trait::async_trait;
 use media_app::{
-    App, LinkError, LinkRegistration, NewVersion, Services, TorrentControl, UpdateError, Updates,
+    App, LinkError, LinkRegistration, NewVersion, ReadingPace, Services, TorrentControl,
+    UpdateError, Updates,
     api::{About, AddonItem, AppError, AppEvent, AppSnapshot, Command, Reply},
 };
 use media_core::{
@@ -286,7 +287,16 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
     rig_with(dir, Arc::default())
 }
 
+/// Leaves the lists of addons alone, so that a test sees only its own requests.
 pub fn rig_with(dir: Arc<TempDir>, updates: Arc<FakeUpdates>) -> Rig {
+    let never = ReadingPace {
+        first: Duration::from_secs(3600),
+        ..ReadingPace::default()
+    };
+    rig_reading(dir, updates, never)
+}
+
+pub fn rig_reading(dir: Arc<TempDir>, updates: Arc<FakeUpdates>, reading: ReadingPace) -> Rig {
     let (player_events, player_events_out) = mpsc::unbounded_channel();
     let player = Arc::new(FakePlayer::default());
     let torrents = Arc::new(FakeTorrents::default());
@@ -297,6 +307,7 @@ pub fn rig_with(dir: Arc<TempDir>, updates: Arc<FakeUpdates>) -> Rig {
     let events = Arc::new(Mutex::new(Vec::new()));
     std::fs::create_dir_all(dir.path().join("downloads")).unwrap();
     let services = Services {
+        reading,
         database: Database::open(&Path::new(dir.path()).join("app.db")).unwrap(),
         secrets: Arc::new(FakeBox),
         player: player.clone(),

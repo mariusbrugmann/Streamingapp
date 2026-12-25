@@ -2,10 +2,10 @@ import type { Transport } from "../client.ts";
 import type {
   AddonItem, AddonTarget, AppError, AppEvent, AppSnapshot, CatalogRow, Command, ErrorCode,
   Filters, Inspection, ListedItem, MetaPreview, PlayerSnapshot, ProfileItem, Quality, Reply,
-  Settings, StreamSession, TorrentState, TorrentUse, Track, UpdateState, Warning,
+  ListsState, Settings, StreamSession, TorrentState, TorrentUse, Track, UpdateState, Warning,
 } from "../generated/api.ts";
 import { idlePlayer, newSettings, noFilters, noNetwork } from "../store.ts";
-import { ADDONS, EPISODES, SOURCES, addon, details, notices, series, title, titles } from "./data.ts";
+import { ADDONS, ALL_TITLES, EPISODES, SOURCES, addon, details, fromList, notices, series, title, titles } from "./data.ts";
 import { Shelf } from "./shelf.ts";
 import {
   CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, REOPENING, scenarios, type MockProfile, type RowPlan, type ScenarioName,
@@ -199,6 +199,32 @@ export function mockTransport(name: ScenarioName): Transport {
     setNetwork({ proxy: network.proxyHost?.startsWith("dead") ? "fails" : "works" });
   }
 
+  // The lists, as far as they were read
+
+  const readLists = scenario.lists ?? { titles: ALL_TITLES };
+  let listTitles = readLists.titles;
+  let listsState: ListsState = readLists.state ?? "ready";
+  if (readLists.later) {
+    const { afterMs, titles: all } = readLists.later;
+    void wait(afterMs).then(() => {
+      [listTitles, listsState] = [all, "ready"];
+      emit({ type: "listsChanged" });
+    });
+  }
+
+  function inLists(text: string): MetaPreview[] {
+    const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+    if (text.trim().length < 2) return [];
+    return listTitles.filter(({ name }) => {
+      const parts = name.toLowerCase().split(" ");
+      return words.every((word) => parts.some((part) => part.startsWith(word)));
+    });
+  }
+
+  let searchText = "";
+  const isShown = ({ kind, id }: MetaPreview) =>
+    inLists(searchText).some((other) => other.kind === kind && other.id === id);
+
   // Rows
 
   const current: Record<"home" | "search", string> = { home: "", search: "" };
@@ -222,8 +248,9 @@ export function mockTransport(name: ScenarioName): Transport {
   ) {
     await wait(plan.afterMs);
     if (current[page] !== requestId) return;
-    const items = plan.items ?? [];
-    const status = plan.error ? "error" : items.length ? "ready" : "empty";
+    const all = plan.items ?? [];
+    const items = page === "search" ? all.filter((item) => !isShown(item)) : all;
+    const status = plan.error ? "error" : all.length ? "ready" : "empty";
     const filled: CatalogRow = { ...row, status, items, message: plan.error ?? null };
     emit(page === "home"
       ? { type: "catalogRowChanged", requestId, row: filled }
@@ -302,6 +329,9 @@ export function mockTransport(name: ScenarioName): Transport {
       throw fail("notFound", "Details about this title were not found.", true);
     }
     noDetails = false;
+    if (scenario.meta === "fromList") {
+      return { type: "meta", meta: { ...fromList(preview(kind, id)) } };
+    }
     return { type: "meta", meta: { ...details(preview(kind, id)), ...scenario.more } };
   }
 
@@ -741,7 +771,13 @@ export function mockTransport(name: ScenarioName): Transport {
         return { type: "snapshot", snapshot: snapshot() };
       case "getHome":
         return { type: "home", rows: rows("home", command.requestId) };
+      case "searchLists":
+        await wait(readLists.answersAfterMs?.(command.text) ?? 5);
+        return {
+          type: "searchLists", result: { state: listsState, items: inLists(command.text) },
+        };
       case "search":
+        searchText = command.text;
         return {
           type: "search",
           groups: command.text.trim() ? rows("search", command.requestId) : [],

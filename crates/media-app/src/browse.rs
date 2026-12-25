@@ -26,7 +26,9 @@ use crate::{
         AppError, AppEvent, CatalogRow, ErrorCode, LoadStatus, Meta, MetaLink, MetaPreview,
         PosterShape, Reply, Trailer, Video,
     },
-    links, lock,
+    links,
+    lists::{self, Lists},
+    lock,
     text::{clean, image, is_clean},
 };
 
@@ -50,6 +52,8 @@ pub struct Browser {
 pub struct Details {
     pub meta: Arc<model::Meta>,
     pub install_id: String,
+    /// Only a list has this title.
+    pub from_list: bool,
 }
 
 /// One page of a catalog.
@@ -89,7 +93,7 @@ struct Paging {
 }
 
 impl Browser {
-    pub fn new(addons: Arc<Addons>, emit: Emit) -> Browser {
+    pub fn new(addons: Arc<Addons>, lists: Arc<Lists>, emit: Emit) -> Browser {
         let rows = |event| {
             Arc::new(Mutex::new(Rows {
                 request_id: String::new(),
@@ -101,6 +105,7 @@ impl Browser {
         Browser {
             fetcher: Arc::new(Fetcher {
                 addons,
+                lists,
                 emit,
                 running: Mutex::default(),
                 kept: Mutex::default(),
@@ -184,8 +189,11 @@ impl Browser {
                 .extra
                 .push(("skip".to_owned(), page.skip.to_string()));
         }
+        let since = self.fetcher.lists.now();
         let body = self.fetcher.get(&addon, &request).await?;
         let all = parse_catalog(&body)?;
+        let key = lists::key(install_id, catalog);
+        self.fetcher.lists.keep(key, all.clone(), since);
         let next_skip = page
             .skip
             .saturating_add(u32::try_from(all.len()).unwrap_or(u32::MAX));
@@ -218,7 +226,7 @@ impl Browser {
         details.push_front((title, found.as_ref().ok().cloned()));
         details.truncate(4);
         let found = found?;
-        let meta = Box::new(describe(&found.meta, &found.install_id));
+        let meta = Box::new(describe(&found));
         Ok(Reply::Meta { meta })
     }
 
@@ -244,10 +252,10 @@ impl Browser {
 
     async fn look_up(&self, kind: &str, id: &str) -> Result<Details, AppError> {
         let candidates = self.fetcher.addons.for_details(kind, id)?;
-        if candidates.is_empty() {
-            let message = "No installed addon has details about this title.";
-            return Err(AppError::new(ErrorCode::NotFound, message));
-        }
+        let mut message = match candidates.is_empty() {
+            true => "No installed addon has details about this title.",
+            false => "Details about this title were not found.",
+        };
         let mut failed = false;
         let request = Request::new("meta", kind, id);
         for addon in candidates {
@@ -257,18 +265,27 @@ impl Browser {
                     return Ok(Details {
                         meta: Arc::new(meta),
                         install_id: addon.install_id,
+                        from_list: false,
                     });
                 }
                 Ok(None) | Err(TransportError::Status(404)) => {}
                 Err(_) => failed = true,
             }
         }
+        if let Some((install_id, preview)) = self.fetcher.lists.find(kind, id) {
+            // Its ID is enough to ask for sources. A series needs those of its episodes.
+            if kind != "series" {
+                return Ok(Details {
+                    meta: Arc::new(preview.into()),
+                    install_id,
+                    from_list: true,
+                });
+            }
+            message = "None of your addons knows the episodes of this series.";
+        }
         Err(AppError {
             retryable: failed,
-            ..AppError::new(
-                ErrorCode::NotFound,
-                "Details about this title were not found.",
-            )
+            ..AppError::new(ErrorCode::NotFound, message)
         })
     }
 
@@ -315,7 +332,8 @@ impl Browser {
         let mut out = Vec::new();
         for source in sources {
             let kept = self.fetcher.kept(&source.addon, &source.request);
-            out.push(source.row(kept.as_ref().map(|body| Ok(body.clone()))));
+            let row = source.row(kept.as_ref().map(|body| Ok(body.clone())));
+            out.push(self.fetcher.without_shown(&source, row));
             rows.rows.insert(source.row_id.clone(), source.clone());
             if kept.is_none() {
                 self.load(slot, &mut rows, source);
@@ -328,8 +346,16 @@ impl Browser {
         let (fetcher, slot) = (self.fetcher.clone(), slot.clone());
         let request_id = rows.request_id.clone();
         rows.tasks.spawn(async move {
+            let since = fetcher.lists.now();
             let result = fetcher.get_in_turn(&source.addon, &source.request).await;
-            let row = source.row(Some(result));
+            // What a search found belongs to no list.
+            if let (Ok(body), None) = (&result, source.searched())
+                && let Ok(all) = parse_catalog(body)
+            {
+                let key = lists::key(&source.addon.install_id, &source.catalog);
+                fetcher.lists.keep(key, all, since);
+            }
+            let row = fetcher.without_shown(&source, source.row(Some(result)));
             // Checked under the lock, so nothing about a replaced request gets out.
             let rows = lock(&slot);
             if rows.request_id == request_id {
@@ -340,6 +366,12 @@ impl Browser {
 }
 
 impl Source {
+    fn searched(&self) -> Option<&str> {
+        let extra = self.request.extra.iter();
+        let mut texts = extra.filter(|(name, _)| name == "search");
+        texts.next().map(|(_, text)| text.as_str())
+    }
+
     /// Still loading without a result.
     fn row(&self, result: Option<Result<Arc<Value>, TransportError>>) -> CatalogRow {
         let result = result.map(|body| parse_catalog(&*body?));
@@ -375,6 +407,7 @@ type Key = (String, Request);
 /// Asks addons for catalogs and details and remembers the answers.
 struct Fetcher {
     addons: Arc<Addons>,
+    lists: Arc<Lists>,
     emit: Emit,
     /// Room for the row requests of each addon, so that one that hangs only holds up itself.
     running: Mutex<HashMap<String, Arc<Semaphore>>>,
@@ -382,6 +415,16 @@ struct Fetcher {
 }
 
 impl Fetcher {
+    /// Leaves out of a search what the lists already have.
+    fn without_shown(&self, source: &Source, mut row: CatalogRow) -> CatalogRow {
+        if let Some(text) = source.searched().filter(|_| !row.items.is_empty()) {
+            let shown = self.lists.shown(text);
+            row.items
+                .retain(|item| !shown.contains(&(item.kind.clone(), item.id.clone())));
+        }
+        row
+    }
+
     /// For rows, of which there can be many: only a few requests at a time.
     async fn get_in_turn(
         &self,
@@ -460,7 +503,8 @@ pub fn preview(item: &model::MetaPreview) -> MetaPreview {
     }
 }
 
-fn describe(meta: &model::Meta, install_id: &str) -> Meta {
+fn describe(details: &Details) -> Meta {
+    let meta = &details.meta;
     Meta {
         preview: preview(&meta.preview),
         background: meta.background.as_deref().and_then(image),
@@ -489,7 +533,8 @@ fn describe(meta: &model::Meta, install_id: &str) -> Meta {
             .collect(),
         videos: meta.videos.iter().map(video).collect(),
         default_video_id: meta.default_video_id.clone(),
-        source_addon_id: install_id.to_owned(),
+        source_addon_id: details.install_id.clone(),
+        from_list: details.from_list,
     }
 }
 

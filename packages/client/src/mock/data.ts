@@ -54,6 +54,11 @@ export function series(number: number): MetaPreview {
   return { ...title(number), id: `s${number}`, kind: "series" };
 }
 
+/** What the app has read of the lists. */
+export const ALL_TITLES: MetaPreview[] = [
+  ...titles(0, 60), ...Array.from({ length: 12 }, (_, n) => series(60 + n)),
+];
+
 function episode(season: number, number: number, released: string | null): Video {
   const name = `${["Arrivals", "The Long Table", "Weather Permitting", "Undertow"][number % 4]}`;
   return {
@@ -87,6 +92,15 @@ export function details(preview: MetaPreview): Meta {
     videos: preview.kind === "series" ? EPISODES : [],
     defaultVideoId: null,
     sourceAddonId: "details",
+    fromList: false,
+  };
+}
+
+/** All that is known when no addon describes a title. */
+export function fromList(preview: MetaPreview): Meta {
+  return {
+    ...details(preview), background: null, runtime: null, cast: [], directors: [], country: null,
+    language: null, videos: [], fromList: true,
   };
 }
 

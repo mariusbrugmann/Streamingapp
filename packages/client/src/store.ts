@@ -1,6 +1,6 @@
 import type {
   About, AddonItem, AppError, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, Filters,
-  LibraryItem, PlayerSnapshot, ProfileItem, Settings, StreamSession, TitleState, TorrentState,
+  LibraryItem, ListResults, PlayerSnapshot, ProfileItem, Settings, StreamSession, TitleState, TorrentState,
   UpdateState, WatchItem,
 } from "./generated/api.ts";
 
@@ -17,6 +17,10 @@ export type State = {
   player: PlayerSnapshot;
   /** Absent until the first request has been answered. */
   rows: Partial<Record<RowSet, CatalogRow[]>>;
+  /** Titles in the lists of the user's addons, and the text they were searched for. */
+  listSearch: ({ text: string } & ListResults) | null;
+  /** Changes when searching the lists again can find something else. */
+  listsVersion: number;
   sessions: Record<string, StreamSession>;
   library: LibraryItem[];
   continueWatching: WatchItem[];
@@ -71,7 +75,7 @@ const KEPT_SESSIONS = 4;
 export class Store {
   #state: State = {
     ready: false, startError: null, addons: [], catalogs: [], player: idlePlayer, rows: {}, sessions: {},
-    library: [], continueWatching: [], filters: noFilters, settings: newSettings, profiles: [],
+    listSearch: null, listsVersion: 0, library: [], continueWatching: [], filters: noFilters, settings: newSettings, profiles: [],
     about: { version: "", playerVersion: "" }, receivedLink: null, update: { type: "none" },
     torrents: noNetwork, titles: {}, fullscreen: false,
   };
@@ -108,6 +112,10 @@ export class Store {
     });
   }
 
+  takeListSearch(listSearch: State["listSearch"]) {
+    this.#set({ listSearch });
+  }
+
   failToStart(startError: AppError) {
     this.#set({ startError });
   }
@@ -120,7 +128,8 @@ export class Store {
         this.#requests = {};
         return this.#set({
           ...rest, ready: true, player: newer(this.#state.player, player),
-          rows: {}, sessions: {}, titles: {},
+          rows: {}, sessions: {}, titles: {}, listSearch: null,
+          listsVersion: this.#state.listsVersion + 1,
         });
       }
       case "addonsChanged":
@@ -131,6 +140,8 @@ export class Store {
         return this.#takeRow("home", event.requestId, event.row);
       case "searchGroupChanged":
         return this.#takeRow("search", event.requestId, event.group);
+      case "listsChanged":
+        return this.#set({ listsVersion: this.#state.listsVersion + 1 });
       case "streamSessionChanged":
         return this.takeSession(event.session);
       case "libraryChanged":

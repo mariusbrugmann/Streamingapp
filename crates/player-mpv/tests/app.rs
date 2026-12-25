@@ -7,7 +7,8 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use media_app::{
-    App, LinkError, LinkRegistration, NewVersion, Services, TorrentControl, UpdateError, Updates,
+    App, LinkError, LinkRegistration, NewVersion, ReadingPace, Services, TorrentControl,
+    UpdateError, Updates,
     api::{About, AppEvent, Command, LoadStatus, PlayerPhase, Reply},
 };
 use media_core::{
@@ -134,6 +135,7 @@ async fn search_to_first_frame() {
     })
     .unwrap();
     let services = Services {
+        reading: ReadingPace::default(),
         database: Database::open(&dir.path().join("app.db")).unwrap(),
         secrets: Arc::new(Plain),
         player: Arc::new(player),

@@ -32,7 +32,13 @@ export interface Client {
   close(): void;
 
   getHome(): Promise<void>;
+  /** Asks the addons that can search. Results arrive in `state().rows.search`. */
   search(text: string): Promise<void>;
+  /**
+   * Searches what the app has read of the addons' lists, into `state().listSearch`. Asks nobody.
+   * To be called again when `state().listsVersion` changes.
+   */
+  searchLists(text: string): Promise<void>;
   retryRow(set: RowSet, rowId: string): Promise<void>;
   getCatalog(page: PageRequest): Promise<Page>;
   getMeta(kind: string, id: string): Promise<Meta>;
@@ -165,6 +171,7 @@ export function createClient(transport: Transport): Client {
   const addon = async (command: Command) => (await send(command, "addon")).addon;
 
   let requests = 0;
+  let listSearches = 0;
   const nextRequest = (set: RowSet) => {
     const id = `${set}-${++requests}`;
     store.startRows(set, id);
@@ -185,6 +192,11 @@ export function createClient(transport: Transport): Client {
       const requestId = nextRequest("home");
       const { rows } = await send({ type: "getHome", requestId }, "home");
       store.takeRows("home", requestId, rows);
+    },
+    async searchLists(text) {
+      const asked = ++listSearches;
+      const { result } = await send({ type: "searchLists", text }, "searchLists");
+      if (asked === listSearches) store.takeListSearch({ text, ...result });
     },
     async search(text) {
       const requestId = nextRequest("search");

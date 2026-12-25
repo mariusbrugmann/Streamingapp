@@ -207,7 +207,12 @@ pub enum Command {
         /// `nextSkip` of the page before, or 0.
         skip: u32,
     },
-    /// Replaces the search before it. Empty text only stops that one.
+    /// Searches what the app has read of the addons' lists. Asks nobody.
+    SearchLists {
+        text: String,
+    },
+    /// Asks the addons that can search. Leaves out what `SearchLists` finds. Replaces the search
+    /// before it. Empty text only stops that one.
     Search {
         request_id: String,
         text: String,
@@ -480,6 +485,9 @@ pub enum Reply {
     Search {
         groups: Vec<CatalogRow>,
     },
+    SearchLists {
+        result: ListResults,
+    },
     Meta {
         meta: Box<Meta>,
     },
@@ -614,6 +622,8 @@ pub enum AppEvent {
         request_id: String,
         group: CatalogRow,
     },
+    /// `SearchLists` can find something else now.
+    ListsChanged,
     /// Not sent for every saved position, only when a video is left or something is marked.
     LibraryChanged {
         library: Vec<LibraryItem>,
@@ -1523,6 +1533,28 @@ pub struct Meta {
     pub videos: Vec<Video>,
     pub default_video_id: Option<String>,
     pub source_addon_id: String,
+    /// No addon has details about this title. This is what a list says about it.
+    pub from_list: bool,
+}
+
+/// What the lists of the enabled addons have for a search, best first.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct ListResults {
+    pub state: ListsState,
+    pub items: Vec<MetaPreview>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum ListsState {
+    /// No addon has a list or can search.
+    Empty,
+    /// Some lists were never read to the end, so more may be found.
+    Reading,
+    Ready,
 }
 
 /// Without its address, which can contain the full address of an addon.

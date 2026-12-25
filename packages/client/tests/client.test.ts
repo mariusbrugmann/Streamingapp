@@ -206,3 +206,19 @@ test("a reset forgets everything, whatever the first answer says", async () => {
   say({ type: "catalogRowChanged", requestId: "home-1", row: row("old", "error") });
   expect(client.state().rows).toBe(old);
 });
+
+test("only the last search of the lists counts", async () => {
+  const release: ((reply: Reply) => void)[] = [];
+  const { client, say } = wire(() => new Promise<Reply>((done) => release.push(done)));
+  const result = (state: "reading" | "ready"): Reply =>
+    ({ type: "searchLists", result: { state, items: [] } });
+  const first = client.searchLists("ol");
+  const second = client.searchLists("old");
+  release[1]?.(result("ready"));
+  release[0]?.(result("reading"));
+  await Promise.all([first, second]);
+  expect(client.state().listSearch).toEqual({ text: "old", state: "ready", items: [] });
+  const { listsVersion } = client.state();
+  say({ type: "listsChanged" });
+  expect(client.state().listsVersion).not.toBe(listsVersion);
+});

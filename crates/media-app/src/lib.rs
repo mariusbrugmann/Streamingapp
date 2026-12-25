@@ -12,6 +12,7 @@ mod era;
 mod journal;
 mod library;
 mod links;
+mod lists;
 mod notices;
 mod player;
 mod privacy;
@@ -44,10 +45,12 @@ use media_core::{
 };
 use tokio::{
     sync::{mpsc, watch},
+    task::JoinSet,
     time::timeout,
 };
 use url::Url;
 
+pub use crate::lists::ReadingPace;
 pub use crate::updates::{NewVersion, UpdateError, Updates};
 use crate::{
     activity::Activity,
@@ -57,6 +60,7 @@ use crate::{
     era::Era,
     journal::Journal,
     library::Shelf,
+    lists::Lists,
     player::Reporter,
     recorder::Recorder,
     sessions::{Sessions, Titles},
@@ -85,6 +89,7 @@ pub struct Services {
     pub notices: PathBuf,
     pub links: Arc<dyn LinkRegistration>,
     pub updates: Arc<dyn Updates>,
+    pub reading: ReadingPace,
 }
 
 /// Decides whether `stremio://` links in the browser open this app.
@@ -126,6 +131,9 @@ type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
 pub struct App {
     addons: Arc<Addons>,
     browser: Arc<Browser>,
+    lists: Arc<Lists>,
+    /// Ends with the app.
+    _reading: JoinSet<()>,
     shelf: Arc<Shelf>,
     sessions: Sessions,
     activity: Arc<Activity>,
@@ -168,7 +176,7 @@ impl App {
         }
         let registry = Registry::new(services.database.clone(), services.secrets.clone())?;
         let lost = registry.lost();
-        let library = Library::new(services.database.clone(), services.secrets);
+        let library = Library::new(services.database.clone(), services.secrets.clone());
         let client = http_client()?;
         let era = Arc::new(Era::default());
         let addons = Arc::new(Addons::new(
@@ -178,13 +186,26 @@ impl App {
             emit.clone(),
             era.clone(),
         ));
-        let browser = Arc::new(Browser::new(addons.clone(), emit.clone()));
+        let lists = Arc::new(Lists::new(
+            services.database.clone(),
+            services.secrets,
+            addons.clone(),
+            era.clone(),
+            emit.clone(),
+        ));
+        let browser = Arc::new(Browser::new(addons.clone(), lists.clone(), emit.clone()));
         let history = StartHistory::new(services.database.clone());
         let engine = Arc::new(Engine::new(
             services.player,
             services.player_events,
             Some(services.torrents.clone()),
             history.clone(),
+        ));
+        let mut reading = JoinSet::new();
+        reading.spawn(lists.clone().read_on(
+            services.reading,
+            addons.changes.clone(),
+            engine.updates(),
         ));
         let journal = Arc::new(Journal::new());
         if lost > 0 {
@@ -252,6 +273,8 @@ impl App {
             sessions,
             addons,
             browser,
+            lists,
+            _reading: reading,
             shelf,
             activity,
             settings: Mutex::new(settings),
@@ -398,6 +421,7 @@ impl App {
                 self.browser.catalog(&install_id, page).await
             }
             Command::Search { request_id, text } => self.browser.search(request_id, &text),
+            Command::SearchLists { text } => self.lists.search(&text),
             Command::RetryRow { request_id, row_id } => self.browser.retry(&request_id, &row_id),
             Command::GetMeta { kind, id } => {
                 let reply = self.browser.meta(&kind, &id).await?;

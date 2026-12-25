@@ -42,7 +42,7 @@ message: string,
  */
 retryable: boolean, };
 
-export type AppEvent = { "type": "linkReceived", text: string, } | { "type": "reset", snapshot: AppSnapshot, } | { "type": "profilesChanged", profiles: Array<ProfileItem>, } | { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, } | { "type": "settingsChanged", settings: Settings, } | { "type": "updateChanged", state: UpdateState, } | { "type": "torrentStateChanged", state: TorrentState, };
+export type AppEvent = { "type": "linkReceived", text: string, } | { "type": "reset", snapshot: AppSnapshot, } | { "type": "profilesChanged", profiles: Array<ProfileItem>, } | { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "listsChanged" } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, } | { "type": "settingsChanged", settings: Settings, } | { "type": "updateChanged", state: UpdateState, } | { "type": "torrentStateChanged", state: TorrentState, };
 
 export type AppSnapshot = { addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, player: PlayerSnapshot, library: Array<LibraryItem>, 
 /**
@@ -80,7 +80,7 @@ export type Command = { "type": "getSnapshot" } | { "type": "inspectAddon", targ
 /**
  * `nextSkip` of the page before, or 0.
  */
-skip: number, } | { "type": "search", requestId: string, text: string, } | { "type": "retryRow", requestId: string, rowId: string, } | { "type": "getMeta", kind: string, id: string, } | { "type": "getTitleState", metaKind: string, metaId: string, } | { "type": "setInLibrary", metaKind: string, metaId: string, 
+skip: number, } | { "type": "searchLists", text: string, } | { "type": "search", requestId: string, text: string, } | { "type": "retryRow", requestId: string, rowId: string, } | { "type": "getMeta", kind: string, id: string, } | { "type": "getTitleState", metaKind: string, metaId: string, } | { "type": "setInLibrary", metaKind: string, metaId: string, 
 /**
  * Used when no addon has details.
  */
@@ -193,6 +193,11 @@ watch: WatchState | null, };
 export type LinkTarget = { "type": "stream", sessionId: string, streamId: string, } | { "type": "details", metaKind: string, metaId: string, index: number, } | { "type": "youtube", id: string, } | { "type": "sourceCode" };
 
 /**
+ * What the lists of the enabled addons have for a search, best first.
+ */
+export type ListResults = { state: ListsState, items: Array<MetaPreview>, };
+
+/**
  * An addon as another addon describes it.
  */
 export type ListedItem = { name: string, version: string, description: string, displayUrl: string, resources: Array<string>, types: Array<string>, warnings: Array<Warning>, 
@@ -201,9 +206,15 @@ export type ListedItem = { name: string, version: string, description: string, d
  */
 installedAs: string | null, };
 
+export type ListsState = "empty" | "reading" | "ready";
+
 export type LoadStatus = "loading" | "ready" | "empty" | "error";
 
-export type Meta = { background: string | null, logo: string | null, runtime: string | null, cast: Array<string>, directors: Array<string>, country: string | null, language: string | null, awards: string | null, links: Array<MetaLink>, trailers: Array<Trailer>, videos: Array<Video>, defaultVideoId: string | null, sourceAddonId: string, id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
+export type Meta = { background: string | null, logo: string | null, runtime: string | null, cast: Array<string>, directors: Array<string>, country: string | null, language: string | null, awards: string | null, links: Array<MetaLink>, trailers: Array<Trailer>, videos: Array<Video>, defaultVideoId: string | null, sourceAddonId: string, 
+/**
+ * No addon has details about this title. This is what a list says about it.
+ */
+fromList: boolean, id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
 
 /**
  * Without its address, which can contain the full address of an addon.
@@ -353,7 +364,7 @@ export type Reply = { "type": "done" } | { "type": "snapshot", snapshot: AppSnap
 /**
  * Without titles that earlier pages held.
  */
-items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, } | { "type": "titleState", state: TitleState, } | { "type": "addonList", 
+items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "searchLists", result: ListResults, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, } | { "type": "titleState", state: TitleState, } | { "type": "addonList", 
 /**
  * Only the last few lists are known, and only until the app closes.
  */

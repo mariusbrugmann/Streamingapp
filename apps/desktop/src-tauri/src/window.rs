@@ -12,7 +12,7 @@ use std::{
 };
 
 use media_app::{
-    App, Services, Updates,
+    App, ReadingPace, Services, Updates,
     api::{About, AppError, AppEvent, Command, ErrorCode, Reply, UpdateState},
 };
 use media_core::{
@@ -184,6 +184,7 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
     let (browser, page) = (app.clone(), app.clone());
     let updater = Arc::new(Updater::new(app.clone()));
     let services = Services {
+        reading: ReadingPace::default(),
         updates: updater.clone(),
         notices: app
             .path()
