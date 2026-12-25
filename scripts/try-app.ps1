@@ -1,5 +1,5 @@
 # Runs one of the two tests of the real app on a GitHub computer: "installer" or "app". The folder
-# holds setup/, unzipped/, start-compare/ and seed.exe. "installer" also needs updates/ beside it.
+# holds setup/, unzipped/ and seed.exe. "installer" also needs updates/ beside it.
 param([Parameter(Mandatory)] [string] $Build, [Parameter(Mandatory)] [ValidateSet('installer', 'app')] [string] $Part)
 $ErrorActionPreference = 'Stop'
 
@@ -19,9 +19,14 @@ if ($Part -eq 'installer') {
     exit $LASTEXITCODE
 }
 
+# Built here, because it is no part of the app, which then needs no new build when it changes.
+rustup toolchain install 1.97 --profile minimal
+rustup default 1.97
+./scripts/make-compare.ps1
+
 $config = Get-Content apps/desktop/src-tauri/tauri.conf.json | ConvertFrom-Json
 $installing = Start-Process $setup /S -PassThru
 if (-not $installing.WaitForExit(120000)) { throw 'The installer did not end' }
 if ($installing.ExitCode) { throw 'It could not be installed' }
-node scripts/smoke-app.mjs "$env:LOCALAPPDATA\$($config.productName)\streamingapp.exe" screenshots $Build/seed.exe $Build/start-compare/start-compare.exe
+node scripts/smoke-app.mjs "$env:LOCALAPPDATA\$($config.productName)\streamingapp.exe" screenshots $Build/seed.exe start-compare/start-compare.exe
 exit $LASTEXITCODE

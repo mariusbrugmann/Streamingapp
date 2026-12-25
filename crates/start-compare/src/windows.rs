@@ -4,15 +4,16 @@ use std::{
     fmt::Write as _,
     fs, io,
     path::PathBuf,
+    sync::mpsc::{self, Receiver},
     thread,
     time::{Duration, Instant},
 };
 
 use windows::Win32::{
-    Foundation::{HWND, POINT},
+    Foundation::HWND,
     Graphics::Gdi::{
-        BLACKNESS, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, GetDC, GetPixel, HDC,
-        PatBlt, SRCCOPY, SelectObject,
+        BLACKNESS, COLORONCOLOR, CreateCompatibleBitmap, CreateCompatibleDC, GetDC, GetPixel, HDC,
+        PatBlt, SRCCOPY, SelectObject, SetStretchBltMode, StretchBlt,
     },
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
@@ -29,6 +30,8 @@ use crate::{
 
 const PORT: u16 = 7125;
 const EVERY: Duration = Duration::from_millis(5);
+/// Short clicks last some 30 ms.
+const MOUSE_EVERY: Duration = Duration::from_millis(1);
 
 struct App {
     name: String,
@@ -125,18 +128,38 @@ fn windows_version() -> String {
     format!("{} build {}", part("DisplayVersion"), part("CurrentBuild"))
 }
 
+/// When the button is let go, which is when buttons act, in milliseconds since `began`. Apart
+/// from the screen, because a look at that can take longer than a click.
+fn clicks(began: Instant) -> Receiver<u64> {
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let mut pressed = false;
+        loop {
+            let down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+            if pressed && !down && send.send(since(began)).is_err() {
+                return;
+            }
+            pressed = down;
+            thread::sleep(MOUSE_EVERY);
+        }
+    });
+    receive
+}
+
+fn since(began: Instant) -> u64 {
+    u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 /// The starts, and how long one look at the screen took on average.
 fn measure(count: usize) -> (Vec<u32>, f32) {
     let screen = Screen::new();
     let (mut watch, mut starts) = (Watch::default(), Vec::new());
-    let (began, mut pressed, mut looks) = (Instant::now(), false, 0_u16);
+    let (began, mut looks) = (Instant::now(), 0_u16);
+    let clicks = clicks(began);
     let mut pace = 0.0;
     while starts.len() < count {
-        // The moment it is let go, which is when buttons act.
-        let down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
-        let clicked = pressed && !down;
-        pressed = down;
-        let now = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let clicked = clicks.try_iter().last();
+        let now = since(began);
         if let Some(start) = watch.sample(now, clicked, &screen.colours()) {
             starts.push(start);
             println!("{} of {count}: {start} ms", starts.len());
@@ -150,11 +173,11 @@ fn measure(count: usize) -> (Vec<u32>, f32) {
     (starts, pace)
 }
 
-/// The main screen. Its nine points are copied one by one, and nothing around them.
+/// The main screen, of which only nine points are kept.
 struct Screen {
     from: HDC,
     to: HDC,
-    points: [POINT; 9],
+    size: (i32, i32),
 }
 
 impl Screen {
@@ -165,36 +188,30 @@ impl Screen {
             let (width, height) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
             let from = GetDC(None::<HWND>);
             let to = CreateCompatibleDC(Some(from));
-            SelectObject(to, CreateCompatibleBitmap(from, 9, 1).into());
-            let _ = PatBlt(to, 0, 0, 9, 1, BLACKNESS);
-            let at = |n: i32| POINT {
-                x: width * (n % 3 + 1) / 4,
-                y: height * (n / 3 + 1) / 4,
-            };
+            SelectObject(to, CreateCompatibleBitmap(from, 3, 3).into());
+            let _ = PatBlt(to, 0, 0, 3, 3, BLACKNESS);
+            // One point for each, not a mixture of many.
+            SetStretchBltMode(to, COLORONCOLOR);
             Screen {
                 from,
                 to,
-                points: [0, 1, 2, 3, 4, 5, 6, 7, 8].map(at),
+                size: (width, height),
             }
         }
     }
 
+    /// In one step, because every step can wait for the screen to be drawn.
     fn colours(&self) -> [Rgb; 9] {
-        let mut x = 0;
-        self.points.map(|point| unsafe {
-            let _ = BitBlt(
-                self.to,
-                x,
-                0,
-                1,
-                1,
-                Some(self.from),
-                point.x,
-                point.y,
-                SRCCOPY,
-            );
-            let [red, green, blue, _] = GetPixel(self.to, x, 0).0.to_le_bytes();
-            x += 1;
+        let (width, height) = self.size;
+        // The middle of three equal parts of this is at a quarter, a half and three quarters.
+        let (left, top) = (width / 8, height / 8);
+        let (wide, high) = (width * 3 / 4, height * 3 / 4);
+        unsafe {
+            let (to, from) = (self.to, Some(self.from));
+            let _ = StretchBlt(to, 0, 0, 3, 3, from, left, top, wide, high, SRCCOPY);
+        }
+        [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|n| {
+            let [red, green, blue, _] = unsafe { GetPixel(self.to, n % 3, n / 3) }.0.to_le_bytes();
             Rgb(red, green, blue)
         })
     }

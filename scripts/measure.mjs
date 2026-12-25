@@ -45,9 +45,9 @@ async function start(page, addon, n) {
   await watchFor(page, `Source of ${id}`);
   await goTo(page, `/title/movie/${id}`);
   await ready(button(page, "Play")).toBeEnabled();
-  const [seen, answered] = [await page.evaluate(() => window.seenAt), addon.answered[id]];
-  if (!seen || !answered) throw new Error(`${id}: seen at ${seen}, answered at ${answered}`);
-  const shown = seen - answered;
+  // Play can be pressed before there is a source.
+  await ready.poll(() => page.evaluate(() => window.seenAt)).toBeTruthy();
+  const shown = await page.evaluate(() => window.seenAt) - addon.answered[id];
   await sleep(PAGE_OPEN_MS);
   await button(page, "Play").click();
   await picture(page);
@@ -85,8 +85,8 @@ export async function comparisonAgrees(page, program, out) {
   const mouse = spawn("powershell", [
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(import.meta.dirname, "click.ps1"),
   ], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+  const said = [];
   try {
-    const said = [];
     createInterface({ input: compare.stdout }).on("line", (line) => said.push(line));
     const clicks = [];
     createInterface({ input: mouse.stdout }).on("line", (line) => clicks.push(line));
@@ -124,6 +124,9 @@ export async function comparisonAgrees(page, program, out) {
     const seen = Number(/median (\d+) ms/.exec(text)[1]);
     console.log(`MEASURED by the app itself: median ${within(own, 50)} ms, from outside: ${seen} ms`);
     expect(Math.abs(seen - within(own, 50))).toBeLessThanOrEqual(60);
+  } catch (error) {
+    console.log(said.join("\n"));
+    throw error;
   } finally {
     compare.kill();
     mouse.kill();

@@ -30,11 +30,10 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// `now` in milliseconds. Returns a start at the first sample that shows its picture.
-    pub fn sample(&mut self, now: u64, clicked: bool, colours: &[Rgb; 9]) -> Option<u32> {
-        if clicked {
-            self.clicked = Some(now);
-        }
+    /// `now` is when the colours were looked at, and `clicked` the last click since the sample
+    /// before, both in milliseconds. Returns a start at the first sample that shows its picture.
+    pub fn sample(&mut self, now: u64, clicked: Option<u64>, colours: &[Rgb; 9]) -> Option<u32> {
+        self.clicked = clicked.or(self.clicked);
         if !is_clip(colours) {
             return None;
         }
@@ -44,7 +43,7 @@ impl Watch {
             return None;
         }
         let clicked = self.clicked.take()?;
-        u32::try_from(now - clicked).ok()
+        u32::try_from(now.checked_sub(clicked)?).ok()
     }
 }
 
@@ -59,7 +58,7 @@ mod tests {
     fn run(watch: &mut Watch, until: u64, clicks: &[u64], shows: fn(u64) -> [Rgb; 9]) -> Vec<u32> {
         (0..until / 5)
             .map(|n| n * 5)
-            .filter_map(|now| watch.sample(now, clicks.contains(&now), &shows(now)))
+            .filter_map(|now| watch.sample(now, clicks.contains(&now).then_some(now), &shows(now)))
             .collect()
     }
 
@@ -71,6 +70,14 @@ mod tests {
     }
 
     #[test]
+    fn a_click_between_two_looks_counts_from_its_own_moment() {
+        let mut watch = Watch::default();
+        assert_eq!(watch.sample(100, None, &DARK), None);
+        assert_eq!(watch.sample(250, Some(130), &DARK), None);
+        assert_eq!(watch.sample(400, None, &PICTURE), Some(270));
+    }
+
+    #[test]
     fn needs_six_of_nine_points() {
         let partly = |count: usize| {
             let mut colours = DARK;
@@ -78,9 +85,9 @@ mod tests {
             colours
         };
         let mut watch = Watch::default();
-        assert_eq!(watch.sample(0, true, &DARK), None);
-        assert_eq!(watch.sample(5, false, &partly(5)), None);
-        assert_eq!(watch.sample(10, false, &partly(6)), Some(10));
+        assert_eq!(watch.sample(0, Some(0), &DARK), None);
+        assert_eq!(watch.sample(5, None, &partly(5)), None);
+        assert_eq!(watch.sample(10, None, &partly(6)), Some(10));
     }
 
     #[test]

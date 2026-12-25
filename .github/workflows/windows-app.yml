@@ -61,15 +61,12 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
       - name: Build the seeder for the test
         run: cargo build --release -p torrent-engine --example seed
-      - name: Build the comparison program
-        run: ./scripts/make-compare.ps1
       - name: Collect files
         run: |
           New-Item -ItemType Directory build/setup, build/unzipped | Out-Null
           Copy-Item target/release/bundle/nsis/*-setup.exe build/setup
           Copy-Item target/release/streamingapp.exe, vendor/mpv/libmpv-2.dll build/unzipped
           Copy-Item target/release/examples/seed.exe build
-          Copy-Item -Recurse start-compare build
       - uses: actions/upload-artifact@v4
         with:
           name: app-${{ needs.find.outputs.key }}
@@ -144,4 +141,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: start-compare
-          path: build/start-compare
+          path: start-compare

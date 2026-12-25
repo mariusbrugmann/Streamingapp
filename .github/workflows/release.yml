@@ -76,10 +76,6 @@ jobs:
         with:
           name: installer
           path: release
-      - name: Build the comparison program
-        run: |
-          ./scripts/make-compare.ps1
-          Move-Item start-compare build
       # The very file that will be released.
       - name: Build installers for the update test
         run: ./scripts/build-test-updates.ps1 updates
