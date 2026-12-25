@@ -8,6 +8,8 @@ on:
     branches: ["**"]
     paths:
       - .github/workflows/release.yml
+      - scripts/make-notices.ps1
+      - scripts/notices.mjs
       - scripts/release-files.mjs
       - scripts/sign-release.sh
   workflow_dispatch:

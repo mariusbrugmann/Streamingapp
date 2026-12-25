@@ -49,7 +49,7 @@ function makeVideo(lines, seconds = SECONDS) {
 /** Films in the formats that people meet: how to make the picture and the sound, and subtitles. */
 export const FORMATS = {
   "HEVC and AC3": ["libx265", "ac3", "ass"],
-  "AV1 and Opus": ["libsvtav1", "libopus", "srt"],
+  "AV1 and Opus": ["libaom-av1", "libopus", "srt"],
   "VP9 and FLAC": ["libvpx-vp9", "flac", null],
   "H.264 and DTS": ["libx264", "dca", "ass"],
   "MPEG-2 and E-AC3": ["mpeg2video", "eac3", "srt"],
@@ -70,9 +70,9 @@ function makeFormat([picture, sound, subtitle]) {
     "-c:v", picture, "-pix_fmt", "yuv420p", "-g", "24", "-b:v", "1M",
     ...(picture === "libvpx-vp9" ? ["-deadline", "realtime", "-cpu-used", "8"] : []),
     ...(picture === "libx265" ? ["-preset", "ultrafast", "-x265-params", "log-level=error"] : []),
-    ...(picture === "libsvtav1" ? ["-preset", "12"] : []),
+    ...(picture === "libaom-av1" ? ["-usage", "realtime", "-cpu-used", "8"] : []),
     "-c:a", sound, "-ac", "2", "-strict", "-2", path,
-  ], { env: { ...process.env, SVT_LOG: "1" } });
+  ]);
   return path;
 }
 

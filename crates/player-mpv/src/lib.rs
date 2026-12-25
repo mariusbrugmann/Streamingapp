@@ -30,8 +30,6 @@ const HARDWARE: &str = "auto-safe";
 /// Applied to every player. See the design document, section 9.
 const BASE_OPTIONS: &[(&str, &str)] = &[
     ("config", "no"),
-    ("load-scripts", "no"),
-    ("ytdl", "no"),
     ("idle", "yes"),
     ("force-window", "no"),
     ("keep-open", "no"),
@@ -49,6 +47,16 @@ const BASE_OPTIONS: &[(&str, &str)] = &[
     // can take over.
     ("stream-lavf-o", "reconnect_delay_max=3"),
 ];
+
+/// What must never run. An mpv that was built without scripts does not know these, as in the app.
+const FORBIDDEN: &[&str] = &["load-scripts", "ytdl"];
+
+fn unless_unknown(result: libmpv2::Result<()>) -> libmpv2::Result<()> {
+    match result {
+        Err(libmpv2::Error::Raw(sys::mpv_error_MPV_ERROR_OPTION_NOT_FOUND)) => Ok(()),
+        result => result,
+    }
+}
 
 const WAIT_SECONDS: f64 = 0.1;
 
@@ -90,6 +98,9 @@ impl MpvPlayer {
         let mpv = Mpv::with_initializer(|init| {
             for (name, value) in BASE_OPTIONS {
                 init.set_option(name, *value)?;
+            }
+            for name in FORBIDDEN {
+                unless_unknown(init.set_option(name, "no"))?;
             }
             if let Some(handle) = config.window_handle {
                 init.set_option("wid", handle)?;
@@ -625,4 +636,18 @@ fn read_tracks(json: &str) -> Vec<Track> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_mpv_without_scripts_starts_too() {
+        let forbid =
+            |name| Mpv::with_initializer(|init| unless_unknown(init.set_option(name, "no")));
+        assert!(forbid("load-something-it-lacks").is_ok());
+        // Known, but this is no value for it: a mistake that must not go unnoticed.
+        assert!(forbid("network-timeout").is_err());
+    }
 }
