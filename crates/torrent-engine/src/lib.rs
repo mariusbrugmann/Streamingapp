@@ -26,7 +26,7 @@ use librqbit::{
 use media_core::player::{FailReason, OpenTorrent, TorrentActivity, TorrentRequest, TorrentSource};
 use tokio::{
     sync::{Notify, watch},
-    time::sleep,
+    time::{sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -41,6 +41,7 @@ use torrent::{Hold, Lease, Reader, Torrent};
 const READERS: usize = 32;
 /// What torrents may always use, in bytes. With less, a film would start afresh all the time.
 const LEAST_SPACE: u64 = 256 << 20;
+const FORGET_FOR: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -249,6 +250,29 @@ impl TorrentEngine {
         }
     }
 
+    /// Leaves the network as soon as nothing is open, and forgets who took part in it. To be
+    /// called after playback has stopped, so that this takes only a moment.
+    pub async fn forget(&self) {
+        self.leave_when_unused();
+        let left = async {
+            while self.is_running() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        // Whatever is still open is deleted when it ends.
+        if timeout(FORGET_FOR, left).await.is_ok() {
+            let _changing = self.changing.lock().await;
+            if !self.is_running() {
+                let _ = std::fs::remove_file(self.nodes());
+            }
+        }
+    }
+
+    /// Lists others in the network, so that joining it again is quick.
+    fn nodes(&self) -> PathBuf {
+        self.options.folder.with_file_name("torrent-nodes.json")
+    }
+
     /// Ends all traffic for good, without waiting for anything. The data is deleted by the
     /// next engine for the same folder.
     pub fn shut_down(&self) {
@@ -338,14 +362,13 @@ impl TorrentEngine {
 
     async fn start_session(&self, public_network: bool) -> anyhow::Result<Arc<Session>> {
         let folder = self.options.folder.clone();
-        let nodes = folder.with_file_name("torrent-nodes.json");
         let options = SessionOptions {
             dht: public_network.then(|| DhtSessionConfig {
                 // Any that is free. The one from last time can be taken by now.
                 port: Some(0),
                 persistence: Some(DhtPersistenceConfig {
                     dump_interval: None,
-                    config_filename: Some(nodes),
+                    config_filename: Some(self.nodes()),
                 }),
                 ..Default::default()
             }),

@@ -8,9 +8,11 @@ mod addons;
 pub mod api;
 mod browse;
 mod downloads;
+mod journal;
 mod library;
 mod links;
 mod player;
+mod privacy;
 mod profiles;
 mod recorder;
 mod sessions;
@@ -42,8 +44,9 @@ use url::Url;
 use crate::{
     activity::Activity,
     addons::Addons,
-    api::{AppError, AppEvent, AppSnapshot, Command, Reply, Settings, TorrentUse},
+    api::{About, AppError, AppEvent, AppSnapshot, Command, Reply, Settings, TorrentUse},
     browse::{Browser, Page},
+    journal::Journal,
     library::Shelf,
     player::Reporter,
     recorder::Recorder,
@@ -66,6 +69,7 @@ pub struct Services {
     pub cache_dir: PathBuf,
     /// Where files for the user go.
     pub downloads: Option<PathBuf>,
+    pub about: About,
 }
 
 /// Plays torrents. Must do nothing on the network before the first `open`.
@@ -77,6 +81,8 @@ pub trait TorrentControl: TorrentSource {
     async fn clear(&self);
     /// Leaves the network as soon as no torrent is open, instead of staying for the next one.
     fn leave_when_unused(&self);
+    /// Leaves the network, and deletes everything that was kept about it.
+    async fn forget(&self);
     /// Ends all traffic for good, without waiting for anything.
     fn shut_down(&self);
 }
@@ -94,6 +100,8 @@ pub struct App {
     /// Held while the profile or its filters change.
     changing_profile: Mutex<()>,
     downloads: Option<PathBuf>,
+    about: About,
+    journal: Arc<Journal>,
     database: Database,
     torrents: Arc<dyn TorrentControl>,
     open_in_browser: Arc<dyn Fn(&Url) + Send + Sync>,
@@ -126,15 +134,16 @@ impl App {
             Some(services.torrents.clone()),
             history.clone(),
         ));
+        let journal = Arc::new(Journal::new());
         let titles = Arc::new(Titles::new(
             addons.clone(),
             StreamRouter::with_history(history),
             services.prober,
             services.display_height,
             library.clone(),
-            addons.filters()?,
+            journal.clone(),
             emit.clone(),
-        ));
+        )?);
         let activity = Arc::new(Activity::new(addons.clone()));
         let shelf = Arc::new(Shelf::new(
             library.clone(),
@@ -160,6 +169,7 @@ impl App {
             titles.clone(),
             recorder.clone(),
             subtitles.clone(),
+            journal.clone(),
             emit.clone(),
         );
         let sessions = Sessions::new(
@@ -181,6 +191,8 @@ impl App {
             settings: Mutex::new(settings),
             changing_profile: Mutex::default(),
             downloads: services.downloads,
+            about: services.about,
+            journal,
             database: services.database.clone(),
             torrents: services.torrents,
             open_in_browser: services.open_in_browser,
@@ -214,23 +226,40 @@ impl App {
         Ok(Reply::Done)
     }
 
+    fn snapshot(&self) -> Result<AppSnapshot, AppError> {
+        let (library, continue_watching) = self.shelf.items()?;
+        Ok(AppSnapshot {
+            addons: self.addons.items()?,
+            catalogs: self.addons.catalogs()?,
+            player: self.sessions.player(),
+            library,
+            continue_watching,
+            filters: self.addons.filters()?.into(),
+            settings: lock(&self.settings).clone(),
+            profiles: self.addons.profiles()?,
+            about: self.about.clone(),
+        })
+    }
+
     pub async fn dispatch(&self, command: Command) -> Result<Reply, AppError> {
+        let reply = self.handle(command).await;
+        if let Err(error) = &reply {
+            // Its message can name what the user typed.
+            self.journal.note(format!("Refused: {:?}", error.code));
+        }
+        reply
+    }
+
+    async fn handle(&self, command: Command) -> Result<Reply, AppError> {
         match command {
-            Command::GetSnapshot => {
-                let (library, continue_watching) = self.shelf.items()?;
-                Ok(Reply::Snapshot {
-                    snapshot: AppSnapshot {
-                        addons: self.addons.items()?,
-                        catalogs: self.addons.catalogs()?,
-                        player: self.sessions.player(),
-                        library,
-                        continue_watching,
-                        filters: self.addons.filters()?.into(),
-                        settings: lock(&self.settings).clone(),
-                        profiles: self.addons.profiles()?,
-                    },
-                })
-            }
+            Command::GetSnapshot => Ok(Reply::Snapshot {
+                snapshot: self.snapshot()?,
+            }),
+            Command::ClearHistory => self.clear_history().await,
+            Command::ClearTimings => self.clear_timings(),
+            Command::GetRecentStarts => self.recent_starts(),
+            Command::DeleteAllData => self.delete_all_data().await,
+            Command::ExportLog => self.export_log(),
             Command::InspectAddon { text } => self.addons.inspect(&text).await,
             Command::InstallAddon { text } => self.addons.install(&text).await,
             Command::UpdateAddon { install_id, patch } => self.addons.update(&install_id, patch),

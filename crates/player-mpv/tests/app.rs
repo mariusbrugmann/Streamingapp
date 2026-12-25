@@ -8,7 +8,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use async_trait::async_trait;
 use media_app::{
     App, Services, TorrentControl,
-    api::{AppEvent, Command, LoadStatus, PlayerPhase, Reply},
+    api::{About, AppEvent, Command, LoadStatus, PlayerPhase, Reply},
 };
 use media_core::{
     database::Database,
@@ -62,6 +62,7 @@ impl TorrentSource for NoTorrents {
 impl TorrentControl for NoTorrents {
     fn set_limits(&self, _: Option<u32>, _: u32) {}
     async fn clear(&self) {}
+    async fn forget(&self) {}
     fn leave_when_unused(&self) {}
     fn shut_down(&self) {}
 }
@@ -106,6 +107,10 @@ async fn search_to_first_frame() {
         display_height: 1080,
         cache_dir: dir.path().join("cache"),
         downloads: None,
+        about: About {
+            version: String::new(),
+            player_version: String::new(),
+        },
     };
     let (events, mut events_out) = mpsc::unbounded_channel();
     let app = App::new(services, move |event| {

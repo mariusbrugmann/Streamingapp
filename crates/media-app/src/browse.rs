@@ -109,6 +109,19 @@ impl Browser {
         }
     }
 
+    /// Drops everything addons have said.
+    pub fn forget(&self) {
+        for slot in [&self.home, &self.search] {
+            let mut rows = lock(slot);
+            rows.request_id.clear();
+            rows.rows.clear();
+            rows.tasks.abort_all();
+        }
+        *lock(&self.paging) = Paging::default();
+        lock(&self.details).clear();
+        lock(&self.fetcher.kept).clear();
+    }
+
     pub fn home(&self, request_id: String) -> Result<Reply, AppError> {
         let sources = self.sources(Catalog::needs_nothing, None)?;
         let rows = self.start(&self.home, request_id, sources);

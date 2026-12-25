@@ -1,5 +1,5 @@
 import type {
-  AddonItem, AppError, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, Filters,
+  About, AddonItem, AppError, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, Filters,
   LibraryItem, PlayerSnapshot, ProfileItem, Settings, StreamSession, TitleState, WatchItem,
 } from "./generated/api.ts";
 
@@ -23,6 +23,7 @@ export type State = {
   settings: Settings;
   /** By name. */
   profiles: ProfileItem[];
+  about: About;
   /** What is known about titles that were opened, by `titleKey`. */
   titles: Record<string, TitleState>;
   fullscreen: boolean;
@@ -57,7 +58,8 @@ const KEPT_SESSIONS = 4;
 export class Store {
   #state: State = {
     ready: false, startError: null, addons: [], catalogs: [], player: idlePlayer, rows: {}, sessions: {},
-    library: [], continueWatching: [], filters: noFilters, settings: newSettings, profiles: [], titles: {}, fullscreen: false,
+    library: [], continueWatching: [], filters: noFilters, settings: newSettings, profiles: [],
+    about: { version: "", playerVersion: "" }, titles: {}, fullscreen: false,
   };
   #listeners = new Set<() => void>();
   /** Kinds of news that came before the snapshot, which is older. */
@@ -72,9 +74,14 @@ export class Store {
     return () => void this.#listeners.delete(listener);
   };
 
-  start({ addons, catalogs, player, library, continueWatching, filters, settings, profiles }: AppSnapshot) {
+  start(snapshot: AppSnapshot) {
+    // What was there before the reset must not come back.
+    if (this.#news.has("reset")) return;
+    const {
+      addons, catalogs, player, library, continueWatching, filters, settings, profiles, about,
+    } = snapshot;
     this.#set({
-      ready: true, player: newer(this.#state.player, player),
+      ready: true, about, player: newer(this.#state.player, player),
       ...(this.#news.has("addonsChanged") ? {} : { addons, catalogs }),
       ...(this.#news.has("libraryChanged") ? {} : { library, continueWatching }),
       ...(this.#news.has("filtersChanged") ? {} : { filters }),
@@ -90,6 +97,14 @@ export class Store {
   take(event: AppEvent) {
     this.#news.add(event.type);
     switch (event.type) {
+      case "reset": {
+        const { player, ...rest } = event.snapshot;
+        this.#requests = {};
+        return this.#set({
+          ...rest, ready: true, player: newer(this.#state.player, player),
+          rows: {}, sessions: {}, titles: {},
+        });
+      }
       case "addonsChanged":
         return this.#set({ addons: event.addons, catalogs: event.catalogs });
       case "playerChanged":

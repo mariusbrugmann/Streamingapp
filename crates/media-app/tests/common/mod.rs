@@ -16,7 +16,7 @@ use std::{
 use async_trait::async_trait;
 use media_app::{
     App, Services, TorrentControl,
-    api::{AddonItem, AppError, AppEvent, AppSnapshot, Command, Reply},
+    api::{About, AddonItem, AppError, AppEvent, AppSnapshot, Command, Reply},
 };
 use media_core::{
     database::Database,
@@ -148,6 +148,9 @@ impl TorrentControl for FakeTorrents {
     fn leave_when_unused(&self) {
         self.calls.lock().unwrap().push("leave".into());
     }
+    async fn forget(&self) {
+        self.calls.lock().unwrap().push("forget".into());
+    }
     fn shut_down(&self) {
         self.calls.lock().unwrap().push("shut down".into());
     }
@@ -209,6 +212,10 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
         display_height: 1080,
         cache_dir: dir.path().join("cache"),
         downloads: Some(dir.path().join("downloads")),
+        about: About {
+            version: "9.8.7".into(),
+            player_version: "test player 6.5".into(),
+        },
     };
     let app = App::new(services, {
         let events = events.clone();

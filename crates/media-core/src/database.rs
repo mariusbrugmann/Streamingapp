@@ -130,6 +130,33 @@ impl Database {
         Ok(())
     }
 
+    /// Deletes everything, as if the app had never been used. Only the key that recognises
+    /// repeated links stays: it says nothing about anyone, and the app holds on to it.
+    pub fn reset(&self) -> Result<(), DatabaseError> {
+        let mut db = self.lock();
+        let tx = db.transaction()?;
+        tx.pragma_update(None, "defer_foreign_keys", true)?;
+        let tables: Vec<String> = tx
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for table in tables {
+            let kept = match table.as_str() {
+                "settings" => " WHERE name <> 'hash_key'",
+                _ => "",
+            };
+            tx.execute(&format!("DELETE FROM {table}{kept}"), [])?;
+        }
+        tx.execute(
+            "INSERT INTO profiles (name, active) VALUES ('Default', 1)",
+            [],
+        )?;
+        tx.commit()?;
+        // Only makes the file smaller. What was deleted is already overwritten.
+        let _ = db.execute_batch("VACUUM");
+        Ok(())
+    }
+
     /// The local date, written `YYYY-MM-DD`.
     pub fn today(&self) -> Result<String, DatabaseError> {
         let db = self.lock();

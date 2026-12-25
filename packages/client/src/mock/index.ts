@@ -1,6 +1,6 @@
 import type { Transport } from "../client.ts";
 import type {
-  AddonItem, AppError, AppEvent, CatalogRow, Command, ErrorCode, Filters, Inspection, MetaPreview,
+  AddonItem, AppError, AppEvent, AppSnapshot, CatalogRow, Command, ErrorCode, Filters, Inspection, MetaPreview,
   PlayerSnapshot, ProfileItem, Quality, Reply, Settings, StreamSession, TorrentUse, Track, Warning,
 } from "../generated/api.ts";
 import { idlePlayer, newSettings, noFilters } from "../store.ts";
@@ -148,7 +148,13 @@ export function mockTransport(name: ScenarioName): Transport {
     return file;
   }
 
-  let savedFiles = 0;
+  const savedFiles = new Map<string, number>();
+  function savedName(name: string, extension: string): string {
+    const count = (savedFiles.get(name) ?? 0) + 1;
+    savedFiles.set(name, count);
+    return `${name}${count > 1 ? ` (${count})` : ""}.${extension}`;
+  }
+  let starts = scenario.starts ?? [];
 
   // Rows
 
@@ -662,16 +668,18 @@ export function mockTransport(name: ScenarioName): Transport {
     return { type: "addon", addon: added };
   }
 
+  const snapshot = (): AppSnapshot => ({
+    addons, catalogs: catalogs(), player, library: shelf.library(),
+    continueWatching: shelf.continueWatching(), filters, settings, profiles: profileItems(),
+    about: { version: "0.1.0", playerVersion: "preview" },
+  });
+
   async function handle(command: Command): Promise<Reply> {
     const done: Reply = { type: "done" };
     if (scenario.startError) throw fail("storage", scenario.startError);
     switch (command.type) {
       case "getSnapshot":
-        return { type: "snapshot", snapshot: {
-          addons, catalogs: catalogs(), player, library: shelf.library(),
-          continueWatching: shelf.continueWatching(),
-          filters, settings, profiles: profileItems(),
-        } };
+        return { type: "snapshot", snapshot: snapshot() };
       case "getHome":
         return { type: "home", rows: rows("home", command.requestId) };
       case "search":
@@ -734,10 +742,7 @@ export function mockTransport(name: ScenarioName): Transport {
       case "exportProfile": {
         const { name } = findProfile(command.profileId);
         await wait(200);
-        return {
-          type: "savedFile",
-          name: `${name}${savedFiles++ ? ` (${savedFiles})` : ""}.profile.json`,
-        };
+        return { type: "savedFile", name: savedName(name, "profile.json") };
       }
       case "inspectImport": {
         const { name, addons: found } = readProfile(command.text);
@@ -777,6 +782,35 @@ export function mockTransport(name: ScenarioName): Transport {
       case "clearTorrentData":
         await wait(200);
         return done;
+      case "clearHistory": {
+        await handle({ type: "stop" });
+        const known = [...shelf.keys()];
+        shelf.clearHistory();
+        for (const [kind, id] of known) shelfChanged(kind, id);
+        return done;
+      }
+      case "clearTimings":
+        starts = [];
+        return done;
+      case "getRecentStarts":
+        return { type: "recentStarts", starts };
+      case "deleteAllData":
+        await handle({ type: "stop" });
+        await wait(300);
+        shelf.clear();
+        sessions.clear();
+        starts = [];
+        settings = newSettings;
+        filters = noFilters;
+        addons = [];
+        active = { id: "1", name: "Default", addons, filters, missing: [] };
+        profiles = [active];
+        setPlayer({ ...idlePlayer, revision: player.revision });
+        emit({ type: "reset", snapshot: snapshot() });
+        return done;
+      case "exportLog":
+        await wait(200);
+        return { type: "savedFile", name: savedName("Player log", "txt") };
       case "openStreamSession":
         await wait(scenario.meta === "never" ? Infinity : 100);
         return {

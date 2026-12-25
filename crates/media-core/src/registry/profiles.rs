@@ -104,6 +104,19 @@ impl Registry {
         Ok(profiles)
     }
 
+    /// The names of all addons, whatever the profile, by install ID.
+    pub fn names(&self) -> Result<HashMap<String, String>, RegistryError> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT install_id, manifest_json FROM addons")?;
+        let mut rows = query.query([])?;
+        let mut names = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let manifest: Manifest = from_json(&row.get::<_, String>(1)?)?;
+            names.insert(row.get(0)?, manifest.name);
+        }
+        Ok(names)
+    }
+
     /// An empty one. Switches to it.
     pub fn create_profile(&self, name: &str) -> Result<i64, RegistryError> {
         self.add_profile(NewProfile {

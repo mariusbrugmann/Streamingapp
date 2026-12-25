@@ -741,6 +741,29 @@ async fn leaves_the_network_when_asked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn forgetting_leaves_nothing_behind() {
+    let setup = film_setup().await;
+    let nodes = setup.dir.path().join("torrent-nodes.json");
+    std::fs::write(&nodes, "{}").unwrap();
+    // Before the first torrent too.
+    within(2, setup.engine.forget()).await;
+    assert!(!nodes.exists());
+    std::fs::write(&nodes, "{}").unwrap();
+    let opened = setup.open().await;
+    bytes(&opened, "bytes=0-").await;
+    // Stopping takes a moment.
+    tokio::spawn(async move {
+        sleep(Duration::from_millis(200)).await;
+        drop(opened);
+    });
+    within(4, setup.engine.forget()).await;
+    assert!(!setup.engine.is_running() && !nodes.exists());
+    assert_eq!(size_of(&setup.stored()), 0);
+    let opened = setup.open().await;
+    assert!(bytes(&opened, "bytes=0-99").await == FILM[..100]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn shutting_down_is_quick() {
     let setup = film_setup().await;
     let opened = setup.open().await;

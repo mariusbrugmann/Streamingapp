@@ -153,6 +153,20 @@ test("the mock keeps profiles apart, like the app", async () => {
   expect(names()[0]).toBe(`*Copy ${count}`);
 });
 
+test("the mock forgets what it is told to", async () => {
+  const client = await start("home-continue");
+  const { state } = client;
+  const kept = state().library.length;
+  expect(state().continueWatching.length).toBeGreaterThan(0);
+  await client.clearHistory();
+  expect([state().continueWatching.length, state().library.length]).toEqual([0, kept]);
+  expect(await soon(client.exportLog())).toBe("Player log.txt");
+  expect(await soon(client.exportLog())).toBe("Player log (2).txt");
+  await soon(client.deleteAllData());
+  expect([state().library, state().addons, await client.getRecentStarts()]).toEqual([[], [], []]);
+  expect(state().profiles.map((p) => p.name)).toEqual(["Default"]);
+});
+
 test("the mock installs only what was reviewed", async () => {
   const client = await start("addons-none");
   const text = "https://good.example/manifest.json";

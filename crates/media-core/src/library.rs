@@ -151,6 +151,18 @@ impl Library {
         Ok(tx.commit()?)
     }
 
+    /// Forgets what was watched, and titles that are not in the library.
+    pub fn clear_history(&self) -> Result<(), DatabaseError> {
+        self.db.lock().execute_batch(
+            "BEGIN;
+             DELETE FROM watch_state;
+             DELETE FROM titles WHERE added_at IS NULL;
+             UPDATE titles SET hidden_at = NULL;
+             COMMIT;",
+        )?;
+        Ok(())
+    }
+
     pub fn title(&self, kind: &str, id: &str) -> Result<Option<SavedTitle>, DatabaseError> {
         let db = self.db.lock();
         let title = db.query_row(

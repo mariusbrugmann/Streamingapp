@@ -256,6 +256,17 @@ pub enum Command {
     DismissTorrentNotice,
     /// Deletes what was downloaded. A torrent that plays goes on.
     ClearTorrentData,
+    /// Stops playback, then forgets positions and watched marks. The library stays.
+    ClearHistory,
+    /// Forgets how long sources took to start.
+    ClearTimings,
+    /// The latest, newest first.
+    GetRecentStarts,
+    /// Stops playback and leaves the app as it was at its first start. Files that were
+    /// exported stay.
+    DeleteAllData,
+    /// Saves what happened lately in the Downloads folder.
+    ExportLog,
     /// Starts collecting sources.
     OpenStreamSession {
         meta_kind: String,
@@ -440,6 +451,22 @@ pub enum Reply {
         name: String,
         addons: Vec<ImportedAddon>,
     },
+    RecentStarts {
+        starts: Vec<RecentStart>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct RecentStart {
+    pub addon_name: String,
+    pub host: String,
+    /// Milliseconds since 1970.
+    pub at_ms: i64,
+    /// From **Play** until the first picture, if there was one.
+    pub first_frame_ms: Option<u32>,
+    pub attempts: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -504,6 +531,10 @@ impl From<registry::Profile> for ProfileItem {
 #[ts(export_to = "api.ts")]
 #[allow(clippy::large_enum_variant)] // Each is sent once, never stored in bulk.
 pub enum AppEvent {
+    /// All data was deleted. Everything known before is outdated.
+    Reset {
+        snapshot: AppSnapshot,
+    },
     ProfilesChanged {
         profiles: Vec<ProfileItem>,
     },
@@ -555,6 +586,15 @@ pub struct AppSnapshot {
     pub settings: Settings,
     /// By name.
     pub profiles: Vec<ProfileItem>,
+    pub about: About,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct About {
+    pub version: String,
+    pub player_version: String,
 }
 
 /// What the user set for the whole app, whatever the profile.

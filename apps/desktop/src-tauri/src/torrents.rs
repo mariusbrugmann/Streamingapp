@@ -58,6 +58,10 @@ impl TorrentControl for Torrents {
         self.0.leave_when_unused();
     }
 
+    async fn forget(&self) {
+        self.0.forget().await;
+    }
+
     fn shut_down(&self) {
         self.0.shut_down();
     }

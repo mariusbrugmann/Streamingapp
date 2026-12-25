@@ -11,16 +11,18 @@ use media_core::{
     library::Library,
     model::{Meta, StreamSource, Video},
     playback::{
-        Engine, OpenTitle, PlaybackPhase, TitleOpener, TorrentUse, TrackPreference,
+        Engine, OpenTitle, PlaybackPhase, PlaybackSnapshot, TitleOpener, TorrentUse,
+        TrackPreference,
         choose::{first_video, previous_video, video_label},
     },
     prepare::Preparer,
     probe::Prober,
     ranking::{self, Filters, Plays, Probe, RankContext, Ranked},
     registry::InstalledAddon,
-    router::{RouterAddon, SessionSnapshot, StreamRouter, StreamSession},
+    router::{Phase, RouterAddon, SessionSnapshot, StreamRouter, StreamSession},
     watching::{resume_ms, video_to_open},
 };
+use tokio::time::timeout;
 use url::Url;
 
 use crate::{
@@ -32,6 +34,7 @@ use crate::{
         StreamSessionView,
     },
     browse::Browser,
+    journal::{Journal, describe_source},
     library::title_info,
     links, lock,
     player::Reporter,
@@ -61,6 +64,7 @@ pub struct Titles {
     filters: Mutex<Filters>,
     plays: Mutex<Plays>,
     playback: Mutex<PlaybackSettings>,
+    journal: Arc<Journal>,
     emit: Emit,
     open: Mutex<Open>,
 }
@@ -156,10 +160,11 @@ impl Titles {
         prober: Arc<dyn Prober>,
         display_height: u16,
         library: Library,
-        filters: Filters,
+        journal: Arc<Journal>,
         emit: Emit,
-    ) -> Titles {
-        Titles {
+    ) -> Result<Titles, AppError> {
+        let filters = addons.filters()?;
+        Ok(Titles {
             addons,
             router,
             prober,
@@ -168,9 +173,10 @@ impl Titles {
             filters: Mutex::new(filters),
             plays: Mutex::default(),
             playback: Mutex::default(),
+            journal,
             emit,
             open: Mutex::default(),
-        }
+        })
     }
 
     /// Notes when the engine has moved on to the next episode.
@@ -244,6 +250,23 @@ impl Titles {
         })
     }
 
+    /// What the log may say about a source of the title that plays.
+    pub fn describe_source(&self, now: &PlaybackSnapshot, stream_id: &str) -> Option<String> {
+        let open = lock(&self.open);
+        let entry = open.entries.get(now.session_id.as_deref()?)?;
+        let updates = entry.session.updates();
+        let session = updates.borrow();
+        let mut streams = session.streams.iter().map(|ranked| &ranked.candidate);
+        let candidate = streams.find(|candidate| candidate.stream_id == stream_id)?;
+        let source = &candidate.stream.source;
+        let host = match source {
+            StreamSource::Torrent { .. } => Some("torrent"),
+            _ => source.host(),
+        };
+        let addon = candidate.addon_names.first().map_or("", |name| name);
+        Some(describe_source(addon, host))
+    }
+
     /// Where this video was left, in seconds.
     fn resume_at(&self, show: &Show, video_id: &str) -> f64 {
         // Starting at the beginning is better than not starting.
@@ -313,10 +336,18 @@ impl Titles {
     /// Sends every change until the session is dropped.
     fn report(&self, session: &StreamSession) {
         let mut updates = session.updates();
-        let emit = self.emit.clone();
+        let (emit, journal) = (self.emit.clone(), self.journal.clone());
         tokio::spawn(async move {
+            let mut last = Phase::Fetching;
             while updates.changed().await.is_ok() {
-                let session = view(&updates.borrow_and_update());
+                let session = {
+                    let now = updates.borrow_and_update();
+                    if last != now.phase {
+                        journal.answers(&now);
+                    }
+                    last = now.phase;
+                    view(&now)
+                };
                 emit(AppEvent::StreamSessionChanged { session });
             }
         });
@@ -515,12 +546,43 @@ impl Sessions {
         Ok(Reply::Done)
     }
 
-    fn stop(&self) {
+    pub fn stop(&self) {
         self.save();
         let mut open = lock(&self.titles.open);
         self.engine.stop();
         open.playing = None;
         open.tidy();
+    }
+
+    /// Stops, and closes the pages of all titles.
+    pub fn close_all(&self) {
+        self.stop();
+        lock(&self.titles.open).entries.clear();
+    }
+
+    /// So that nothing about the last title arrives later.
+    pub async fn wait_until_idle(&self) {
+        let mut updates = self.engine.updates();
+        let idle = updates.wait_for(|now| now.session_id.is_none());
+        // A player that hangs must not keep anyone from deleting data.
+        let _ = timeout(Duration::from_secs(2), idle).await;
+    }
+
+    /// As at the first start.
+    pub fn reset(&self, settings: &Settings) {
+        self.engine.set_volume(100);
+        self.engine.set_muted(false);
+        self.engine.set_speed(1.0);
+        self.engine.set_subtitle_delay(0.0);
+        self.engine.set_subtitle_scale(1.0);
+        self.apply_settings(settings, None);
+    }
+
+    /// Open titles no longer prefer sources that started quickly before.
+    pub fn forget_starts(&self) {
+        for entry in lock(&self.titles.open).entries.values() {
+            entry.session.forget_starts();
+        }
     }
 
     /// Saves the position of what plays, as the last one.

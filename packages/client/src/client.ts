@@ -1,6 +1,6 @@
 import type {
   AddonChange, AddonItem, AppError, AppEvent, Command, ConfigTarget, Filters, Inspection, Meta,
-  ImportedAddon, LinkTarget, Quality, Reply, Settings, StreamSession,
+  ImportedAddon, LinkTarget, Quality, RecentStart, Reply, Settings, StreamSession,
 } from "./generated/api.ts";
 import { Store, titleKey, type RowSet, type State } from "./store.ts";
 
@@ -75,6 +75,17 @@ export interface Client {
   /** Closes the notice without an answer. */
   dismissTorrentNotice(): Promise<void>;
   clearTorrentData(): Promise<void>;
+
+  /** Forgets positions and watched marks. The library stays. */
+  clearHistory(): Promise<void>;
+  /** Forgets how long sources took to start. */
+  clearTimings(): Promise<void>;
+  /** Newest first. */
+  getRecentStarts(): Promise<RecentStart[]>;
+  /** Leaves the app as it was at its first start. */
+  deleteAllData(): Promise<void>;
+  /** Saves it in the Downloads folder. Resolves to the file's name. */
+  exportLog(): Promise<string>;
 
   /** Shows what an addon offers without saving anything. */
   inspectAddon(text: string): Promise<Inspection>;
@@ -223,6 +234,11 @@ export function createClient(transport: Transport): Client {
     answerTorrentNotice: (accept) => done({ type: "answerTorrentNotice", accept }),
     dismissTorrentNotice: () => done({ type: "dismissTorrentNotice" }),
     clearTorrentData: () => done({ type: "clearTorrentData" }),
+    clearHistory: () => done({ type: "clearHistory" }),
+    clearTimings: () => done({ type: "clearTimings" }),
+    getRecentStarts: async () => (await send({ type: "getRecentStarts" }, "recentStarts")).starts,
+    deleteAllData: () => done({ type: "deleteAllData" }),
+    exportLog: async () => (await send({ type: "exportLog" }, "savedFile")).name,
 
     inspectAddon: async (text) =>
       (await send({ type: "inspectAddon", text }, "inspection")).inspection,

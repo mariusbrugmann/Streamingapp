@@ -145,12 +145,29 @@ impl Shelf {
         Ok(Reply::Done)
     }
 
+    /// The library stays.
+    pub fn clear_history(&self) -> Result<(), DatabaseError> {
+        let mut titles = self.library.titles()?;
+        titles.retain(|title| !title.watch.is_empty());
+        self.library.clear_history()?;
+        for SavedTitle { info, .. } in titles {
+            let state = self.title_state(&info.kind, &info.id)?;
+            (self.emit)(AppEvent::TitleStateChanged { state });
+        }
+        self.lists_changed()
+    }
+
     /// Keeps a saved title up to date once an addon has described it.
     pub async fn described(&self, kind: &str, id: &str) -> Result<(), AppError> {
         let Some(old) = self.library.title(kind, id)? else {
             return Ok(());
         };
-        if let Some(details) = self.browser.details(kind, id).await {
+        let details = self.browser.details(kind, id).await;
+        // It may have been forgotten in the meantime.
+        if self.library.title(kind, id)?.is_none() {
+            return Ok(());
+        }
+        if let Some(details) = details {
             let info = title_info(kind, id, "", Some(&details.meta));
             self.library.remember(&info)?;
             if self
@@ -168,6 +185,10 @@ impl Shelf {
     pub fn changed(&self, kind: &str, id: &str) -> Result<(), DatabaseError> {
         let state = self.title_state(kind, id)?;
         (self.emit)(AppEvent::TitleStateChanged { state });
+        self.lists_changed()
+    }
+
+    fn lists_changed(&self) -> Result<(), DatabaseError> {
         let (library, continue_watching) = self.items()?;
         (self.emit)(AppEvent::LibraryChanged {
             library,

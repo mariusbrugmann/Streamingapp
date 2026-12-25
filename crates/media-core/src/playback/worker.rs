@@ -17,7 +17,7 @@ use super::{
     },
 };
 use crate::{
-    history::{StartHistory, StartRecord, StartTiming},
+    history::{self, StartHistory, StartRecord, StartTiming},
     language::same,
     model::{StreamSource, Video},
     player::{
@@ -1156,6 +1156,7 @@ impl Worker {
             let record = StartRecord {
                 install_id: install_id.clone(),
                 host: host.to_owned(),
+                recorded_at: history::now(),
                 timing: current.timing.clone(),
             };
             let history = self.history.clone();

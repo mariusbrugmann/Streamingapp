@@ -1,5 +1,5 @@
 import type {
-  AddonItem, AddonStatus, CatalogInfo, LoadStatus, Meta, MissingItem, MetaPreview, PlayerPhase, PlayerSnapshot,
+  RecentStart, AddonItem, AddonStatus, CatalogInfo, LoadStatus, Meta, MissingItem, MetaPreview, PlayerPhase, PlayerSnapshot,
   Filters, StreamItem, StreamPhase, TorrentSettings, Track,
 } from "../generated/api.ts";
 import { ADDONS, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
@@ -58,6 +58,8 @@ export type Scenario = {
   torrents?: Partial<TorrentSettings>;
   /** The active one has `addons`. */
   profiles?: MockProfile[];
+  /** Newest first. */
+  starts?: RecentStart[];
 
   /** What the state must become, for tests. */
   rows?: { page: "home" | "search"; statuses: LoadStatus[] };

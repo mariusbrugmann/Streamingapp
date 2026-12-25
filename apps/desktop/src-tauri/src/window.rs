@@ -13,7 +13,7 @@ use std::{
 
 use media_app::{
     App, Services,
-    api::{AppError, Command, ErrorCode, Reply},
+    api::{About, AppError, Command, ErrorCode, Reply},
 };
 use media_core::{
     database::Database, player::PlayerEvent, probe::HttpProber, secrets_windows::DpapiSecretBox,
@@ -192,6 +192,10 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
         cache_dir,
         // Without this folder, saving a file says so.
         downloads: app.path().download_dir().ok(),
+        about: About {
+            version: app.package_info().version.to_string(),
+            player_version: player.mpv_version(),
+        },
         display_height: u16::try_from(height).unwrap_or(u16::MAX),
     };
     // Setting up starts tasks, so it has to happen inside the runtime.
