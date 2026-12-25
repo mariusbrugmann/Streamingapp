@@ -159,6 +159,32 @@ pub enum PlayerEvent {
     },
 }
 
+/// Which video of which torrent.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TorrentRequest {
+    pub info_hash: String,
+    /// The number of the file. Without it, `filename` decides, or else the size.
+    pub file_idx: Option<u32>,
+    pub filename: Option<String>,
+    pub trackers: Vec<String>,
+}
+
+/// Says what someone watches, so nothing of it is printed.
+impl fmt::Debug for TorrentRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TorrentRequest")
+    }
+}
+
+/// Speeds are in bytes per second.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentActivity {
+    pub peers: u32,
+    pub download_bps: u64,
+    pub upload_bps: u64,
+}
+
 /// Provides torrents as addresses the player can open.
 #[async_trait]
 pub trait TorrentSource: Send + Sync {
