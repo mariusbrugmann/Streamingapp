@@ -31,7 +31,7 @@ message: string,
  */
 retryable: boolean, };
 
-export type AppEvent = { "type": "reset", snapshot: AppSnapshot, } | { "type": "profilesChanged", profiles: Array<ProfileItem>, } | { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, } | { "type": "settingsChanged", settings: Settings, };
+export type AppEvent = { "type": "linkReceived", text: string, } | { "type": "reset", snapshot: AppSnapshot, } | { "type": "profilesChanged", profiles: Array<ProfileItem>, } | { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, } | { "type": "settingsChanged", settings: Settings, };
 
 export type AppSnapshot = { addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, player: PlayerSnapshot, library: Array<LibraryItem>, 
 /**
@@ -41,7 +41,11 @@ continueWatching: Array<WatchItem>, filters: Filters, settings: Settings,
 /**
  * By name.
  */
-profiles: Array<ProfileItem>, about: About, };
+profiles: Array<ProfileItem>, about: About, 
+/**
+ * A link to an addon that was opened in the browser, until it is dismissed.
+ */
+receivedLink: string | null, };
 
 /**
  * A catalog that can be browsed.
@@ -73,7 +77,7 @@ name: string, inLibrary: boolean, } | { "type": "setWatched", metaKind: string, 
 /**
  * Used when no addon has details.
  */
-name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "updateSettings", settings: Settings, } | { "type": "answerTorrentNotice", accept: boolean, } | { "type": "dismissTorrentNotice" } | { "type": "clearTorrentData" } | { "type": "clearHistory" } | { "type": "clearTimings" } | { "type": "getRecentStarts" } | { "type": "deleteAllData" } | { "type": "exportLog" } | { "type": "openStreamSession", metaKind: string, metaId: string, 
+name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "updateSettings", settings: Settings, } | { "type": "answerTorrentNotice", accept: boolean, } | { "type": "dismissTorrentNotice" } | { "type": "clearTorrentData" } | { "type": "clearHistory" } | { "type": "clearTimings" } | { "type": "getRecentStarts" } | { "type": "deleteAllData" } | { "type": "exportLog" } | { "type": "dismissLink" } | { "type": "openStreamSession", metaKind: string, metaId: string, 
 /**
  * Left out, the addon's suggestion or the first released episode is used.
  */
@@ -323,7 +327,11 @@ items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "se
 /**
  * What the user set for the whole app, whatever the profile.
  */
-export type Settings = { playback: PlaybackSettings, languages: LanguageSettings, subtitleStyle: SubtitleStyle, torrents: TorrentSettings, };
+export type Settings = { playback: PlaybackSettings, languages: LanguageSettings, subtitleStyle: SubtitleStyle, torrents: TorrentSettings, 
+/**
+ * Whether `stremio://` links in the browser open this app.
+ */
+openStremioLinks: boolean, };
 
 /**
  * Milliseconds since Play was pressed.

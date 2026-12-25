@@ -24,6 +24,8 @@ export type State = {
   /** By name. */
   profiles: ProfileItem[];
   about: About;
+  /** A link to an addon that was opened in the browser, until it is dismissed. */
+  receivedLink: string | null;
   /** What is known about titles that were opened, by `titleKey`. */
   titles: Record<string, TitleState>;
   fullscreen: boolean;
@@ -48,6 +50,7 @@ export const newSettings: Settings = {
   languages: { audio: [], showSubtitles: true, subtitles: [] },
   subtitleStyle: { yellow: false, boxed: false },
   torrents: { useTorrents: "ask", uploadLimitKb: 1000, diskLimitGb: 10 },
+  openStremioLinks: false,
 };
 
 export const titleKey = (kind: string, id: string) => `${kind}/${id}`;
@@ -59,7 +62,7 @@ export class Store {
   #state: State = {
     ready: false, startError: null, addons: [], catalogs: [], player: idlePlayer, rows: {}, sessions: {},
     library: [], continueWatching: [], filters: noFilters, settings: newSettings, profiles: [],
-    about: { version: "", playerVersion: "" }, titles: {}, fullscreen: false,
+    about: { version: "", playerVersion: "" }, receivedLink: null, titles: {}, fullscreen: false,
   };
   #listeners = new Set<() => void>();
   /** Kinds of news that came before the snapshot, which is older. */
@@ -79,6 +82,7 @@ export class Store {
     if (this.#news.has("reset")) return;
     const {
       addons, catalogs, player, library, continueWatching, filters, settings, profiles, about,
+      receivedLink,
     } = snapshot;
     this.#set({
       ready: true, about, player: newer(this.#state.player, player),
@@ -87,6 +91,7 @@ export class Store {
       ...(this.#news.has("filtersChanged") ? {} : { filters }),
       ...(this.#news.has("settingsChanged") ? {} : { settings }),
       ...(this.#news.has("profilesChanged") ? {} : { profiles }),
+      ...(this.#news.has("linkReceived") ? {} : { receivedLink }),
     });
   }
 
@@ -121,11 +126,17 @@ export class Store {
         return this.#set({ filters: event.filters });
       case "settingsChanged":
         return this.#set({ settings: event.settings });
+      case "linkReceived":
+        return this.#set({ receivedLink: event.text });
       case "profilesChanged":
         return this.#set({ profiles: event.profiles });
       case "titleStateChanged":
         return this.takeTitle(event.state);
     }
+  }
+
+  dismissLink() {
+    this.#set({ receivedLink: null });
   }
 
   setFullscreen(fullscreen: boolean) {

@@ -86,6 +86,8 @@ export interface Client {
   deleteAllData(): Promise<void>;
   /** Saves it in the Downloads folder. Resolves to the file's name. */
   exportLog(): Promise<string>;
+  /** The user has seen the link that came from the browser. */
+  dismissLink(): Promise<void>;
 
   /** Shows what an addon offers without saving anything. */
   inspectAddon(text: string): Promise<Inspection>;
@@ -238,6 +240,10 @@ export function createClient(transport: Transport): Client {
     clearTimings: () => done({ type: "clearTimings" }),
     getRecentStarts: async () => (await send({ type: "getRecentStarts" }, "recentStarts")).starts,
     deleteAllData: () => done({ type: "deleteAllData" }),
+    dismissLink: () => {
+      store.dismissLink();
+      return done({ type: "dismissLink" });
+    },
     exportLog: async () => (await send({ type: "exportLog" }, "savedFile")).name,
 
     inspectAddon: async (text) =>

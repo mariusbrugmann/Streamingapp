@@ -8,14 +8,14 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::Duration,
 };
 
 use async_trait::async_trait;
 use media_app::{
-    App, Services, TorrentControl,
+    App, LinkError, LinkRegistration, Services, TorrentControl,
     api::{About, AddonItem, AppError, AppEvent, AppSnapshot, Command, Reply},
 };
 use media_core::{
@@ -172,6 +172,23 @@ impl Prober for Working {
     }
 }
 
+/// Says whether the links open this app.
+#[derive(Default)]
+pub struct FakeLinks {
+    pub calls: Mutex<Vec<bool>>,
+    pub broken: AtomicBool,
+}
+
+impl LinkRegistration for FakeLinks {
+    fn set(&self, on: bool) -> Result<(), LinkError> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(LinkError);
+        }
+        self.calls.lock().unwrap().push(on);
+        Ok(())
+    }
+}
+
 pub struct Rig {
     pub app: App,
     pub dir: Arc<TempDir>,
@@ -181,6 +198,7 @@ pub struct Rig {
     pub opened: Arc<Mutex<Vec<String>>>,
     pub tested: Arc<Mutex<Vec<String>>>,
     events: Arc<Mutex<Vec<AppEvent>>>,
+    pub links: Arc<FakeLinks>,
 }
 
 /// Must be called inside a Tokio runtime.
@@ -196,6 +214,7 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
     let opened = Arc::new(Mutex::new(Vec::new()));
     let prober = Working::default();
     let tested = prober.0.clone();
+    let links = Arc::new(FakeLinks::default());
     let events = Arc::new(Mutex::new(Vec::new()));
     std::fs::create_dir_all(dir.path().join("downloads")).unwrap();
     let services = Services {
@@ -212,6 +231,7 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
         display_height: 1080,
         cache_dir: dir.path().join("cache"),
         downloads: Some(dir.path().join("downloads")),
+        links: links.clone(),
         about: About {
             version: "9.8.7".into(),
             player_version: "test player 6.5".into(),
@@ -233,6 +253,7 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
         player_events,
         opened,
         tested,
+        links,
         events,
     }
 }
@@ -249,7 +270,11 @@ impl Rig {
     pub async fn set(&self, parts: Value) -> Result<Reply, AppError> {
         let mut settings = serde_json::to_value(self.snapshot().await.settings).unwrap();
         for (part, values) in parts.as_object().unwrap() {
-            for (name, value) in values.as_object().unwrap() {
+            let Some(values) = values.as_object() else {
+                settings[part] = values.clone();
+                continue;
+            };
+            for (name, value) in values {
                 settings[part][name] = value.clone();
             }
         }

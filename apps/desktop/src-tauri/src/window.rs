@@ -29,7 +29,8 @@ use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 use crate::{
     layering,
-    startup::{StartupError, is_own_page, is_web_address, is_youtube},
+    startup::{StartupError, is_own_page, is_web_address, is_youtube, link_in},
+    stremio_links::windows::Registration,
     torrents::Torrents,
 };
 
@@ -196,6 +197,7 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
             version: app.package_info().version.to_string(),
             player_version: player.mpv_version(),
         },
+        links: Arc::new(Registration),
         display_height: u16::try_from(height).unwrap_or(u16::MAX),
     };
     // Setting up starts tasks, so it has to happen inside the runtime.
@@ -205,10 +207,20 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
             let _ = page.emit("app", event);
         })
     })?;
+    // `args` would panic at one that is not Unicode, which no link is.
+    let arguments = std::env::args_os().filter_map(|a| a.into_string().ok());
+    receive_link(&app, &arguments.collect::<Vec<_>>());
     Ok(Running {
         app: Arc::new(app),
         player,
     })
+}
+
+fn receive_link(app: &App, arguments: &[String]) {
+    if let Some(link) = link_in(arguments) {
+        trace("link");
+        app.receive_link(link);
+    }
 }
 
 /// Closing mpv's window needs the main thread to keep running, so it happens elsewhere.
@@ -277,8 +289,15 @@ pub fn run() {
     trace("started");
     tauri::Builder::default()
         // Must come first, so that a second start ends before it does anything.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
             trace("started again");
+            // Missing while the first start is still setting up.
+            if let Some(shell) = app.try_state::<Shell>() {
+                let running = lock(&shell.running).as_ref().map(|r| r.app.clone());
+                if let Some(app) = running {
+                    receive_link(&app, &arguments);
+                }
+            }
             bring_forward(app);
         }))
         .plugin(tauri_plugin_opener::init())

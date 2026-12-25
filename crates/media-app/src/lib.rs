@@ -70,7 +70,18 @@ pub struct Services {
     /// Where files for the user go.
     pub downloads: Option<PathBuf>,
     pub about: About,
+    pub links: Arc<dyn LinkRegistration>,
 }
+
+/// Decides whether `stremio://` links in the browser open this app.
+pub trait LinkRegistration: Send + Sync {
+    /// Turning it on again must do no harm.
+    fn set(&self, on: bool) -> Result<(), LinkError>;
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Windows did not let the app open these links.")]
+pub struct LinkError;
 
 /// Plays torrents. Must do nothing on the network before the first `open`.
 #[async_trait]
@@ -101,6 +112,8 @@ pub struct App {
     changing_profile: Mutex<()>,
     downloads: Option<PathBuf>,
     about: About,
+    links: Arc<dyn LinkRegistration>,
+    received_link: Mutex<Option<String>>,
     journal: Arc<Journal>,
     database: Database,
     torrents: Arc<dyn TorrentControl>,
@@ -117,6 +130,10 @@ impl App {
         let emit: Emit = Arc::new(emit);
         let settings = settings::load(&services.database)?;
         settings::limit(&*services.torrents, &settings);
+        if settings.open_stremio_links {
+            // The app may have moved. If this fails, the links still open the old one.
+            let _ = services.links.set(true);
+        }
         let registry = Registry::new(services.database.clone(), services.secrets.clone())?;
         let library = Library::new(services.database.clone(), services.secrets);
         let client = http_client()?;
@@ -192,6 +209,8 @@ impl App {
             changing_profile: Mutex::default(),
             downloads: services.downloads,
             about: services.about,
+            links: services.links,
+            received_link: Mutex::default(),
             journal,
             database: services.database.clone(),
             torrents: services.torrents,
@@ -215,6 +234,9 @@ impl App {
         let mut settings = now.clone();
         change(&mut settings);
         let settings = settings::check(settings)?;
+        if now.open_stremio_links != settings.open_stremio_links {
+            self.links.set(settings.open_stremio_links)?;
+        }
         settings::save(&self.database, &settings)?;
         let before = std::mem::replace(&mut *now, settings.clone());
         settings::limit(&*self.torrents, &settings);
@@ -238,6 +260,7 @@ impl App {
             settings: lock(&self.settings).clone(),
             profiles: self.addons.profiles()?,
             about: self.about.clone(),
+            received_link: lock(&self.received_link).clone(),
         })
     }
 
@@ -260,6 +283,10 @@ impl App {
             Command::GetRecentStarts => self.recent_starts(),
             Command::DeleteAllData => self.delete_all_data().await,
             Command::ExportLog => self.export_log(),
+            Command::DismissLink => {
+                *lock(&self.received_link) = None;
+                Ok(Reply::Done)
+            }
             Command::InspectAddon { text } => self.addons.inspect(&text).await,
             Command::InstallAddon { text } => self.addons.install(&text).await,
             Command::UpdateAddon { install_id, patch } => self.addons.update(&install_id, patch),

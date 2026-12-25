@@ -267,6 +267,8 @@ pub enum Command {
     DeleteAllData,
     /// Saves what happened lately in the Downloads folder.
     ExportLog,
+    /// The user has seen the link that arrived from the browser.
+    DismissLink,
     /// Starts collecting sources.
     OpenStreamSession {
         meta_kind: String,
@@ -531,6 +533,10 @@ impl From<registry::Profile> for ProfileItem {
 #[ts(export_to = "api.ts")]
 #[allow(clippy::large_enum_variant)] // Each is sent once, never stored in bulk.
 pub enum AppEvent {
+    /// A link to an addon was opened in the browser.
+    LinkReceived {
+        text: String,
+    },
     /// All data was deleted. Everything known before is outdated.
     Reset {
         snapshot: AppSnapshot,
@@ -587,6 +593,8 @@ pub struct AppSnapshot {
     /// By name.
     pub profiles: Vec<ProfileItem>,
     pub about: About,
+    /// A link to an addon that was opened in the browser, until it is dismissed.
+    pub received_link: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -606,6 +614,8 @@ pub struct Settings {
     pub languages: LanguageSettings,
     pub subtitle_style: SubtitleStyle,
     pub torrents: TorrentSettings,
+    /// Whether `stremio://` links in the browser open this app.
+    pub open_stremio_links: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

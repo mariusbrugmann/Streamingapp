@@ -155,6 +155,7 @@ export function mockTransport(name: ScenarioName): Transport {
     return `${name}${count > 1 ? ` (${count})` : ""}.${extension}`;
   }
   let starts = scenario.starts ?? [];
+  let receivedLink = scenario.receivedLink ?? null;
 
   // Rows
 
@@ -671,7 +672,7 @@ export function mockTransport(name: ScenarioName): Transport {
   const snapshot = (): AppSnapshot => ({
     addons, catalogs: catalogs(), player, library: shelf.library(),
     continueWatching: shelf.continueWatching(), filters, settings, profiles: profileItems(),
-    about: { version: "0.1.0", playerVersion: "preview" },
+    about: { version: "0.1.0", playerVersion: "preview" }, receivedLink,
   });
 
   async function handle(command: Command): Promise<Reply> {
@@ -807,6 +808,9 @@ export function mockTransport(name: ScenarioName): Transport {
         profiles = [active];
         setPlayer({ ...idlePlayer, revision: player.revision });
         emit({ type: "reset", snapshot: snapshot() });
+        return done;
+      case "dismissLink":
+        receivedLink = null;
         return done;
       case "exportLog":
         await wait(200);

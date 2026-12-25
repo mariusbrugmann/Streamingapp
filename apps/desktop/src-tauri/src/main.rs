@@ -5,6 +5,8 @@ mod layering;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod startup;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod stremio_links;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod torrents;
 #[cfg(windows)]
 mod window;

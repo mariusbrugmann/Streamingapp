@@ -106,3 +106,37 @@ for (const size of SIZES) {
     await fits(page);
   });
 }
+
+test("a link from the browser is offered, and installed only when asked to", async ({ page }) => {
+  await open(page, "link-received");
+  const dialog = page.getByRole("dialog", { name: "Install an addon" });
+  const install = dialog.getByRole("button", { name: "Install", exact: true });
+  await expect(install).toBeVisible();
+  await accessible(page);
+  expect((await sent(page, "inspectAddon")).map(({ text }) => text))
+    .toEqual(["stremio://new.example/manifest.json"]);
+  expect(await sent(page, "installAddon")).toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect(await sent(page, "dismissLink")).toHaveLength(1);
+  expect(await sent(page, "installAddon")).toEqual([]);
+});
+
+test("a link from the browser can be installed", async ({ page }) => {
+  await open(page, "link-received");
+  const dialog = page.getByRole("dialog", { name: "Install an addon" });
+  await dialog.getByRole("button", { name: "Install", exact: true }).click();
+  await expect(dialog).toContainText("is installed");
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(dialog).toHaveCount(0);
+});
+
+test("a link from the browser waits until the player is left", async ({ page }) => {
+  await open(page, "link-while-watching");
+  await expect(control(page, "Back")).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "Install an addon" });
+  await expect(dialog).toHaveCount(0);
+  expect(await sent(page, "inspectAddon")).toEqual([]);
+  await page.evaluate(() => void (location.hash = "/"));
+  await expect(dialog).toBeVisible();
+});

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { toAppError, type AppError, type Inspection } from "@app/client";
 import { useClient } from "../state.ts";
 import { Dialog } from "./Dialog.tsx";
@@ -10,14 +10,17 @@ type Step =
   | { at: "review"; found: Inspection; error?: AppError; installing?: boolean }
   | { at: "installed"; name: string };
 
-export function InstallDialog({ close, show }: {
+export function InstallDialog({ link = "", close, show }: {
+  /** Checked at once. Nothing is installed before the user says so. */
+  link?: string;
   close: () => void;
   /** Points at an addon that is already in the list. */
   show: (installId: string) => void;
 }) {
   const client = useClient();
-  const [text, setText] = useState("");
-  const [step, setStep] = useState<Step>({ at: "input" });
+  const [text, setText] = useState(link);
+  const [step, setStep] = useState<Step>({ at: link ? "checking" : "input" });
+  const id = useId();
   const input = useRef<HTMLTextAreaElement>(null);
   /** Goes up with every new check and cancel, so that late answers are recognised. */
   const turn = useRef(0);
@@ -26,8 +29,7 @@ export function InstallDialog({ close, show }: {
     if (step.at === "input") input.current?.focus();
   }, [step.at]);
 
-  const check = async (event: FormEvent) => {
-    event.preventDefault();
+  const check = async () => {
     if (!text.trim()) return;
     const mine = ++turn.current;
     setStep({ at: "checking" });
@@ -37,6 +39,14 @@ export function InstallDialog({ close, show }: {
     } catch (error) {
       if (mine === turn.current) setStep({ at: "input", error: toAppError(error) });
     }
+  };
+  useEffect(() => {
+    if (link) void check();
+    // Only when it opens.
+  }, []);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void check();
   };
   const install = async (found: Inspection) => {
     setStep({ at: "review", found, installing: true });
@@ -64,10 +74,10 @@ export function InstallDialog({ close, show }: {
   return (
     <Dialog title="Install an addon" close={close}>
       {(step.at === "input" || step.at === "checking") && (
-        <form onSubmit={(event) => void check(event)}>
-          <label htmlFor="addon-text">The addon’s link, or its manifest as JSON</label>
+        <form onSubmit={submit}>
+          <label htmlFor={id}>The addon’s link, or its manifest as JSON</label>
           <textarea
-            id="addon-text"
+            id={id}
             ref={input}
             rows={3}
             spellCheck={false}
@@ -76,7 +86,7 @@ export function InstallDialog({ close, show }: {
             readOnly={step.at === "checking"}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) void check(event);
+              if (event.key === "Enter" && !event.shiftKey) submit(event);
             }}
           />
           {step.at === "input" && step.error && (

@@ -21,6 +21,12 @@ pub fn is_youtube(url: &Url) -> bool {
         && host.is_some_and(|h| ["youtube.com", "www.youtube.com", "youtu.be"].contains(&h))
 }
 
+/// The link that Windows passed on, among everything the app was started with.
+pub fn link_in(arguments: &[String]) -> Option<&str> {
+    let mut arguments = arguments.iter().map(String::as_str);
+    arguments.find(|argument| argument.starts_with("stremio://"))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StartupError {
     #[error("The folder for the app's data could not be created.")]
@@ -94,6 +100,18 @@ mod tests {
             assert_eq!(is_youtube(&url), is, "{address}");
             assert!(!is_own_page(&url), "{address}");
         }
+    }
+
+    #[test]
+    fn finds_the_link_it_was_started_with() {
+        let link_in = |arguments: &[&str]| {
+            let all: Vec<_> = arguments.iter().map(|a| (*a).to_owned()).collect();
+            link_in(&all).map(str::to_owned)
+        };
+        let link = "stremio://addon.example/manifest.json";
+        let found = link_in(&["app.exe", "--x", link, "stremio://b"]);
+        assert_eq!(found.as_deref(), Some(link));
+        assert_eq!(link_in(&["app.exe", "https://addon.example/"]), None);
     }
 
     #[test]

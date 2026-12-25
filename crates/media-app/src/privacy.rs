@@ -55,6 +55,11 @@ impl App {
             let _changing = lock(&self.changing_profile);
             let mut now = lock(&self.settings);
             self.database.reset()?;
+            if now.open_stremio_links {
+                // Windows may refuse, but the data is gone.
+                let _ = self.links.set(false);
+            }
+            *lock(&self.received_link) = None;
             let settings = settings::load(&self.database)?;
             settings::limit(&*self.torrents, &settings);
             self.sessions.reset(&settings);

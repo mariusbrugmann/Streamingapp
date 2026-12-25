@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { InstallDialog } from "./parts/InstallDialog.tsx";
 import { Notice } from "./parts/Notice.tsx";
 import { moveWithArrows } from "./parts/arrows.ts";
 import { useRestoredPage } from "./restore.ts";
@@ -11,7 +12,7 @@ import { Library } from "./screens/Library.tsx";
 import { Player } from "./screens/Player.tsx";
 import { Search } from "./screens/Search.tsx";
 import { YouTube } from "./screens/YouTube.tsx";
-import { closeTitle, setProblem, useApp, useClient, useProblem } from "./state.ts";
+import { attempt, closeTitle, setProblem, useApp, useClient, useProblem } from "./state.ts";
 
 const SEARCH_WAIT_MS = 300;
 /** These fill the window. They keep the title they came from, so that going back finds its sources. */
@@ -59,6 +60,7 @@ export function App({ extra }: {
         {ready && <Screen key={place.key} route={route} />}
       </main>
       <Problem />
+      {ready && !WATCHING.includes(route.page) && <ReceivedLink />}
     </>
   );
 }
@@ -109,6 +111,25 @@ function SearchBox({ route }: { route: Route }) {
       placeholder="Search"
       value={draft}
       onChange={(event) => setDraft(event.target.value)}
+    />
+  );
+}
+
+/** Offers the addon whose link was opened in the browser. */
+function ReceivedLink() {
+  const client = useClient();
+  const link = useApp((s) => s.receivedLink);
+  if (!link) return null;
+  const dismiss = () => void attempt(client.dismissLink());
+  return (
+    <InstallDialog
+      key={link}
+      link={link}
+      close={dismiss}
+      show={() => {
+        dismiss();
+        go("/addons");
+      }}
     />
   );
 }

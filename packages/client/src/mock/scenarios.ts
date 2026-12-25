@@ -60,6 +60,8 @@ export type Scenario = {
   profiles?: MockProfile[];
   /** Newest first. */
   starts?: RecentStart[];
+  /** Opened in the browser. */
+  receivedLink?: string;
 
   /** What the state must become, for tests. */
   rows?: { page: "home" | "search"; statuses: LoadStatus[] };
@@ -452,6 +454,15 @@ const all = {
   "player-ended-next": {
     about: "The end, with another episode", route: "/player", phase: "ended",
     player: { next: { videoId: "e1-2", label: "S1 E2 · Weather Permitting", startsInMs: null } },
+  },
+
+  "link-received": {
+    about: "An addon’s link was opened in the browser", route: "/",
+    receivedLink: "stremio://new.example/manifest.json",
+  },
+  "link-while-watching": {
+    about: "The same during a film", route: "/player", phase: "playing",
+    receivedLink: "stremio://new.example/manifest.json",
   },
 
   addons: { about: "Some addons", route: "/addons" },
