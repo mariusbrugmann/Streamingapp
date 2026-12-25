@@ -236,6 +236,8 @@ pub enum FailReason {
     TorrentUnavailable,
     #[error("There is not enough free disk space for this torrent.")]
     DiskFull,
+    #[error("The torrent could not be saved to the disk.")]
+    DiskFault,
     #[error("Torrents are turned off.")]
     TorrentsOff,
     #[error("This source could not be played.")]

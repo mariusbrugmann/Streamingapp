@@ -72,7 +72,7 @@ crates/core            Sessions and orchestration. No Tauri dependency.
 
 ### Installing
 1. Input starting with `{` is JSON. `stremio://` becomes `https://`. A bare `https://` base gets `/manifest.json`.
-2. Plain `http://` is accepted only for localhost and private-network addresses, with a warning. **[call]**
+2. Plain `http://` is accepted only for localhost, private-network addresses and names that exist only at home (without a dot, or ending in `.local`, `.lan`, `.home.arpa` or `.internal`), with a warning. **[call]**
 3. Fetch (5 s, 2 MB cap), validate, then show name, host, resources, and the `adult`/`p2p` flags. Nothing is saved until the user confirms.
 4. `configurationRequired` shows Configure instead of Install. It opens the addon's `/configure` page in the user's browser. The app registers as a `stremio://` handler **only if the user opts in**; otherwise they paste the link.
 

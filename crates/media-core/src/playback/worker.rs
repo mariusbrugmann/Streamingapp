@@ -465,6 +465,7 @@ impl Worker {
             title.session.set_context(title.context.clone());
         }
         if torrents == TorrentUse::Ask {
+            self.stop_search();
             return Publish::Now;
         }
         let asking = current.asking.take();
@@ -499,8 +500,9 @@ impl Worker {
         }
     }
 
-    /// Ends what the user no longer wants. The place in the film stays.
-    fn stop_torrents(&mut self) {
+    /// Ends a change to a torrent that is being looked for. What plays goes on.
+    fn stop_search(&mut self) {
+        let must_ask = self.must_ask();
         let Some(current) = &mut self.current else {
             return;
         };
@@ -508,11 +510,14 @@ impl Worker {
             .switch
             .as_mut()
             .and_then(|s| s.testing.take_if(|c| is_torrent(c)));
-        if testing.is_some()
+        if let Some(candidate) = testing
             && let Some(mut switch) = current.switch.take()
         {
             switch.task = None;
             match switch.target {
+                Target::Stream if must_ask => {
+                    current.asking = Some(Asking::Picked(Box::new(candidate)));
+                }
                 Target::Stream => current.notice = Some(FailReason::TorrentsOff.to_string()),
                 Target::Quality => {
                     current.switch = Some(switch);
@@ -520,6 +525,11 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Ends what the user no longer wants. The place in the film stays.
+    fn stop_torrents(&mut self) {
+        self.stop_search();
         let Some(current) = &mut self.current else {
             return;
         };

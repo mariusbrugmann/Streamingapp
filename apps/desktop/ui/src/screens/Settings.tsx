@@ -213,6 +213,7 @@ function Privacy({ clearedStarts }: { clearedStarts: () => void }) {
   const client = useClient();
   const [asking, setAsking] = useState<"history" | "everything" | null>(null);
   const [said, setSaid] = useState("");
+  const [deleting, setDeleting] = useState(false);
   const close = () => setAsking(null);
   const run = async (work: Promise<void>, text: string) => {
     close();
@@ -221,7 +222,13 @@ function Privacy({ clearedStarts }: { clearedStarts: () => void }) {
   };
   const deleteAll = async () => {
     close();
-    if (!(await attempt(client.deleteAllData()))) return;
+    setDeleting(true);
+    setSaid("Deleting…");
+    if (!(await attempt(client.deleteAllData()))) {
+      setDeleting(false);
+      setSaid("");
+      return;
+    }
     forgetPages();
     go("/");
   };
@@ -240,7 +247,9 @@ function Privacy({ clearedStarts }: { clearedStarts: () => void }) {
         >
           Clear start times
         </button>
-        <button type="button" onClick={() => setAsking("everything")}>Delete all data</button>
+        <button type="button" disabled={deleting} onClick={() => setAsking("everything")}>
+          Delete all data
+        </button>
       </div>
       <p role="status">{said}</p>
       {asking === "history" && (

@@ -165,6 +165,9 @@ test("deleting all data says what is lost and starts afresh", async ({ page }) =
     "all profiles, addons and their links, your library, positions and settings");
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
   await dialog.getByRole("button", { name: "Delete all data" }).click();
+  const privacy = section(page, "Privacy");
+  await expect(privacy.getByRole("status")).toHaveText("Deleting…");
+  await expect(privacy.getByRole("button", { name: "Delete all data" })).toBeDisabled();
   await shows(page, { action: "Install an addon" });
   await expect(page).toHaveURL(/#\/$/);
   await visit(page, "/library");

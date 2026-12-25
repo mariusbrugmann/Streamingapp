@@ -2584,6 +2584,32 @@ async fn turning_off_ends_a_switch_to_a_torrent() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn asking_again_during_a_search_goes_on_with_the_old_video() {
+    let (r, torrents) = torrent_rig(TorrentUse::On);
+    let title = mixed(&r, &["1080p", "t1"]).await;
+    let (link, id) = (id_of(&title, "1080p"), id_of(&title, "t1"));
+    r.engine().play_stream(title, &link, 0.0);
+    settle().await;
+    r.first_frame().await;
+    r.engine().switch_stream(&id);
+    wait_ms(500).await;
+    r.engine().set_torrent_use(TorrentUse::Ask);
+    wait_ms(30_000).await;
+    assert_eq!(torrents.counts(), (1, 1), "the search ended");
+    let now = r.now();
+    assert_eq!(now.phase, Phase::Playing);
+    assert!(
+        now.torrent_notice.is_some(),
+        "it was picked, so it is asked about"
+    );
+    assert_eq!(r.loaded(), ["1080p"]);
+
+    r.engine().set_torrent_use(TorrentUse::On);
+    wait_ms(2000).await;
+    assert_eq!(torrents.counts(), (2, 1));
+}
+
+#[tokio::test(start_paused = true)]
 async fn losing_the_video_behind_the_notice_keeps_the_question() {
     for accept in [true, false] {
         let (r, _) = torrent_rig(TorrentUse::Ask);

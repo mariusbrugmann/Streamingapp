@@ -119,7 +119,7 @@ export function Addons() {
   );
 }
 
-/** Addons whose links did not come with an imported profile. */
+/** Addons whose links did not come with an imported profile, or could not be read. */
 function Missing({ items, add }: { items: MissingItem[]; add: () => void }) {
   const client = useClient();
   const dismiss = async ({ addonId }: MissingItem) => {
@@ -134,12 +134,13 @@ function Missing({ items, add }: { items: MissingItem[]; add: () => void }) {
     <section className="missing">
       <h2 id={id}>To add again</h2>
       <p className="dim">
-        The links of these addons did not come with the profile. Their settings return once you add
-        them.
+        The links of these addons did not come with the profile, or Windows can no longer open them.
+        Their settings return once you add them.
       </p>
       <ul aria-labelledby={id}>
-        {items.map((item) => (
-          <li key={item.addonId}>
+        {items.map((item, at) => (
+          // One addon can be missing twice, with different settings.
+          <li key={`${item.addonId} ${at}`}>
             <span>{item.name}</span>
             <button type="button" aria-label={`Add ${item.name}`} onClick={add}>Add</button>
             <button

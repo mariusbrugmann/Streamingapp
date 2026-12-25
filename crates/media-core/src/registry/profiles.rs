@@ -262,7 +262,7 @@ pub(super) fn take_missing(
     Ok(Some(taken.choices))
 }
 
-fn read_missing(text: &str) -> Vec<MissingAddon> {
+pub(super) fn read_missing(text: &str) -> Vec<MissingAddon> {
     // Losing the reminder is better than not starting.
     serde_json::from_str(text).unwrap_or_default()
 }

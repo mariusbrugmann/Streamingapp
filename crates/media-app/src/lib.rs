@@ -138,6 +138,7 @@ impl App {
             let _ = services.links.set(true);
         }
         let registry = Registry::new(services.database.clone(), services.secrets.clone())?;
+        let lost = registry.lost();
         let library = Library::new(services.database.clone(), services.secrets);
         let client = http_client()?;
         let era = Arc::new(Era::default());
@@ -157,6 +158,9 @@ impl App {
             history.clone(),
         ));
         let journal = Arc::new(Journal::new());
+        if lost > 0 {
+            journal.note(format!("The links of {lost} addons could not be read"));
+        }
         let titles = Arc::new(Titles::new(
             addons.clone(),
             StreamRouter::with_history(history),
