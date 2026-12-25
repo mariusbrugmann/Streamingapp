@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
+fs4 = "1.1"
 getrandom = "0.4.4"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

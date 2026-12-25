@@ -62,6 +62,7 @@ impl TorrentSource for NoTorrents {
 impl TorrentControl for NoTorrents {
     fn set_limits(&self, _: Option<u32>, _: u32) {}
     async fn clear(&self) {}
+    fn leave_when_unused(&self) {}
     fn shut_down(&self) {}
 }
 

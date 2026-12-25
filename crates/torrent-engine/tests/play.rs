@@ -26,12 +26,17 @@ use torrent_engine::{Limits, Opened, Options, TorrentEngine};
 
 const MB: usize = 1 << 20;
 
-/// 40 MB in which no two places look the same.
+/// How a Matroska file starts.
+const EBML: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
+
+/// 40 MB in which no two places look the same, starting like a video.
 static FILM: LazyLock<Vec<u8>> = LazyLock::new(|| film(40));
 
 fn film(megabytes: usize) -> Vec<u8> {
     let words = (0..megabytes * MB / 8).map(|i| (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-    words.flat_map(u64::to_le_bytes).collect()
+    let mut film: Vec<u8> = words.flat_map(u64::to_le_bytes).collect();
+    film[..4].copy_from_slice(&EBML);
+    film
 }
 
 struct Setup {
@@ -53,6 +58,7 @@ fn options(folder: PathBuf) -> Options {
         limits: limit(10 << 10),
         public_network: false,
         idle_after: Duration::from_secs(600),
+        keep_free: 0,
     }
 }
 
@@ -415,6 +421,53 @@ async fn starts_without_internet() {
     assert!(bytes(&opened, "bytes=0-99").await == FILM[..100]);
 }
 
+/// The saved list of the network's nodes also names a port.
+#[tokio::test(flavor = "multi_thread")]
+async fn starts_when_the_saved_port_is_taken() {
+    let mut setup = film_setup().await;
+    let taken = std::net::UdpSocket::bind("[::]:0")
+        .or_else(|_| std::net::UdpSocket::bind("0.0.0.0:0"))
+        .unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let (id, low, high) = ("1".repeat(40), "0".repeat(40), "f".repeat(40));
+    let nodes = format!(
+        r#"{{"addr":"0.0.0.0:{port}","table":{{"id":"{id}","size":0,"buckets":{{"data":[
+        {{"bits":160,"start":"{low}","end_inclusive":"{high}","data":{{"Leaf":{{"nodes":[],
+        "last_refreshed":"0s"}}}}}}],"size":0,"max_size":512}}}}}}"#
+    );
+    std::fs::write(setup.dir.path().join("torrent-nodes.json"), nodes).unwrap();
+    setup.engine = TorrentEngine::new(Options {
+        public_network: true,
+        ..options(setup.stored())
+    });
+    setup.open().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trackers_work_without_the_public_network() {
+    let mut setup = film_setup().await;
+    // Opening the list of nodes fails.
+    let nodes = setup.dir.path().join("torrent-nodes.json");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&nodes, &nodes).unwrap();
+    #[cfg(windows)]
+    std::fs::create_dir(&nodes).unwrap();
+    setup.engine = TorrentEngine::new(Options {
+        public_network: true,
+        ..options(setup.stored())
+    });
+    setup.open().await;
+}
+
+/// The player would follow a playlist to other addresses, whatever it is called.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playlist_that_is_called_a_video_is_refused() {
+    let list = b"#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1:9/x\n";
+    let setup = setup(&[("film.mkv", list), ("b.txt", b"b")]).await;
+    let result = within(10, setup.engine.open(&setup.request())).await;
+    assert_eq!(result.err(), Some(FailReason::NotVideo));
+}
+
 /// With enough read ahead, the library lets its peers sleep for 5 s. A jump must wake them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_jump_does_not_wait_for_sleeping_peers() {
@@ -474,6 +527,50 @@ async fn plays_a_film_larger_than_the_limit() {
     assert!(most > 40 * MB as u64, "{most}");
     // A part or two can be added before the oldest are gone.
     assert!(most <= 144 * MB as u64, "{most}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaves_room_on_the_disk() {
+    let big = film(400);
+    let mut setup = setup(&[("film.mkv", &big)]).await;
+    // Nothing is ever free enough, so it makes do with little.
+    setup.engine = TorrentEngine::new(Options {
+        keep_free: u64::MAX,
+        ..options(setup.stored())
+    });
+    let opened = setup.open().await;
+    let most = read_and_watch(&opened, &big, 0, &setup.stored()).await;
+    assert!(most <= 304 * MB as u64, "{most}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_disk_costs_other_torrents_their_data() {
+    let setup = film_setup().await;
+    let shared = setup.dir.path().join("other");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::write(shared.join("other.mkv"), &FILM[..]).unwrap();
+    let seeder = Seeder::start(&shared).await;
+    let other = TorrentRequest {
+        info_hash: seeder.info_hash.clone(),
+        trackers: vec![seeder.tracker.clone()],
+        ..setup.request()
+    };
+    let opened = within(10, setup.engine.open(&other)).await.unwrap();
+    bytes(&opened, "bytes=0-").await;
+    drop(opened);
+
+    let opened = setup.open().await;
+    let mut response = get(&opened, None).await;
+    within(10, response.chunk()).await.unwrap();
+    // From now on nothing can be written for this one.
+    std::fs::remove_dir_all(setup.stored().join("2")).unwrap();
+    std::fs::write(setup.stored().join("2"), "").unwrap();
+    let ended = async { while let Ok(Some(_)) = response.chunk().await {} };
+    within(10, ended).await;
+    drop(opened);
+    assert!(setup.stored().join("1").exists());
+    setup.open().await;
+    assert!(!setup.stored().join("1").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -623,6 +720,24 @@ async fn leaves_the_network_when_idle() {
     eventually("data is left", || size_of(&setup.stored()) == 0).await;
     let opened = setup.open().await;
     assert!(bytes(&opened, "bytes=0-99").await == FILM[..100]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaves_the_network_when_asked() {
+    let setup = film_setup().await;
+    let opened = setup.open().await;
+    setup.engine.leave_when_unused();
+    sleep(Duration::from_millis(300)).await;
+    assert!(setup.engine.is_running(), "it left during a film");
+    drop(opened);
+    eventually("still running", || !setup.engine.is_running()).await;
+    // It is asked once, and does not count for the next film.
+    drop(setup.open().await);
+    sleep(Duration::from_millis(300)).await;
+    assert!(setup.engine.is_running());
+    // Also when nothing has been open for a while.
+    setup.engine.leave_when_unused();
+    eventually("still running", || !setup.engine.is_running()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

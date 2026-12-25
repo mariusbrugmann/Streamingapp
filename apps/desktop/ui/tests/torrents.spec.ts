@@ -116,6 +116,7 @@ test("torrents can be set up beside the filters", async ({ page }) => {
   await expect(dialog.getByText("1 of 6 sources is hidden.")).toBeVisible();
   await dialog.getByLabel("Upload limit").fill("");
   await dialog.getByLabel("Disk space").fill("25");
+  await dialog.getByLabel("Disk space").press("Tab");
   await expect.poll(() => lastSettings(page)).toEqual({
     useTorrents: "off", uploadLimitKb: null, diskLimitGb: 25,
   });
@@ -150,6 +151,24 @@ test("wrong torrent limits are explained and not sent", async ({ page }) => {
   }
   await dialog.getByRole("button", { name: "Done" }).click();
   expect(await sent(page, "updateSettings")).toEqual([]);
+});
+
+test("a torrent limit applies once it is typed, and not halfway", async ({ page }) => {
+  await open(page, "detail");
+  await control(page, "Filters").click();
+  const upload = settings(page).getByLabel("Upload limit");
+  // Taking the old number away is not a wish for no limit.
+  await upload.fill("");
+  await page.waitForTimeout(600);
+  await upload.fill("5");
+  await page.waitForTimeout(600);
+  expect(await sent(page, "updateSettings")).toEqual([]);
+  await upload.fill("500");
+  await upload.press("Enter");
+  await expect.poll(async () => (await lastSettings(page))?.uploadLimitKb).toBe(500);
+  await settings(page).getByLabel("Disk space").fill("20");
+  await settings(page).getByLabel("Use torrents").focus();
+  await expect.poll(async () => (await lastSettings(page))?.diskLimitGb).toBe(20);
 });
 
 test("the notice is still there after a reload", async ({ page }) => {

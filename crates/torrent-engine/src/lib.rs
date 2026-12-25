@@ -13,7 +13,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -32,12 +32,15 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 pub use files::choose_file;
+use files::{START, starts_like_a_video};
 use parts::Parts;
 use server::{Route, Server};
 use torrent::{Hold, Lease, Reader, Torrent};
 
 /// How many files can be read at the same time, across all torrents.
 const READERS: usize = 32;
+/// What torrents may always use, in bytes. With less, a film would start afresh all the time.
+const LEAST_SPACE: u64 = 256 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -55,6 +58,8 @@ pub struct Options {
     pub public_network: bool,
     /// How long to stay in the network when nothing is open.
     pub idle_after: Duration,
+    /// In bytes: how much of the disk to leave to others, if there is a choice.
+    pub keep_free: u64,
 }
 
 /// Does nothing until the first torrent is opened. Must be used inside a Tokio runtime.
@@ -74,6 +79,8 @@ pub struct TorrentEngine {
     space: Arc<Notify>,
     /// How many torrents are open or being opened.
     busy: watch::Sender<usize>,
+    /// Whether to leave the network without waiting for the next torrent.
+    unused: AtomicBool,
     closed: CancellationToken,
     /// Once the folder is empty.
     emptied: CancellationToken,
@@ -144,6 +151,7 @@ impl TorrentEngine {
             next: AtomicU64::new(1),
             space: Default::default(),
             busy: watch::Sender::new(0),
+            unused: AtomicBool::new(false),
             closed: CancellationToken::new(),
             emptied,
             changing: Default::default(),
@@ -155,6 +163,7 @@ impl TorrentEngine {
     pub async fn open(&self, request: &TorrentRequest) -> Result<Opened, FailReason> {
         self.busy.send_modify(|n| *n += 1);
         let busy = Busy(self.busy.clone());
+        self.unused.store(false, Ordering::Relaxed);
         tokio::select! {
             biased;
             () = self.closed.cancelled() => Err(FailReason::TorrentUnavailable),
@@ -178,8 +187,18 @@ impl TorrentEngine {
             .ok_or(FailReason::TorrentUnavailable)?;
         let hold = Hold::new(torrent, file).await.map_err(gone)?;
         let mut first = Reader::new(torrent, file, 0);
-        first.read(&mut [0]).await.map_err(gone)?;
+        let mut start = [0; START];
+        let mut known = 0;
+        while known < START {
+            match first.read(&mut start[known..]).await.map_err(gone)? {
+                0 => break,
+                n => known += n,
+            }
+        }
         drop(first);
+        if !starts_like_a_video(&start[..known]) {
+            return Err(FailReason::NotVideo);
+        }
         let route = server.add(torrent, file, files[file].1);
         Ok(Opened {
             route: route.map_err(gone)?,
@@ -187,6 +206,12 @@ impl TorrentEngine {
             lease,
             _busy: busy,
         })
+    }
+
+    /// Leaves the network as soon as nothing is open.
+    pub fn leave_when_unused(&self) {
+        self.unused.store(true, Ordering::Relaxed);
+        self.space.notify_one();
     }
 
     /// Applies at once.
@@ -249,8 +274,22 @@ impl TorrentEngine {
         true
     }
 
+    /// How much torrents may use now: up to the limit, but not the last of the disk.
+    fn allowed(&self, used: u64) -> u64 {
+        let limit = lock(&self.limits).disk_bytes;
+        let Ok(free) = fs4::available_space(&self.options.folder) else {
+            return limit;
+        };
+        let room = (used + free).saturating_sub(self.options.keep_free);
+        limit.min(room.max(LEAST_SPACE))
+    }
+
     async fn make_space(&self) {
-        while self.disk_used() > lock(&self.limits).disk_bytes {
+        loop {
+            let used = self.disk_used();
+            if used <= self.allowed(used) {
+                return;
+            }
             if self.delete_oldest().await {
                 continue;
             }
@@ -282,11 +321,28 @@ impl TorrentEngine {
             return Ok(session.clone());
         }
         self.emptied.cancelled().await;
+        std::fs::create_dir_all(&self.options.folder)?;
+        let session = match self.options.public_network {
+            true => match self.start_session(true).await {
+                Ok(session) => session,
+                // Most torrents name trackers, and do not need the public network.
+                Err(_) => self.start_session(false).await?,
+            },
+            false => self.start_session(false).await?,
+        };
+        *lock(&self.session) = Some(session.clone());
+        self.limit_upload();
+        tokio::spawn(look_after(self.me.clone()));
+        Ok(session)
+    }
+
+    async fn start_session(&self, public_network: bool) -> anyhow::Result<Arc<Session>> {
         let folder = self.options.folder.clone();
-        std::fs::create_dir_all(&folder)?;
         let nodes = folder.with_file_name("torrent-nodes.json");
         let options = SessionOptions {
-            dht: self.options.public_network.then(|| DhtSessionConfig {
+            dht: public_network.then(|| DhtSessionConfig {
+                // Any that is free. The one from last time can be taken by now.
+                port: Some(0),
                 persistence: Some(DhtPersistenceConfig {
                     dump_interval: None,
                     config_filename: Some(nodes),
@@ -301,11 +357,7 @@ impl TorrentEngine {
             cancellation_token: Some(self.closed.child_token()),
             ..Default::default()
         };
-        let session = Session::new_with_opts(folder, options).await?;
-        *lock(&self.session) = Some(session.clone());
-        self.limit_upload();
-        tokio::spawn(look_after(self.me.clone()));
-        Ok(session)
+        Session::new_with_opts(folder, options).await
     }
 
     /// Finds the torrent, or goes on with it if it is known.
@@ -319,6 +371,8 @@ impl TorrentEngine {
             let known = lock(&self.torrents).get(hash).map(|t| t.lease());
             if let Some(lease) = known {
                 if lease.torrent().has_failed() {
+                    // Most likely the disk was full, and what nobody uses matters least.
+                    while self.delete_oldest().await {}
                     lease.torrent().restart(self.new_parts()).await;
                 }
                 return Ok(lease);
@@ -363,19 +417,23 @@ impl Drop for TorrentEngine {
 
 /// Keeps to the disk limit, and leaves the network when nothing is open for a while.
 async fn look_after(engine: Weak<TorrentEngine>) {
-    let Some((space, mut busy, closed, idle_after)) = engine.upgrade().map(|e| {
-        let idle_after = e.options.idle_after;
-        (
-            e.space.clone(),
-            e.busy.subscribe(),
-            e.closed.clone(),
-            idle_after,
-        )
-    }) else {
+    let Some((space, mut busy, closed)) = engine
+        .upgrade()
+        .map(|e| (e.space.clone(), e.busy.subscribe(), e.closed.clone()))
+    else {
         return;
     };
     loop {
         let idle = *busy.borrow_and_update() == 0;
+        let Some(idle_after) = engine
+            .upgrade()
+            .map(|e| match e.unused.load(Ordering::Relaxed) {
+                true => Duration::ZERO,
+                false => e.options.idle_after,
+            })
+        else {
+            return;
+        };
         let idled = tokio::select! {
             () = closed.cancelled() => return,
             () = space.notified() => false,

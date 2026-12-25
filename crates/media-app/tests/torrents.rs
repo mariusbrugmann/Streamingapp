@@ -181,6 +181,9 @@ async fn declining_hides_torrents() {
     let hidden = now.streams.iter().find_map(|s| s.hidden_by.clone());
     assert_eq!(hidden.as_deref(), Some("Torrents are off"));
     assert_eq!(torrents(&r).await.use_torrents, TorrentUse::Off);
+    // Their network is of no use any more.
+    let calls = r.torrents.calls.lock().unwrap().clone();
+    assert_eq!(calls.last().unwrap(), "leave");
     // Titles opened later have it from the start, and so has a new run.
     let r = rig_in(r.dir.clone());
     let id = open(&r, "movie", "m", None).await.session_id;

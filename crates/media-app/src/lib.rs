@@ -70,6 +70,8 @@ pub trait TorrentControl: TorrentSource {
     fn set_limits(&self, upload_kb: Option<u32>, disk_gb: u32);
     /// Deletes what was downloaded. What is open goes on.
     async fn clear(&self);
+    /// Leaves the network as soon as no torrent is open, instead of staying for the next one.
+    fn leave_when_unused(&self);
     /// Ends all traffic for good, without waiting for anything.
     fn shut_down(&self);
 }
@@ -194,6 +196,9 @@ impl App {
         settings::limit(&*self.torrents, &settings);
         self.sessions
             .set_torrent_use(settings.torrents.use_torrents.into());
+        if settings.torrents.use_torrents == TorrentUse::Off {
+            self.torrents.leave_when_unused();
+        }
         (self.emit)(AppEvent::SettingsChanged { settings });
         Ok(Reply::Done)
     }

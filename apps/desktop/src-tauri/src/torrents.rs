@@ -10,6 +10,9 @@ use torrent_engine::{Limits, Options, TorrentEngine};
 /// Long enough to look for something else to watch without starting over.
 const IDLE_AFTER: Duration = Duration::from_secs(10 * 60);
 
+/// For Windows, other programs and the app's own database.
+const KEEP_FREE: u64 = 1_000_000_000;
+
 pub struct Torrents(Arc<TorrentEngine>);
 
 impl Torrents {
@@ -22,6 +25,7 @@ impl Torrents {
             limits: limits(Some(64), 1),
             public_network: true,
             idle_after: IDLE_AFTER,
+            keep_free: KEEP_FREE,
         }))
     }
 }
@@ -48,6 +52,10 @@ impl TorrentControl for Torrents {
 
     async fn clear(&self) {
         self.0.clear().await;
+    }
+
+    fn leave_when_unused(&self) {
+        self.0.leave_when_unused();
     }
 
     fn shut_down(&self) {

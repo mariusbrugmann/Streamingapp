@@ -1,11 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { TorrentSettings as Saved, TorrentUse } from "@app/client";
 import { attempt, useApp, useClient } from "../state.ts";
 import { Choice } from "./Choice.tsx";
 import { Field } from "./Field.tsx";
-
-/** Typing is over when this much time has passed. */
-const TYPING_MS = 300;
 
 /** The limits as they were typed. */
 type Draft = { upload: string; disk: string };
@@ -20,7 +17,10 @@ function read({ upload, disk }: Draft) {
     diskLimitGb: whole(disk, 1, 500) };
 }
 
-/** Changes apply at once. A limit that makes no sense is not sent. */
+/**
+ * A limit applies when its field is left or with Enter: half a number could delete data or
+ * upload without a limit. One that makes no sense is not sent.
+ */
 export function TorrentSettings() {
   const client = useClient();
   const saved = useApp((s) => s.settings.torrents);
@@ -34,9 +34,7 @@ export function TorrentSettings() {
     void attempt(client.updateSettings({ torrents: { ...torrents, ...change } }));
   };
   const unsent = useRef<Draft | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const send = () => {
-    clearTimeout(timer.current);
     if (!unsent.current) return;
     const { uploadLimitKb, uploadIsWrong, diskLimitGb } = read(unsent.current);
     unsent.current = null;
@@ -49,8 +47,12 @@ export function TorrentSettings() {
     const next = { ...draft, ...part };
     setDraft(next);
     unsent.current = next;
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => latest.current(), TYPING_MS);
+  };
+
+  const typed = {
+    inputMode: "numeric" as const,
+    onBlur: send,
+    onKeyDown: (event: KeyboardEvent) => event.key === "Enter" && send(),
   };
 
   const [cleared, setCleared] = useState(false);
@@ -75,7 +77,7 @@ export function TorrentSettings() {
           {(about) => (
             <input
               {...about}
-              inputMode="numeric"
+              {...typed}
               placeholder="No limit"
               value={draft.upload}
               onChange={(event) => type({ upload: event.target.value })}
@@ -87,7 +89,7 @@ export function TorrentSettings() {
           {(about) => (
             <input
               {...about}
-              inputMode="numeric"
+              {...typed}
               value={draft.disk}
               onChange={(event) => type({ disk: event.target.value })}
             />

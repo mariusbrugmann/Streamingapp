@@ -138,6 +138,9 @@ impl TorrentControl for FakeTorrents {
     async fn clear(&self) {
         self.calls.lock().unwrap().push("clear".into());
     }
+    fn leave_when_unused(&self) {
+        self.calls.lock().unwrap().push("leave".into());
+    }
     fn shut_down(&self) {
         self.calls.lock().unwrap().push("shut down".into());
     }
