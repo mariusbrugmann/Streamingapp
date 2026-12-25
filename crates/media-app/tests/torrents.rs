@@ -247,16 +247,12 @@ async fn turning_off_applies_to_open_pages() {
 }
 
 #[tokio::test]
-async fn data_can_be_cleared() {
-    let r = rig();
-    r.ok(json!({"type": "clearTorrentData"})).await;
-    assert_eq!(calls(&r).last().unwrap(), "clear");
-}
-
-#[tokio::test]
 async fn finishing_shuts_torrents_down() {
     let r = rig();
     // Asked once, and stopped before it can wait for anything.
     let _ = timeout(Duration::ZERO, r.app.finish(Duration::from_millis(700))).await;
-    assert_eq!(calls(&r).last().unwrap(), "shut down");
+    assert_eq!(
+        calls(&r)[calls(&r).len() - 2..],
+        ["shut down", "delete all"]
+    );
 }

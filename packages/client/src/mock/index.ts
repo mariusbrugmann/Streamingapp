@@ -825,9 +825,6 @@ export function mockTransport(name: ScenarioName): Transport {
         setPlayer({ torrentNotice: null });
         return player.phase === "choosing" ? handle({ type: "stop" }) : done;
       }
-      case "clearTorrentData":
-        await wait(200);
-        return done;
       case "clearHistory": {
         await handle({ type: "stop" });
         const known = [...shelf.keys()];

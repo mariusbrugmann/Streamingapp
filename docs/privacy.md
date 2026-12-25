@@ -14,7 +14,7 @@ In `%APPDATA%\io.github.mariusbrugmann.streamingapp`:
 In `%LOCALAPPDATA%\io.github.mariusbrugmann.streamingapp`:
 
 - subtitles, while a video plays
-- parts of torrents, up to the size you set, and addresses of computers in the public torrent network
+- parts of a torrent while it plays, up to the size you set. They are deleted when you stop. Also addresses of computers in the public torrent network
 - files of WebView2, the part of Windows that shows the interface. It runs in private mode, so it keeps no pictures and no history.
 
 Files you export go to your Downloads folder. A profile exported with its links holds those links in readable form.

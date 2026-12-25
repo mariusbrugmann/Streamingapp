@@ -272,7 +272,7 @@ try {
     });
     page = await launch();
     await settingsPage(page);
-    await ready(page.getByLabel("Disk space")).toHaveValue("20");
+    await ready(page.getByLabel("Most disk space")).toHaveValue("20");
     const subtitles = page.getByRole("list", { name: "Subtitles, best first" });
     await ready(subtitles.getByRole("listitem")).toHaveCount(1);
     await ready(subtitles).toContainText("German");
@@ -542,10 +542,10 @@ try {
     await page.waitForSelector("html.video", { state: "attached", timeout: 20_000 });
     await expect(dialog()).toHaveCount(0);
     await close();
-    expect(parts()).not.toEqual([]);
+    expect(parts()).toEqual([]);
   });
 
-  await step("remembers the answer and deletes old data after a restart", async () => {
+  await step("remembers the answer after a restart", async () => {
     page = await launch();
     await ready.poll(parts).toEqual([]);
     await openFilm(page, /^Shared film/);

@@ -112,8 +112,8 @@ test("torrents can be set up in the settings", async ({ page }) => {
   await expect(dialog.getByLabel("Use torrents")).toHaveValue("ask");
   await dialog.getByLabel("Use torrents").selectOption("Off");
   await dialog.getByLabel("Upload limit").fill("");
-  await dialog.getByLabel("Disk space").fill("25");
-  await dialog.getByLabel("Disk space").press("Tab");
+  await dialog.getByLabel("Most disk space").fill("25");
+  await dialog.getByLabel("Most disk space").press("Tab");
   await expect.poll(() => lastSettings(page)).toEqual({
     useTorrents: "off", uploadLimitKb: null, diskLimitGb: 25,
   });
@@ -123,10 +123,8 @@ test("torrents can be set up in the settings", async ({ page }) => {
   await page.goBack();
   await expect(dialog.getByLabel("Use torrents")).toHaveValue("off");
   await expect(dialog.getByLabel("Upload limit")).toHaveValue("");
-  await expect(dialog.getByLabel("Disk space")).toHaveValue("25");
-  await dialog.getByRole("button", { name: "Clear torrent data" }).click();
-  await expect(dialog.getByRole("button", { name: "Torrent data cleared" })).toBeVisible();
-  expect((await sent(page, "clearTorrentData")).length).toBe(1);
+  await expect(dialog.getByLabel("Most disk space")).toHaveValue("25");
+  await expect(dialog.getByText("deleted when you stop watching")).toBeVisible();
   await dialog.getByLabel("Use torrents").selectOption("On");
   await expect(dialog.getByText("others can see your IP address")).toBeVisible();
   await accessible(page);
@@ -136,8 +134,8 @@ test("wrong torrent limits are explained and not sent", async ({ page }) => {
   await open(page, "settings");
   const dialog = settings(page);
   for (const wrong of ["0", "501", "", "much"]) {
-    await dialog.getByLabel("Disk space").fill(wrong);
-    await expect(dialog.getByLabel("Disk space")).toHaveAccessibleDescription(
+    await dialog.getByLabel("Most disk space").fill(wrong);
+    await expect(dialog.getByLabel("Most disk space")).toHaveAccessibleDescription(
       "Type a number from 1 to 500.");
   }
   for (const wrong of ["63", "100001", "1.5"]) {
@@ -162,7 +160,7 @@ test("a torrent limit applies once it is typed, and not halfway", async ({ page 
   await upload.fill("500");
   await upload.press("Enter");
   await expect.poll(async () => (await lastSettings(page))?.uploadLimitKb).toBe(500);
-  await settings(page).getByLabel("Disk space").fill("20");
+  await settings(page).getByLabel("Most disk space").fill("20");
   await settings(page).getByLabel("Use torrents").focus();
   await expect.poll(async () => (await lastSettings(page))?.diskLimitGb).toBe(20);
 });
@@ -186,7 +184,7 @@ test("the notice and the settings fit every window", async ({ page }) => {
     }
     await fits(page);
     await open(page, "settings");
-    await settings(page).getByLabel("Disk space").scrollIntoViewIfNeeded();
+    await settings(page).getByLabel("Most disk space").scrollIntoViewIfNeeded();
     await fits(page);
     await open(page, "player-torrent");
     await control(page, "Sources").click();

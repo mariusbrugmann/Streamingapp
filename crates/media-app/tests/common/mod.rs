@@ -142,9 +142,6 @@ impl TorrentControl for FakeTorrents {
         let call = format!("limits {upload_kb:?} {disk_gb}");
         self.calls.lock().unwrap().push(call);
     }
-    async fn clear(&self) {
-        self.calls.lock().unwrap().push("clear".into());
-    }
     fn leave_when_unused(&self) {
         self.calls.lock().unwrap().push("leave".into());
     }
@@ -153,6 +150,9 @@ impl TorrentControl for FakeTorrents {
     }
     fn shut_down(&self) {
         self.calls.lock().unwrap().push("shut down".into());
+    }
+    async fn delete_all(&self) {
+        self.calls.lock().unwrap().push("delete all".into());
     }
 }
 

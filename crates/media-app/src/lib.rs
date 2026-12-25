@@ -41,7 +41,7 @@ use media_core::{
     router::StreamRouter,
     transport::http_client,
 };
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::timeout};
 use url::Url;
 
 pub use crate::updates::{NewVersion, UpdateError, Updates};
@@ -97,15 +97,18 @@ pub struct LinkError;
 pub trait TorrentControl: TorrentSource {
     /// Applies at once. Without `upload_kb` (per second) there is no limit.
     fn set_limits(&self, upload_kb: Option<u32>, disk_gb: u32);
-    /// Deletes what was downloaded. What is open goes on.
-    async fn clear(&self);
     /// Leaves the network as soon as no torrent is open, instead of staying for the next one.
     fn leave_when_unused(&self);
     /// Leaves the network, and deletes everything that was kept about it.
     async fn forget(&self);
     /// Ends all traffic for good, without waiting for anything.
     fn shut_down(&self);
+    /// Deletes what was downloaded. To be called after `shut_down`.
+    async fn delete_all(&self);
 }
+
+/// Closing must not take long. The next start deletes the rest.
+const DELETE_FOR: Duration = Duration::from_secs(1);
 
 type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
 
@@ -256,7 +259,9 @@ impl App {
         self.updater.close();
         self.torrents.shut_down();
         self.sessions.save();
-        self.activity.finish(limit).await;
+        // The next start deletes what is left.
+        let deleting = timeout(DELETE_FOR, self.torrents.delete_all());
+        let _ = tokio::join!(deleting, self.activity.finish(limit));
     }
 
     /// Saved first, so that nothing starts on an answer that would be asked for again.
@@ -409,10 +414,6 @@ impl App {
                     false => TorrentUse::Off,
                 };
             }),
-            Command::ClearTorrentData => {
-                self.torrents.clear().await;
-                Ok(Reply::Done)
-            }
             Command::InspectImport { text } => profiles::inspect(&text),
             command @ (Command::CreateProfile { .. }
             | Command::DuplicateProfile { .. }

@@ -15,7 +15,7 @@ use std::{
         Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -26,7 +26,8 @@ use librqbit::{
 use media_core::player::{FailReason, OpenTorrent, TorrentActivity, TorrentRequest, TorrentSource};
 use tokio::{
     sync::{Notify, watch},
-    time::{sleep, timeout},
+    task::JoinSet,
+    time::{sleep, sleep_until, timeout},
 };
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -61,6 +62,8 @@ pub struct Options {
     pub idle_after: Duration,
     /// In bytes: how much of the disk to leave to others, if there is a choice.
     pub keep_free: u64,
+    /// How long the data of a torrent stays after its last use, for opening it once more.
+    pub keep_unused: Duration,
 }
 
 /// Does nothing until the first torrent is opened. Must be used inside a Tokio runtime.
@@ -241,15 +244,6 @@ impl TorrentEngine {
         lock(&self.session).is_some()
     }
 
-    /// Deletes all data. What is being played goes on, and is fetched again when needed.
-    pub async fn clear(&self) {
-        while self.delete_oldest().await {}
-        let torrents: Vec<_> = lock(&self.torrents).values().cloned().collect();
-        for torrent in torrents {
-            torrent.restart(self.new_parts()).await;
-        }
-    }
-
     /// Leaves the network as soon as nothing is open, and forgets who took part in it. To be
     /// called after playback has stopped, so that this takes only a moment.
     pub async fn forget(&self) {
@@ -273,13 +267,29 @@ impl TorrentEngine {
         self.options.folder.with_file_name("torrent-nodes.json")
     }
 
-    /// Ends all traffic for good, without waiting for anything. The data is deleted by the
-    /// next engine for the same folder.
+    /// Ends all traffic for good, without waiting for anything.
     pub fn shut_down(&self) {
         self.closed.cancel();
         for torrent in lock(&self.torrents).values() {
             torrent.stop();
         }
+    }
+
+    /// To be called after [`TorrentEngine::shut_down`]. What it cannot delete, the next engine
+    /// for the same folder does.
+    pub async fn delete_all(&self) {
+        let torrents = std::mem::take(&mut *lock(&self.torrents));
+        let mut deleting: JoinSet<_> = torrents.into_values().map(Torrent::delete).collect();
+        while deleting.join_next().await.is_some() {}
+        let folder = self.options.folder.clone();
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(folder)).await;
+    }
+
+    /// When the next torrent has been unused for so long that its data goes.
+    fn next_deletion(&self) -> Option<Instant> {
+        let torrents = lock(&self.torrents);
+        let oldest = torrents.values().filter_map(|t| t.unused_since()).min()?;
+        oldest.checked_add(self.options.keep_unused)
     }
 
     /// Deletes the torrent that has been unused for longest. Says whether there was one.
@@ -435,7 +445,8 @@ impl Drop for TorrentEngine {
     }
 }
 
-/// Keeps to the disk limit, and leaves the network when nothing is open for a while.
+/// Keeps to the disk limit, deletes what is no longer used, and leaves the network when
+/// nothing is open for a while.
 async fn look_after(engine: Weak<TorrentEngine>) {
     let Some((space, mut busy, closed)) = engine
         .upgrade()
@@ -443,31 +454,62 @@ async fn look_after(engine: Weak<TorrentEngine>) {
     else {
         return;
     };
+    // Since when nothing is open.
+    let mut idle_since = None;
     loop {
-        let idle = *busy.borrow_and_update() == 0;
-        let Some(idle_after) = engine
-            .upgrade()
-            .map(|e| match e.unused.load(Ordering::Relaxed) {
+        if *busy.borrow_and_update() > 0 {
+            idle_since = None;
+        } else if idle_since.is_none() {
+            idle_since = Some(Instant::now());
+        }
+        let Some((leave_at, delete_at)) = engine.upgrade().map(|e| {
+            let wait = match e.unused.load(Ordering::Relaxed) {
                 true => Duration::ZERO,
                 false => e.options.idle_after,
-            })
-        else {
+            };
+            let leave_at = idle_since.and_then(|since| since.checked_add(wait));
+            (leave_at, e.next_deletion())
+        }) else {
             return;
         };
-        let idled = tokio::select! {
+        let due = tokio::select! {
+            biased;
             () = closed.cancelled() => return,
-            () = space.notified() => false,
-            _ = busy.changed() => continue,
-            () = sleep(idle_after), if idle => true,
+            () = space.notified() => Due::Space,
+            _ = busy.changed() => {
+                idle_since = None;
+                continue;
+            }
+            () = reached(leave_at) => Due::Leaving,
+            () = reached(delete_at) => Due::Deletion,
         };
         let Some(engine) = engine.upgrade() else {
             return;
         };
-        if !idled {
-            engine.make_space().await;
-        } else if engine.leave().await {
-            return;
+        match due {
+            Due::Space => engine.make_space().await,
+            Due::Deletion => {
+                // It can have been opened again just now.
+                let is_due = |at| at <= Instant::now();
+                while engine.next_deletion().is_some_and(is_due) && engine.delete_oldest().await {}
+            }
+            Due::Leaving if engine.leave().await => return,
+            Due::Leaving => {}
         }
+    }
+}
+
+enum Due {
+    Space,
+    Deletion,
+    Leaving,
+}
+
+/// Never returns without a time.
+async fn reached(at: Option<Instant>) {
+    match at {
+        Some(at) => sleep_until(at.into()).await,
+        None => std::future::pending().await,
     }
 }
 

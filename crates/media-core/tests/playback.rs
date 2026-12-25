@@ -2687,7 +2687,11 @@ async fn a_stalled_link_goes_on_to_a_torrent() {
     r.first_frame().await;
     waiting(&r, true).await;
     wait_ms(15_010).await;
-    assert_eq!(r.now().phase, Phase::Failed, "a picked source is not replaced");
+    assert_eq!(
+        r.now().phase,
+        Phase::Failed,
+        "a picked source is not replaced"
+    );
     assert!(r.now().offered_stream_id.is_some());
     assert_eq!(r.loaded(), ["1080p", "1080p"]);
     r.engine().try_next();

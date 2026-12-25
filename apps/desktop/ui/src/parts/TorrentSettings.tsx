@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { TorrentSettings as Saved, TorrentUse } from "@app/client";
-import { attempt, useClient, useSettings } from "../state.ts";
+import { useSettings } from "../state.ts";
 import { Choice } from "./Choice.tsx";
 import { Field } from "./Field.tsx";
 
@@ -22,7 +22,6 @@ function read({ upload, disk }: Draft) {
  * upload without a limit. One that makes no sense is not sent.
  */
 export function TorrentSettings() {
-  const client = useClient();
   const [{ torrents: saved }, changeSettings] = useSettings();
   const [draft, setDraft] = useState<Draft>(() => ({
     upload: String(saved.uploadLimitKb ?? ""), disk: String(saved.diskLimitGb),
@@ -54,10 +53,6 @@ export function TorrentSettings() {
     onKeyDown: (event: KeyboardEvent) => event.key === "Enter" && send(),
   };
 
-  const [cleared, setCleared] = useState(false);
-  const clear = async () => {
-    if (await attempt(client.clearTorrentData())) setCleared(true);
-  };
   const uses: { value: TorrentUse; name: string }[] = [
     { value: "ask", name: "Ask first" }, { value: "on", name: "On" }, { value: "off", name: "Off" },
   ];
@@ -82,7 +77,7 @@ export function TorrentSettings() {
             />
           )}
         </Field>
-        <Field label="Disk space" unit="GB"
+        <Field label="Most disk space while a torrent plays" unit="GB"
           problem={diskLimitGb ? undefined : "Type a number from 1 to 500."}>
           {(about) => (
             <input
@@ -94,14 +89,12 @@ export function TorrentSettings() {
           )}
         </Field>
       </div>
+      <p className="dim">What a torrent stores is deleted when you stop watching.</p>
       {saved.useTorrents === "on" && (
         <p className="dim">
           While you watch a torrent, it is also uploaded, and others can see your IP address.
         </p>
       )}
-      <button type="button" onClick={() => void clear()}>
-        {cleared ? "Torrent data cleared" : "Clear torrent data"}
-      </button>
     </>
   );
 }

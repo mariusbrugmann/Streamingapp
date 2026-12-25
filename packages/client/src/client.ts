@@ -75,7 +75,6 @@ export interface Client {
   answerTorrentNotice(accept: boolean): Promise<void>;
   /** Closes the notice without an answer. */
   dismissTorrentNotice(): Promise<void>;
-  clearTorrentData(): Promise<void>;
 
   /** Forgets positions and watched marks. The library stays. */
   clearHistory(): Promise<void>;
@@ -247,7 +246,6 @@ export function createClient(transport: Transport): Client {
     updateSettings: (settings) => done({ type: "updateSettings", settings }),
     answerTorrentNotice: (accept) => done({ type: "answerTorrentNotice", accept }),
     dismissTorrentNotice: () => done({ type: "dismissTorrentNotice" }),
-    clearTorrentData: () => done({ type: "clearTorrentData" }),
     clearHistory: () => done({ type: "clearHistory" }),
     clearTimings: () => done({ type: "clearTimings" }),
     getRecentStarts: async () => (await send({ type: "getRecentStarts" }, "recentStarts")).starts,

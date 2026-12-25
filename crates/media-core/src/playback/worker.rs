@@ -1092,7 +1092,10 @@ impl Worker {
                 Publish::Now
             }
             PlayerEvent::BufferingPercent { percent, .. } => {
-                if current.buffering_percent.is_none_or(|before| before < percent) {
+                if current
+                    .buffering_percent
+                    .is_none_or(|before| before < percent)
+                {
                     current.lost_at = None;
                 }
                 current.buffering_percent = current.buffering.then_some(percent);

@@ -260,8 +260,6 @@ pub enum Command {
     },
     /// Closes the notice without an answer. A video that plays goes on; a start is cancelled.
     DismissTorrentNotice,
-    /// Deletes what was downloaded. A torrent that plays goes on.
-    ClearTorrentData,
     /// Stops playback, then forgets positions and watched marks. The library stays.
     ClearHistory,
     /// Forgets how long sources took to start.
@@ -788,7 +786,7 @@ pub struct TorrentSettings {
     pub use_torrents: TorrentUse,
     /// In kB per second, from 64 to 100000. `null` sets no limit.
     pub upload_limit_kb: Option<u32>,
-    /// From 1 to 500.
+    /// How much a torrent that plays may take, from 1 to 500. It is deleted afterwards.
     pub disk_limit_gb: u32,
 }
 

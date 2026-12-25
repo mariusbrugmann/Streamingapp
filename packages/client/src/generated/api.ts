@@ -88,7 +88,7 @@ name: string, inLibrary: boolean, } | { "type": "setWatched", metaKind: string, 
 /**
  * Used when no addon has details.
  */
-name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "updateSettings", settings: Settings, } | { "type": "answerTorrentNotice", accept: boolean, } | { "type": "dismissTorrentNotice" } | { "type": "clearTorrentData" } | { "type": "clearHistory" } | { "type": "clearTimings" } | { "type": "getRecentStarts" } | { "type": "deleteAllData" } | { "type": "exportLog" } | { "type": "dismissLink" } | { "type": "checkForUpdate" } | { "type": "installUpdate" } | { "type": "dismissUpdate" } | { "type": "getNotices" } | { "type": "openStreamSession", metaKind: string, metaId: string, 
+name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "updateSettings", settings: Settings, } | { "type": "answerTorrentNotice", accept: boolean, } | { "type": "dismissTorrentNotice" } | { "type": "clearHistory" } | { "type": "clearTimings" } | { "type": "getRecentStarts" } | { "type": "deleteAllData" } | { "type": "exportLog" } | { "type": "dismissLink" } | { "type": "checkForUpdate" } | { "type": "installUpdate" } | { "type": "dismissUpdate" } | { "type": "getNotices" } | { "type": "openStreamSession", metaKind: string, metaId: string, 
 /**
  * Left out, the addon's suggestion or the first released episode is used.
  */
@@ -481,7 +481,7 @@ export type TorrentSettings = { useTorrents: TorrentUse,
  */
 uploadLimitKb: number | null, 
 /**
- * From 1 to 500.
+ * How much a torrent that plays may take, from 1 to 500. It is deleted afterwards.
  */
 diskLimitGb: number, };
 

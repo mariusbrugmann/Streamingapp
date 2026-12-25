@@ -13,6 +13,9 @@ const IDLE_AFTER: Duration = Duration::from_secs(10 * 60);
 /// For Windows, other programs and the app's own database.
 const KEEP_FREE: u64 = 1_000_000_000;
 
+/// A lost connection or another file of the same torrent must not start over.
+const KEEP_UNUSED: Duration = Duration::from_secs(5);
+
 pub struct Torrents(Arc<TorrentEngine>);
 
 impl Torrents {
@@ -26,6 +29,7 @@ impl Torrents {
             public_network: true,
             idle_after: IDLE_AFTER,
             keep_free: KEEP_FREE,
+            keep_unused: KEEP_UNUSED,
         }))
     }
 }
@@ -50,10 +54,6 @@ impl TorrentControl for Torrents {
         self.0.set_limits(limits(upload_kb, disk_gb));
     }
 
-    async fn clear(&self) {
-        self.0.clear().await;
-    }
-
     fn leave_when_unused(&self) {
         self.0.leave_when_unused();
     }
@@ -64,6 +64,10 @@ impl TorrentControl for Torrents {
 
     fn shut_down(&self) {
         self.0.shut_down();
+    }
+
+    async fn delete_all(&self) {
+        self.0.delete_all().await;
     }
 }
 
@@ -92,7 +96,6 @@ mod tests {
         fs::write(cache.path().join("other"), "kept").unwrap();
         let torrents = Torrents::new(cache.path());
         torrents.set_limits(Some(1000), 10);
-        torrents.clear().await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!torrents.0.is_running());
         let left: Vec<_> = fs::read_dir(cache.path()).unwrap().flatten().collect();
