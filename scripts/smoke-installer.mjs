@@ -164,7 +164,7 @@ try {
       offer("0.0.9", text("test.sig"), file("new.exe"));
       await started();
       await ready(about(page).getByRole("status")).toHaveText("This is the newest version.");
-      expect(await bar(page).getByRole("button").count()).toBe(0);
+      await expect(bar(page)).toHaveCount(0);
     });
 
     const cut = file("new.exe");

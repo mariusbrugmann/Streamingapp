@@ -19,9 +19,17 @@ export function UpdateBar() {
     void attempt(client.dismissUpdate());
   };
   const later = <button type="button" onClick={dismiss}>Later</button>;
+  const message = said(update);
   return (
-    <section ref={bar} tabIndex={-1} aria-label="New version" className="update">
-      <p role="status">{said(update)}</p>
+    // Always there, because what appears together with its text is not read out. Without a name it
+    // is no place of its own.
+    <section
+      ref={bar}
+      tabIndex={-1}
+      aria-label={message ? "New version" : undefined}
+      className="update"
+    >
+      <p role="status">{message}</p>
       {update.type === "available" && (
         <>
           {update.notes && (
