@@ -343,8 +343,9 @@ export function mockTransport(name: ScenarioName): Transport {
       throw fail("notFound", "Details about this title were not found.", true);
     }
     noDetails = false;
-    if (scenario.meta === "fromList") {
-      return { type: "meta", meta: { ...fromList(preview(kind, id)) } };
+    if (scenario.meta === "fromList" || scenario.meta === "incomplete") {
+      const incomplete = scenario.meta === "incomplete";
+      return { type: "meta", meta: { ...fromList(preview(kind, id)), incomplete } };
     }
     return { type: "meta", meta: { ...details(preview(kind, id)), ...scenario.more } };
   }

@@ -93,6 +93,7 @@ export function details(preview: MetaPreview): Meta {
     defaultVideoId: null,
     sourceAddonId: "details",
     fromList: false,
+    incomplete: false,
   };
 }
 

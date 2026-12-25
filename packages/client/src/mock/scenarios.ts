@@ -45,7 +45,7 @@ export type Scenario = {
   /** How Discover's list answers. */
   discover?: "endless" | "never" | "stuckOnMore" | "empty" | "error" | "ends";
   /** An `error` goes away when tried again; `gone` does not. */
-  meta?: "never" | "error" | "gone" | "fromList";
+  meta?: "never" | "error" | "gone" | "fromList" | "incomplete";
   /** What the app has read of the addons' lists. Otherwise everything. */
   lists?: {
     titles: MetaPreview[];
@@ -307,6 +307,10 @@ const all = {
   },
   "detail-from-list": {
     about: "A film that only a list knows", route: MOVIE, meta: "fromList",
+    sources: { phase: "complete", addons: ["done", "done"] },
+  },
+  "detail-incomplete": {
+    about: "A film whose details could not be loaded now", route: MOVIE, meta: "incomplete",
     sources: { phase: "complete", addons: ["done", "done"] },
   },
   "detail-series": {

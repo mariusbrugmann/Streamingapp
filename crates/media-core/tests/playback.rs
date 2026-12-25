@@ -2760,6 +2760,19 @@ async fn a_paused_video_does_not_stall() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_jump_gets_its_own_time() {
+    let (r, _) = torrent_rig(TorrentUse::On);
+    a_minute_in(&r, &["t1", "480p"]).await;
+    waiting(&r, true).await;
+    wait_ms(14_000).await;
+    r.engine().seek_to(100.0);
+    wait_ms(14_900).await;
+    assert_eq!(r.now().phase, Phase::Buffering);
+    wait_ms(200).await;
+    assert_eq!(r.now().phase, Phase::Reconnecting);
+}
+
+#[tokio::test(start_paused = true)]
 async fn waiting_that_ends_in_time_changes_nothing() {
     let (r, _) = torrent_rig(TorrentUse::On);
     a_minute_in(&r, &["t1", "480p"]).await;

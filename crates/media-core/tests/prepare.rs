@@ -605,3 +605,18 @@ async fn any_source_can_be_tested_by_hand() {
     settle().await;
     assert_eq!(tester.test(&link), None);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_torrent_is_tested_anew_when_someone_asks() {
+    let p = addon("p", Tier::Primary, &fake(10, mixed_streams(&["t1"])));
+    let t = swarmed(vec![p], Swarm::default(), true);
+    wait_ms(5000).await;
+    assert_eq!(t.swarm.asked(), [1]);
+    let torrent = id_of(&t.title.session, "t1");
+    assert_eq!(t.title.preparer.tester().test(&torrent), Some(Ok(())));
+    settle().await;
+    assert_eq!(t.found("t1").0, Probe::Running);
+    wait_ms(1000).await;
+    assert_eq!(t.swarm.asked(), [1, 1]);
+    assert_eq!(t.found("t1").0, Probe::Ok { ms: 600 });
+}

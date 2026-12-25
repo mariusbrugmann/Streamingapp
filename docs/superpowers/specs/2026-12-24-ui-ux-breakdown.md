@@ -70,6 +70,7 @@ App-wide: active profile, offline notice, update bar (not in the player), dialog
 | Loading details | Preview data already known from the poster |
 | Details failed | Retry; use preview data; sources may still work |
 | Known only from a list (`fromList`) | What the list says, and that no addon has details |
+| The same, but an addon could not be asked now (`incomplete`) | What the list says; details could not be loaded; retry |
 | Episode unreleased | Release date |
 | No date | "Date unknown" |
 | No episodes | Treat as a single video |
@@ -194,7 +195,7 @@ Filters belong to the active profile; label them so.
 **Later** hides the bar (`hidden`), not the section. A check by itself that fails is `hidden`.
 
 ### Dialogs
-- **First torrent, played or tested:** uploads to others, exposes IP address, also when a title is only opened; Accept or Keep torrents off.
+- **First torrent, played or tested, and choosing On in Settings:** uploads to others, exposes IP address, also when a title is only opened; Accept or Keep torrents off.
 - **Proxy for torrents**, **What's new**: see Settings.
 - **External link:** shows destination before opening.
 - **Remove addon / delete profile / clear data:** says exactly what is lost.

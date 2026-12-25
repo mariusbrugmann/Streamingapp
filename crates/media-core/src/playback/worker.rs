@@ -701,6 +701,8 @@ impl Worker {
             return Publish::No;
         };
         current.position = seconds;
+        // Other parts are asked for now, and they get their own time.
+        current.lost_at = None;
         if matches!(current.stage, Stage::Ended)
             && let Some(source) = current.source.take()
         {

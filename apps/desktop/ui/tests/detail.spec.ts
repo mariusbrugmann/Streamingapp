@@ -280,3 +280,13 @@ test("a film that only a list knows can be played", async ({ page }) => {
   await expect(control(page, /^Play/)).toBeEnabled();
   await accessible(page);
 });
+
+test("details that could not be loaded can be asked for again", async ({ page }) => {
+  await open(page, "detail-incomplete");
+  await expect(page.getByText("The details could not be loaded now.")).toBeVisible();
+  await expect(page.getByText("Only its list knows", { exact: false })).toHaveCount(0);
+  await expect(control(page, /^Play/)).toBeEnabled();
+  await accessible(page);
+  await control(page, "Try again").click();
+  await expect.poll(async () => (await sent(page, "getMeta")).length).toBe(2);
+});

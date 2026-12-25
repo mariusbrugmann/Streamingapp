@@ -346,7 +346,10 @@ impl Shared {
         let mut tests = self.tests();
         match tests.get(stream_id) {
             Some(Test::Running(running)) => return Ok(Some(running.clone())),
-            Some(Test::Torrent { result, .. }) => return Ok(Some(result.clone())),
+            // Replacing a finished one lets go of its torrent.
+            Some(Test::Torrent { result, .. }) if !by_hand || result.borrow().is_none() => {
+                return Ok(Some(result.clone()));
+            }
             Some(Test::Passed { at, .. }) if at.elapsed() < REUSE_FOR && !by_hand => {
                 return Ok(None);
             }

@@ -54,6 +54,8 @@ pub struct Details {
     pub install_id: String,
     /// Only a list has this title.
     pub from_list: bool,
+    /// Another addon may have more about it, but could not be asked now.
+    pub incomplete: bool,
 }
 
 /// One page of a catalog.
@@ -266,6 +268,7 @@ impl Browser {
                         meta: Arc::new(meta),
                         install_id: addon.install_id,
                         from_list: false,
+                        incomplete: false,
                     });
                 }
                 Ok(None) | Err(TransportError::Status(404)) => {}
@@ -273,15 +276,18 @@ impl Browser {
             }
         }
         if let Some((install_id, preview)) = self.fetcher.lists.find(kind, id) {
-            // Its ID is enough to ask for sources. A series needs those of its episodes.
-            if kind != "series" {
+            // Its ID is enough to ask for sources. Other kinds need those of their episodes.
+            if matches!(kind, "movie" | "tv") {
                 return Ok(Details {
                     meta: Arc::new(preview.into()),
                     install_id,
                     from_list: true,
+                    incomplete: failed,
                 });
             }
-            message = "None of your addons knows the episodes of this series.";
+            if kind == "series" && !failed {
+                message = "None of your addons knows the episodes of this series.";
+            }
         }
         Err(AppError {
             retryable: failed,
@@ -535,6 +541,7 @@ fn describe(details: &Details) -> Meta {
         default_video_id: meta.default_video_id.clone(),
         source_addon_id: details.install_id.clone(),
         from_list: details.from_list,
+        incomplete: details.incomplete,
     }
 }
 

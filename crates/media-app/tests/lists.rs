@@ -536,6 +536,47 @@ async fn a_film_without_details_opens_from_its_list() {
 }
 
 #[tokio::test]
+async fn details_that_failed_are_not_said_to_be_missing() {
+    let r = quick();
+    let all = json!([catalog("top", &[])]);
+    let one = addon("One", all, pages(1)).await;
+    r.install(&one.address()).await;
+    finds(&r, "number5", &["top5"]).await;
+    let incomplete = async |id: &str| {
+        let ask = json!({"type": "getMeta", "kind": "movie", "id": id});
+        let Reply::Meta { meta } = r.ok(ask).await else {
+            panic!("no details")
+        };
+        (meta.from_list, meta.incomplete)
+    };
+    assert_eq!(incomplete("top5").await, (true, false));
+    one.answer("/meta/movie/top5.json", ResponseTemplate::new(503))
+        .await;
+    assert_eq!(incomplete("top5").await, (true, true));
+}
+
+#[tokio::test]
+async fn only_kinds_without_episodes_open_from_a_list() {
+    let r = quick();
+    let one = addon("One", json!([catalog("top", &[])]), pages(1)).await;
+    let mut show = film("a", "Some Anime");
+    show["type"] = "anime".into();
+    let mut channel = film("c", "Some Channel");
+    channel["type"] = "tv".into();
+    let metas = json!({"metas": [show, channel]});
+    one.reply("/catalog/movie/top.json", metas).await;
+    r.install(&one.address()).await;
+    finds(&r, "some anime", &["a"]).await;
+    let error = r
+        .error(json!({"type": "getMeta", "kind": "anime", "id": "a"}))
+        .await;
+    let message = "No installed addon has details about this title.";
+    assert_eq!(error.message, message);
+    r.ok(json!({"type": "getMeta", "kind": "tv", "id": "c"}))
+        .await;
+}
+
+#[tokio::test]
 async fn a_series_without_details_does_not() {
     let r = quick();
     let one = addon("One", json!([catalog("top", &[])]), pages(1)).await;

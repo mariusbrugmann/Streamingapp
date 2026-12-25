@@ -3,6 +3,7 @@ import type { TorrentSettings as Saved, TorrentUse } from "@app/client";
 import { useSettings } from "../state.ts";
 import { Choice } from "./Choice.tsx";
 import { Field } from "./Field.tsx";
+import { TorrentNotice } from "./TorrentNotice.tsx";
 import { TorrentProxy } from "./TorrentProxy.tsx";
 
 /** The limits as they were typed. */
@@ -28,6 +29,7 @@ export function TorrentSettings() {
     upload: String(saved.uploadLimitKb ?? ""), disk: String(saved.diskLimitGb),
   }));
   const { uploadIsWrong, diskLimitGb } = read(draft);
+  const [accepting, setAccepting] = useState(false);
 
   const save = (change: Partial<Saved>) => {
     changeSettings((now) => ({ ...now, torrents: { ...now.torrents, ...change } }));
@@ -64,7 +66,8 @@ export function TorrentSettings() {
           label="Use torrents"
           value={saved.useTorrents}
           options={uses}
-          onChange={(useTorrents) => save({ useTorrents })}
+          onChange={(useTorrents) => (useTorrents === "on"
+            ? setAccepting(true) : save({ useTorrents }))}
         />
         <Field label="Upload limit" unit="kB/s"
           problem={uploadIsWrong ? "Type a number from 64 to 100000, or nothing." : undefined}>
@@ -91,11 +94,8 @@ export function TorrentSettings() {
         </Field>
       </div>
       <p className="dim">What a torrent stores is deleted when you stop watching.</p>
-      {saved.useTorrents === "on" && (
-        <p className="dim">
-          To test torrents, the app connects to other people as soon as you open a title. They can
-          see your IP address. While you watch a torrent, it is also uploaded to them.
-        </p>
+      {accepting && (
+        <TorrentNotice cancel={() => setAccepting(false)} answered={() => setAccepting(false)} />
       )}
       <TorrentProxy />
     </>

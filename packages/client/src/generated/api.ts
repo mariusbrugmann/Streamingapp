@@ -214,7 +214,11 @@ export type Meta = { background: string | null, logo: string | null, runtime: st
 /**
  * No addon has details about this title. This is what a list says about it.
  */
-fromList: boolean, id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
+fromList: boolean, 
+/**
+ * With `from_list`: an addon that may have details could not be asked now.
+ */
+incomplete: boolean, id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
 
 /**
  * Without its address, which can contain the full address of an addon.

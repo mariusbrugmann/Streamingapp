@@ -2,9 +2,9 @@ import { expect, test, type Page } from "@playwright/test";
 import { SIZES, accessible, control, fits, hasVisibleFocus, open, sent, shows } from "./help.ts";
 
 const NOTICE = "To see which torrents work, the app connects to other people as soon as you open a "
-  + "title, even before you press Play. They can see your IP address. While you watch, the video "
-  + "is also uploaded to them. Some networks and countries restrict this. You are responsible for "
-  + "what you play.";
+  + "title, even before you press Play. They can see your IP address. During such a test and "
+  + "while you watch, parts of the video are also uploaded to them. Some networks and countries "
+  + "restrict this. You are responsible for what you play.";
 
 const notice = (page: Page) => page.getByRole("dialog", { name: "Torrents work differently" });
 const sources = (page: Page) => page.getByRole("list", { name: "Sources", exact: true });
@@ -126,8 +126,17 @@ test("torrents can be set up in the settings", async ({ page }) => {
   await expect(dialog.getByLabel("Upload limit")).toHaveValue("");
   await expect(dialog.getByLabel("Most disk space")).toHaveValue("25");
   await expect(dialog.getByText("deleted when you stop watching")).toBeVisible();
+
+  // Nobody turns them on without having seen what they do.
   await dialog.getByLabel("Use torrents").selectOption("On");
-  await expect(dialog.getByText("They can see your IP address")).toBeVisible();
+  await expect(notice(page).getByText(NOTICE)).toBeVisible();
+  await notice(page).getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog.getByLabel("Use torrents")).toHaveValue("off");
+  expect(await answers(page)).toEqual([]);
+  await dialog.getByLabel("Use torrents").selectOption("On");
+  await notice(page).getByRole("button", { name: "Use torrents" }).click();
+  await expect(dialog.getByLabel("Use torrents")).toHaveValue("on");
+  expect(await answers(page)).toEqual([true]);
   await accessible(page);
 });
 

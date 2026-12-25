@@ -1548,6 +1548,8 @@ pub struct Meta {
     pub source_addon_id: String,
     /// No addon has details about this title. This is what a list says about it.
     pub from_list: bool,
+    /// With `from_list`: an addon that may have details could not be asked now.
+    pub incomplete: bool,
 }
 
 /// What the lists of the enabled addons have for a search, best first.
