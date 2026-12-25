@@ -3,6 +3,10 @@ mod common;
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -414,12 +418,13 @@ fn waits_longer_for_patient_loads() {
     assert!(!other, "waited too long for an ordinary link");
 }
 
-/// Has the first half of the clip, and never answers about the rest.
-fn lacks_the_end() -> String {
+/// Sends the first half of the clip. Whoever asks for the rest gets it only until it is `gone`.
+fn loses_the_end(gone: Arc<AtomicBool>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
+            let gone = gone.clone();
             thread::spawn(move || {
                 let mut from = 0;
                 for line in BufReader::new(stream.try_clone().unwrap()).lines() {
@@ -432,7 +437,8 @@ fn lacks_the_end() -> String {
                 }
                 let clip = clip();
                 let (size, half) = (clip.len(), clip.len() / 2);
-                if from < half {
+                let until = if from < half { half } else { size };
+                if from < half || !gone.load(Ordering::SeqCst) {
                     let head = format!(
                         "HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-matroska\r\n\
                          Accept-Ranges: bytes\r\nContent-Length: {}\r\n\
@@ -440,7 +446,7 @@ fn lacks_the_end() -> String {
                         size - from,
                         size - 1,
                     );
-                    let _ = stream.write_all(&[head.as_bytes(), &clip[from..half]].concat());
+                    let _ = stream.write_all(&[head.as_bytes(), &clip[from..until]].concat());
                 }
                 thread::sleep(Duration::from_secs(10));
             });
@@ -452,9 +458,11 @@ fn lacks_the_end() -> String {
 #[test]
 fn says_that_a_jump_waits() {
     let (player, events) = player();
-    player.load(&request(&lacks_the_end())).unwrap();
+    let gone = Arc::new(AtomicBool::new(false));
+    player.load(&request(&loses_the_end(gone.clone()))).unwrap();
     events.wait_for(|event| matches!(event, PlayerEvent::FirstFrame { .. }));
     events.collect_for(Duration::from_millis(300));
+    gone.store(true, Ordering::SeqCst);
     player.seek_to(2.8).unwrap();
     let all = events.collect_for(Duration::from_secs(2));
     let last = all

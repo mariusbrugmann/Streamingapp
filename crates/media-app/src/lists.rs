@@ -177,13 +177,15 @@ impl Lists {
     fn tell(self: &Arc<Self>) {
         let mut told = lock(&self.told);
         let (last, will) = &mut *told;
+        if *will {
+            return;
+        }
         let next = last.map(|last| last + TELL_EVERY);
         match next.filter(|next| *next > Instant::now()) {
             None => {
                 *last = Some(Instant::now());
                 (self.emit)(AppEvent::ListsChanged);
             }
-            Some(_) if *will => {}
             Some(next) => {
                 *will = true;
                 let lists = self.clone();
