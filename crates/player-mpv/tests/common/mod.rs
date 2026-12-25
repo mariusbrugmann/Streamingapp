@@ -39,6 +39,24 @@ pub fn clip() -> &'static [u8] {
     })
 }
 
+/// Ten seconds of noise, a few megabytes. No player can have read all of it by looking ahead.
+pub fn large_clip() -> &'static [u8] {
+    static CLIP: OnceLock<Vec<u8>> = OnceLock::new();
+    CLIP.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mkv");
+        let status = Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc=duration=10:size=320x180:rate=25,noise=alls=100:allf=t")
+            .args(["-preset", "ultrafast", "-b:v", "8M"])
+            .arg(&path)
+            .status()
+            .expect("ffmpeg must be installed");
+        assert!(status.success());
+        fs::read(path).unwrap()
+    })
+}
+
 /// The same picture with two audio and two subtitle tracks.
 fn clip_with_tracks() -> &'static [u8] {
     static CLIP: OnceLock<Vec<u8>> = OnceLock::new();

@@ -435,7 +435,7 @@ fn loses_the_end(gone: Arc<AtomicBool>) -> String {
                         break;
                     }
                 }
-                let clip = clip();
+                let clip = large_clip();
                 let (size, half) = (clip.len(), clip.len() / 2);
                 let until = if from < half { half } else { size };
                 if from < half || !gone.load(Ordering::SeqCst) {
@@ -458,12 +458,14 @@ fn loses_the_end(gone: Arc<AtomicBool>) -> String {
 #[test]
 fn says_that_a_jump_waits() {
     let (player, events) = player();
+    // Made before the time for opening runs.
+    large_clip();
     let gone = Arc::new(AtomicBool::new(false));
     player.load(&request(&loses_the_end(gone.clone()))).unwrap();
     events.wait_for(|event| matches!(event, PlayerEvent::FirstFrame { .. }));
     events.collect_for(Duration::from_millis(300));
     gone.store(true, Ordering::SeqCst);
-    player.seek_to(2.8).unwrap();
+    player.seek_to(9.0).unwrap();
     let all = events.collect_for(Duration::from_secs(2));
     let last = all
         .iter()
