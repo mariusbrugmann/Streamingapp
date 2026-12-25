@@ -115,7 +115,7 @@ A tested torrent also says how many people have it (`peers`). The result of a te
 | Trying another | "Trying another source" (attempt n of 4) |
 | Torrent connecting | Peers, speed, buffered amount |
 | Playing | Controls hide after inactivity |
-| Buffering | Indicator with percent; keep the current frame |
+| Buffering | Indicator with percent, or without one while a jump waits for longer than half a second; keep the current frame |
 | Switching quality/source | Old video continues until the new link is checked |
 | Reconnecting | Position retained. Also when nothing arrived for 15 s, except while paused |
 | Another source took over | Which one failed and why, in the source list; position retained |
