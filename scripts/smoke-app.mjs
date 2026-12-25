@@ -77,7 +77,10 @@ async function playsFrom(page, name, timeout) {
   const playing = sourceNamed(page, name).filter({ hasText: "Playing now" });
   await expect(async () => {
     await wake(page);
-    if (!(await playing.count())) await button(page, "Sources").click({ timeout: 1000 });
+    const open = button(page, "Sources");
+    if (await open.getAttribute("aria-expanded", { timeout: 1000 }) !== "true") {
+      await open.click({ timeout: 1000 });
+    }
     await expect(playing).toBeVisible({ timeout: 1000 });
   }).toPass({ timeout });
   await button(page, "Close").click();

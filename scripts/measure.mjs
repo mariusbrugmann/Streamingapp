@@ -100,9 +100,9 @@ export async function comparisonAgrees(page, program, out) {
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(import.meta.dirname, "click.ps1"),
   ], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
   const said = [];
+  const clicks = [];
   try {
     createInterface({ input: compare.stdout }).on("line", (line) => said.push(line));
-    const clicks = [];
     createInterface({ input: mouse.stdout }).on("line", (line) => clicks.push(line));
     const link = () => said.find((line) => line.includes("/manifest.json"));
     await ready.poll(link).toBeTruthy();
@@ -150,6 +150,9 @@ export async function comparisonAgrees(page, program, out) {
     expect(seen - within(own, 50)).toBeLessThan(300);
   } catch (error) {
     console.log(said.join("\n"));
+    const seen = await page.evaluate(() => window.playTimes).catch(() => null);
+    const start = await timing(page).catch(() => null);
+    console.log(`the last start: ${JSON.stringify({ seen, start, clicked: clicks.at(-1) })}`);
     throw error;
   } finally {
     compare.kill();

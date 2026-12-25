@@ -2772,6 +2772,36 @@ async fn a_jump_gets_its_own_time() {
     assert_eq!(r.now().phase, Phase::Reconnecting);
 }
 
+/// The player does not call this buffering.
+#[tokio::test(start_paused = true)]
+async fn a_jump_that_leads_nowhere_is_a_stall() {
+    let (r, _) = torrent_rig(TorrentUse::On);
+    a_minute_in(&r, &["t1", "480p"]).await;
+    let seeking = |seeking| {
+        r.send(Event::Seeking {
+            load_id: 1,
+            seeking,
+        });
+    };
+    // Usual jumps are over before anyone has to be told.
+    for _ in 0..3 {
+        seeking(true);
+        wait_ms(400).await;
+        assert_eq!(r.now().phase, Phase::Playing);
+        seeking(false);
+        wait_ms(9000).await;
+        assert_eq!(r.now().phase, Phase::Playing);
+    }
+    r.engine().seek_to(100.0);
+    seeking(true);
+    wait_ms(510).await;
+    assert_eq!(r.now().phase, Phase::Buffering);
+    wait_ms(14_400).await;
+    assert_eq!(r.now().phase, Phase::Buffering);
+    wait_ms(200).await;
+    assert_eq!(r.now().phase, Phase::Reconnecting);
+}
+
 #[tokio::test(start_paused = true)]
 async fn waiting_that_ends_in_time_changes_nothing() {
     let (r, _) = torrent_rig(TorrentUse::On);

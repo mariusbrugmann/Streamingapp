@@ -37,6 +37,8 @@ const TORRENT_LIMIT: Duration = Duration::from_secs(20);
 const REOPEN_AFTER: Duration = Duration::from_millis(500);
 /// A video that waits this long without receiving anything counts as lost.
 const STALL_LIMIT: Duration = Duration::from_secs(15);
+/// A jump that takes longer is shown as waiting.
+const LONG_SEEK: Duration = Duration::from_millis(500);
 const MAX_ATTEMPTS: u32 = 4;
 const PLACEHOLDER_UNDER: f64 = 180.0;
 const PLACEHOLDER_IF_RUNTIME_OVER: Duration = Duration::from_secs(15 * 60);
@@ -125,6 +127,10 @@ struct Current {
     seek_when_shown: Option<f64>,
     duration: Option<f64>,
     buffering: bool,
+    /// Until the picture from the place that was asked for is there.
+    seeking: bool,
+    /// When to say so. Usual jumps are over before.
+    show_seek_at: Option<Instant>,
     /// When waiting for more of the video ends. Set only while it waits.
     lost_at: Option<Instant>,
     /// What the interface shows until the next picture.
@@ -598,6 +604,8 @@ impl Worker {
             seek_when_shown: None,
             duration: None,
             buffering: false,
+            seeking: false,
+            show_seek_at: None,
             lost_at: None,
             starting_as: PlaybackPhase::Opening,
             playing_since: None,
@@ -923,6 +931,8 @@ impl Worker {
         current.tried.insert(candidate.stream_id.clone());
         current.duration = None;
         current.buffering = false;
+        current.seeking = false;
+        current.show_seek_at = None;
         current.timing = StartTiming {
             chosen_ms: current.since_pressed(),
             attempts: current.attempt,
@@ -1077,6 +1087,11 @@ impl Worker {
             PlayerEvent::Buffering { buffering, .. } => {
                 current.buffering = buffering;
                 current.buffering_percent = None;
+                Publish::Now
+            }
+            PlayerEvent::Seeking { seeking, .. } => {
+                current.seeking = seeking;
+                current.show_seek_at = seeking.then(|| Instant::now() + LONG_SEEK);
                 Publish::Now
             }
             PlayerEvent::BufferingPercent { percent, .. } => {
@@ -1570,8 +1585,9 @@ impl Worker {
     /// Someone who pauses does not wait, and starts waiting anew afterwards.
     fn watch_waiting(&mut self) {
         if let Some(current) = &mut self.current {
-            let waits =
-                matches!(current.stage, Stage::Playing) && current.buffering && !self.paused;
+            let waits = matches!(current.stage, Stage::Playing)
+                && (current.buffering || current.seeking)
+                && !self.paused;
             current.lost_at = match current.lost_at {
                 _ if !waits => None,
                 None => Some(Instant::now() + STALL_LIMIT),
@@ -1618,8 +1634,14 @@ impl Worker {
                 }
                 Publish::No
             }
+            Stage::Playing if current.show_seek_at.is_some_and(|at| at <= now) => {
+                current.show_seek_at = None;
+                Publish::Now
+            }
             Stage::Playing => {
                 current.buffering = false;
+                current.seeking = false;
+                current.show_seek_at = None;
                 self.lost(FailReason::Stalled)
             }
             _ => Publish::No,
@@ -1704,7 +1726,10 @@ impl Current {
                 let countdown = self.next.as_ref()?.countdown.as_ref()?;
                 Some(countdown.step_at.min(countdown.play_at))
             }
-            Stage::Playing => self.lost_at,
+            Stage::Playing => [self.lost_at, self.show_seek_at]
+                .into_iter()
+                .flatten()
+                .min(),
             Stage::Failed => None,
         }
     }
@@ -1854,7 +1879,9 @@ impl Current {
             Stage::Choosing { .. } | Stage::Starting { .. } => self.starting_as,
             Stage::Playing if self.switch.is_some() => PlaybackPhase::Switching,
             Stage::Playing if paused => PlaybackPhase::Paused,
-            Stage::Playing if self.buffering => PlaybackPhase::Buffering,
+            Stage::Playing if self.buffering || (self.seeking && self.show_seek_at.is_none()) => {
+                PlaybackPhase::Buffering
+            }
             Stage::Playing => PlaybackPhase::Playing,
             Stage::Failed => PlaybackPhase::Failed,
             Stage::Ended => PlaybackPhase::Ended,
@@ -1876,6 +1903,7 @@ fn load_id(event: &PlayerEvent) -> Option<u64> {
         | PlayerEvent::Position { load_id, .. }
         | PlayerEvent::Duration { load_id, .. }
         | PlayerEvent::Buffering { load_id, .. }
+        | PlayerEvent::Seeking { load_id, .. }
         | PlayerEvent::BufferingPercent { load_id, .. }
         | PlayerEvent::Buffered { load_id, .. }
         | PlayerEvent::Tracks { load_id, .. }

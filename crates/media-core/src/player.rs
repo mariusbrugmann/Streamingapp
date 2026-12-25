@@ -142,6 +142,11 @@ pub enum PlayerEvent {
         load_id: u64,
         buffering: bool,
     },
+    /// It looks for the place that was asked for, and shows no new picture until it has it.
+    Seeking {
+        load_id: u64,
+        seeking: bool,
+    },
     /// How much of the pause for loading is over, from 0 to 100.
     BufferingPercent {
         load_id: u64,
