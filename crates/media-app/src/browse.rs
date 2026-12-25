@@ -42,7 +42,7 @@ pub struct Browser {
     paging: Mutex<Paging>,
     /// The latest details, so that opening a title never asks for them twice. Missing ones
     /// could not be found.
-    details: Mutex<VecDeque<(String, String, Option<Details>)>>,
+    details: Mutex<VecDeque<(Asked, Option<Details>)>>,
 }
 
 /// What an addon says about a title.
@@ -77,6 +77,9 @@ struct Source {
     catalog: Catalog,
     request: Request,
 }
+
+/// A profile, and the kind and ID of a title.
+type Asked = (i64, String, String);
 
 /// Which titles each page of the catalog being read has shown.
 #[derive(Default)]
@@ -208,10 +211,11 @@ impl Browser {
     }
 
     pub async fn meta(&self, kind: &str, id: &str) -> Result<Reply, AppError> {
+        let title = self.asked(kind, id)?;
         let found = self.look_up(kind, id).await;
         let mut details = lock(&self.details);
-        details.retain(|(k, i, _)| (k.as_str(), i.as_str()) != (kind, id));
-        details.push_front((kind.to_owned(), id.to_owned(), found.as_ref().ok().cloned()));
+        details.retain(|(other, _)| *other != title);
+        details.push_front((title, found.as_ref().ok().cloned()));
         details.truncate(4);
         let found = found?;
         let meta = Box::new(describe(&found.meta, &found.install_id));
@@ -221,14 +225,21 @@ impl Browser {
     /// What the last request for this title found, or else what is found now. A failed one is
     /// not repeated, because its sources would have to wait for it again.
     pub async fn details(&self, kind: &str, id: &str) -> Option<Details> {
+        let title = self.asked(kind, id).ok()?;
         let shown = lock(&self.details)
             .iter()
-            .find(|(k, i, _)| (k.as_str(), i.as_str()) == (kind, id))
-            .map(|(_, _, found)| found.clone());
+            .find(|(other, _)| *other == title)
+            .map(|(_, found)| found.clone());
         match shown {
             Some(found) => found,
             None => self.look_up(kind, id).await.ok(),
         }
+    }
+
+    /// Another profile may have other addons to ask about it.
+    fn asked(&self, kind: &str, id: &str) -> Result<Asked, AppError> {
+        let profile = self.fetcher.addons.registry.active_profile()?;
+        Ok((profile, kind.to_owned(), id.to_owned()))
     }
 
     async fn look_up(&self, kind: &str, id: &str) -> Result<Details, AppError> {

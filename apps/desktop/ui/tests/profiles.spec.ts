@@ -221,6 +221,8 @@ test("a title asks the addons of the new profile", async ({ page }) => {
   await page.getByRole("menuitemradio", { name: "Kids" }).click();
   await expect.poll(async () => (await sent(page, "openStreamSession")).length).toBe(2);
   expect((await sent(page, "closeStreamSession")).length).toBe(1);
+  // Its details too, because the first profile may not have had them.
+  expect((await sent(page, "getMeta")).length).toBe(2);
   await visit(page, "/settings");
   await expect(page.getByRole("heading", { name: "Source filters for Kids" })).toBeVisible();
 });

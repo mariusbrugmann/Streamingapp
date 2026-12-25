@@ -8,6 +8,7 @@ mod addons;
 pub mod api;
 mod browse;
 mod downloads;
+mod era;
 mod journal;
 mod library;
 mod links;
@@ -46,6 +47,7 @@ use crate::{
     addons::Addons,
     api::{About, AppError, AppEvent, AppSnapshot, Command, Reply, Settings, TorrentUse},
     browse::{Browser, Page},
+    era::Era,
     journal::Journal,
     library::Shelf,
     player::Reporter,
@@ -110,6 +112,7 @@ pub struct App {
     settings: Mutex<Settings>,
     /// Held while the profile or its filters change.
     changing_profile: Mutex<()>,
+    era: Arc<Era>,
     downloads: Option<PathBuf>,
     about: About,
     links: Arc<dyn LinkRegistration>,
@@ -137,11 +140,13 @@ impl App {
         let registry = Registry::new(services.database.clone(), services.secrets.clone())?;
         let library = Library::new(services.database.clone(), services.secrets);
         let client = http_client()?;
+        let era = Arc::new(Era::default());
         let addons = Arc::new(Addons::new(
             registry,
             client.clone(),
             services.open_in_browser.clone(),
             emit.clone(),
+            era.clone(),
         ));
         let browser = Arc::new(Browser::new(addons.clone(), emit.clone()));
         let history = StartHistory::new(services.database.clone());
@@ -168,6 +173,7 @@ impl App {
             services.database.clone(),
             activity.clone(),
             emit.clone(),
+            era.clone(),
         ));
         let recorder = Arc::new(Recorder::new(
             library.clone(),
@@ -207,6 +213,7 @@ impl App {
             activity,
             settings: Mutex::new(settings),
             changing_profile: Mutex::default(),
+            era,
             downloads: services.downloads,
             about: services.about,
             links: services.links,

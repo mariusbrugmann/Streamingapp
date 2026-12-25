@@ -20,7 +20,9 @@ export function Detail({ kind, id, videoId }: {
   videoId: string | null;
 }) {
   const client = useClient();
-  const [details, setDetails] = useKept<Details>("details", { meta: null, error: null });
+  // Another profile may have other addons to ask.
+  const profile = useApp((s) => s.profiles.find((p) => p.active)?.id);
+  const [details, setDetails] = useKept<Details>(`details/${profile}`, { meta: null, error: null });
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const { meta, error } = details;

@@ -268,7 +268,7 @@ fn read_missing(text: &str) -> Vec<MissingAddon> {
 }
 
 /// Whether it is the active one.
-fn exists(db: &Connection, id: i64) -> Result<bool, RegistryError> {
+pub(super) fn exists(db: &Connection, id: i64) -> Result<bool, RegistryError> {
     let sql = "SELECT active FROM profiles WHERE id = ?";
     let active = db.query_row(sql, [id], |row| row.get(0)).optional()?;
     active.ok_or(RegistryError::NoSuchProfile)
@@ -649,5 +649,28 @@ mod tests {
         assert!(r.delete_profile(first).is_err());
         assert_eq!(r.profiles().unwrap(), before);
         assert_eq!((active(&r).id, count(&r, "addons")), (first, 1));
+    }
+
+    #[test]
+    fn an_import_leaves_a_shared_addon_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = open(&dir);
+        let shared = install(&r, "a");
+        let default = active(&r).id;
+        let old = Manifest::from_value(&json!({"id": "a", "name": "Broken", "version": "0.1.0",
+            "types": [], "resources": [], "catalogs": []}));
+        let mut import = new("Imported");
+        import.addons = vec![(url("a"), old.unwrap(), AddonChoices::default())];
+        r.add_profile(import).unwrap();
+        r.switch_profile(default).unwrap();
+        assert_ne!(r.list().unwrap()[0].manifest.name, "Broken");
+        // What the addon itself says now does count, for every profile.
+        let empty = r.create_profile("Empty").unwrap();
+        let mut newer = manifest("a");
+        newer.name = "Newer".to_owned();
+        assert_eq!(r.install(url("a"), newer).unwrap().install_id, shared);
+        r.delete_profile(empty).unwrap();
+        r.switch_profile(default).unwrap();
+        assert_eq!(r.list().unwrap()[0].manifest.name, "Newer");
     }
 }

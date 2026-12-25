@@ -54,6 +54,7 @@ impl App {
             // In the order in which other commands take them.
             let _changing = lock(&self.changing_profile);
             let mut now = lock(&self.settings);
+            let _ended = self.era.end();
             self.database.reset()?;
             if now.open_stremio_links {
                 // Windows may refuse, but the data is gone.

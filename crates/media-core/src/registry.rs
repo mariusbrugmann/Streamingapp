@@ -150,16 +150,35 @@ impl Registry {
         input: AddonInput,
         manifest: Manifest,
     ) -> Result<InstalledAddon, RegistryError> {
+        self.install_in(self.active_profile()?, input, manifest)
+    }
+
+    /// Like [`Registry::install`], for a profile that need not be the active one.
+    pub fn install_in(
+        &self,
+        profile: i64,
+        input: AddonInput,
+        manifest: Manifest,
+    ) -> Result<InstalledAddon, RegistryError> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        let profile = active_profile(&tx)?;
+        profiles::exists(&tx, profile)?;
         let choices = profiles::take_missing(&tx, profile, &manifest.id)?;
+        // It comes from the addon itself, so it counts for every profile that has the addon.
+        tx.execute(
+            "UPDATE addons SET manifest_json = ? WHERE address_hash = ?",
+            params![
+                to_json(&manifest)?,
+                self.hash(&to_json(&StoredInput::from(&input))?)
+            ],
+        )?;
         let addon = self.put(&tx, profile, input, manifest, choices.unwrap_or_default())?;
         tx.commit()?;
         Ok(addon)
     }
 
-    /// Adds an addon after the others of this profile.
+    /// Adds an addon after the others of this profile. One that another profile has too stays as
+    /// it is, because a manifest from a file may be old or made up.
     fn put(
         &self,
         tx: &Connection,
@@ -178,7 +197,7 @@ impl Registry {
         let install_id: String = tx.query_row(
             "INSERT INTO addons (install_id, sealed_input, address_hash, manifest_json)
              VALUES (?, ?, ?, ?)
-             ON CONFLICT (address_hash) DO UPDATE SET manifest_json = excluded.manifest_json
+             ON CONFLICT (address_hash) DO UPDATE SET manifest_json = manifest_json
              RETURNING install_id",
             params![
                 uuid::Uuid::new_v4().to_string(),

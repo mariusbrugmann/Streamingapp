@@ -217,3 +217,16 @@ test("the settings fit every window", async ({ page }) => {
     await page.goto("about:blank");
   }
 });
+
+test("one wrong filter does not hold up the others", async ({ page }) => {
+  await open(page, "settings");
+  const filters = section(page, "Source filters for Default");
+  await filters.getByLabel("Largest file").fill("8");
+  await filters.getByLabel("Largest file").fill("abc");
+  await filters.getByLabel("Hide CAM").check();
+  await visit(page, "/");
+  await visit(page, "/settings");
+  await expect(filters.getByLabel("Hide CAM")).toBeChecked();
+  expect((await sent(page, "setFilters")).at(-1)?.filters)
+    .toMatchObject({ blockedReleases: ["cam"], maxSizeBytes: null });
+});

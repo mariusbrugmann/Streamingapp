@@ -303,3 +303,41 @@ async fn known_addons_are_recognised_after_a_reset_and_a_restart() {
     let again = json!({"type": "installAddon", "text": addon.address()});
     assert_eq!(r.error(again).await.code, ErrorCode::AlreadyInstalled);
 }
+
+#[tokio::test]
+async fn nothing_that_was_under_way_comes_back_after_deleting_all_data() {
+    let r = rig();
+    let addon = library(&r).await;
+    let other = Addon::start(manifest("Other", json!({"id": "other"}))).await;
+    slowly(
+        &other,
+        "/manifest.json",
+        manifest("Other", json!({"id": "other"})),
+    )
+    .await;
+    let film = json!({"meta": {"id": "m", "type": "movie", "name": "Film"}});
+    slowly(&addon, "/meta/movie/m.json", film).await;
+    let (installed, added, watched, ()) = tokio::join!(
+        r.send(json!({"type": "installAddon", "text": other.address()})),
+        r.send(
+            json!({"type": "setInLibrary", "metaKind": "movie", "metaId": "m", "name": "Film",
+            "inLibrary": true})
+        ),
+        r.send(
+            json!({"type": "setWatched", "metaKind": "movie", "metaId": "m", "name": "Film",
+            "videoIds": ["m"], "watched": true})
+        ),
+        async {
+            a_while().await;
+            r.ok(json!({"type": "deleteAllData"})).await;
+        }
+    );
+    for refused in [installed, added, watched] {
+        assert_eq!(
+            refused.unwrap_err().message,
+            "All data was deleted in the meantime."
+        );
+    }
+    let now = r.snapshot().await;
+    assert!(now.addons.is_empty() && now.library.is_empty() && now.continue_watching.is_empty());
+}

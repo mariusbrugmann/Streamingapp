@@ -299,3 +299,34 @@ async fn saving_never_replaces_a_file() {
     let folder = r.dir.path().to_str().unwrap();
     assert!(error.message.ends_with('.') && !error.message.contains(folder));
 }
+
+#[tokio::test]
+async fn an_addon_lands_in_the_profile_it_was_meant_for() {
+    let r = rig();
+    let addon = Addon::start(with_catalog("Films")).await;
+    slowly(&addon, "/manifest.json", with_catalog("Films")).await;
+    let default = active(&r.snapshot().await).id;
+    let command = json!({"type": "installAddon", "text": addon.address()});
+    let (installed, ()) = tokio::join!(r.send(command), async {
+        a_while().await;
+        create(&r, "Kids").await;
+    });
+    assert!(matches!(installed.unwrap(), Reply::Addon { addon } if addon.name == "Films"));
+    assert!(r.addons().await.is_empty());
+    switch(&r, &default).await;
+    assert_eq!(r.addons().await.len(), 1);
+}
+
+#[tokio::test]
+async fn details_come_from_the_addons_of_the_profile() {
+    let r = rig();
+    let default = active(&r.snapshot().await).id;
+    let _addon = library(&r).await;
+    create(&r, "Without details").await;
+    let get = json!({"type": "getMeta", "kind": "series", "id": "s"});
+    r.error(get).await;
+    switch(&r, &default).await;
+    // Which episode comes first is known only from the details.
+    let opened = open(&r, "series", "s", None).await;
+    assert_eq!(opened.video_id, "s1");
+}

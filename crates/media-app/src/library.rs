@@ -15,6 +15,7 @@ use crate::{
     activity::{Activity, LibraryAction},
     api::{AppError, AppEvent, LibraryItem, Reply, TitleState, WatchItem, WatchState},
     browse::{Browser, preview},
+    era::Era,
     recorder::now_ms,
     text::clean,
 };
@@ -27,6 +28,7 @@ pub struct Shelf {
     database: Database,
     activity: Arc<Activity>,
     emit: Emit,
+    era: Arc<Era>,
 }
 
 /// What to save about a title. Without details, only its name is known.
@@ -50,6 +52,7 @@ impl Shelf {
         database: Database,
         activity: Arc<Activity>,
         emit: Emit,
+        era: Arc<Era>,
     ) -> Shelf {
         Shelf {
             library,
@@ -57,6 +60,7 @@ impl Shelf {
             database,
             activity,
             emit,
+            era,
         }
     }
 
@@ -100,10 +104,19 @@ impl Shelf {
         name: &str,
         added: bool,
     ) -> Result<Reply, AppError> {
-        if added {
-            self.make_known(kind, id, name).await?;
+        let since = self.era.now();
+        let info = if added {
+            self.unknown(kind, id, name).await?
+        } else {
+            None
+        };
+        {
+            let _held = self.era.hold(since)?;
+            if let Some(info) = info {
+                self.library.remember(&info)?;
+            }
+            self.library.set_added(kind, id, added, now_ms())?;
         }
-        self.library.set_added(kind, id, added, now_ms())?;
         let action = if added {
             LibraryAction::Add
         } else {
@@ -122,11 +135,20 @@ impl Shelf {
         video_ids: &[String],
         watched: bool,
     ) -> Result<Reply, AppError> {
-        if watched {
-            self.make_known(kind, id, name).await?;
+        let since = self.era.now();
+        let info = if watched {
+            self.unknown(kind, id, name).await?
+        } else {
+            None
+        };
+        {
+            let _held = self.era.hold(since)?;
+            if let Some(info) = info {
+                self.library.remember(&info)?;
+            }
+            self.library
+                .set_watched(kind, id, video_ids, watched, now_ms())?;
         }
-        self.library
-            .set_watched(kind, id, video_ids, watched, now_ms())?;
         // A film is its own only video, which goes without saying.
         let episodes = if video_ids == [id] { &[] } else { video_ids };
         let action = if watched {
@@ -197,13 +219,19 @@ impl Shelf {
         Ok(())
     }
 
-    async fn make_known(&self, kind: &str, id: &str, name: &str) -> Result<(), AppError> {
-        if self.library.title(kind, id)?.is_none() {
-            let details = self.browser.details(kind, id).await;
-            let meta = details.as_ref().map(|details| &*details.meta);
-            self.library.remember(&title_info(kind, id, name, meta))?;
+    /// What to save about a title that is not saved yet.
+    async fn unknown(
+        &self,
+        kind: &str,
+        id: &str,
+        name: &str,
+    ) -> Result<Option<TitleInfo>, AppError> {
+        if self.library.title(kind, id)?.is_some() {
+            return Ok(None);
         }
-        Ok(())
+        let details = self.browser.details(kind, id).await;
+        let meta = details.as_ref().map(|details| &*details.meta);
+        Ok(Some(title_info(kind, id, name, meta)))
     }
 }
 

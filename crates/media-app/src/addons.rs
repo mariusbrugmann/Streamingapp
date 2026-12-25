@@ -21,6 +21,7 @@ use crate::{
         AddonChange, AddonItem, AppError, AppEvent, CatalogInfo, ConfigTarget, ErrorCode, Health,
         Inspection, ProfileItem, Reply, Warning,
     },
+    era::Era,
     lock,
     text::{clean, image, is_clean},
 };
@@ -30,6 +31,7 @@ pub struct Addons {
     client: reqwest::Client,
     open_in_browser: Arc<dyn Fn(&Url) + Send + Sync>,
     emit: Emit,
+    era: Arc<Era>,
     /// What the last refresh found. Addons that are not listed are fine.
     health: Mutex<HashMap<String, Health>>,
     /// Held while reading and sending the list, so that an older one never comes last.
@@ -42,12 +44,14 @@ impl Addons {
         client: reqwest::Client,
         open_in_browser: Arc<dyn Fn(&Url) + Send + Sync>,
         emit: Emit,
+        era: Arc<Era>,
     ) -> Addons {
         Addons {
             registry,
             client,
             open_in_browser,
             emit,
+            era,
             health: Mutex::default(),
             sending: Mutex::default(),
         }
@@ -145,10 +149,19 @@ impl Addons {
             // Said even when the addon cannot be reached right now.
             return Err(RegistryError::AlreadyInstalled(String::new()).into());
         }
+        // Both can change while the addon answers.
+        let (since, profile) = (self.era.now(), self.registry.active_profile()?);
         let manifest = self.transport(&input).manifest().await?;
-        let addon = self.registry.install(input, manifest)?;
+        let addon = {
+            let _held = self.era.hold(since)?;
+            self.registry.install_in(profile, input, manifest)?
+        };
         self.changed()?;
-        self.reply(&addon.install_id)
+        // It is not in the list if another profile is in use by now.
+        self.reply(&addon.install_id).or_else(|_| {
+            let addon = item(&addon, Health::Ok, false);
+            Ok(Reply::Addon { addon })
+        })
     }
 
     pub fn update(&self, install_id: &str, patch: AddonChange) -> Result<Reply, AppError> {

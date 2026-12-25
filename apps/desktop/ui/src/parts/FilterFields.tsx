@@ -66,6 +66,28 @@ function read(draft: Draft): { filters: Filters; problems: Problems } {
   };
 }
 
+/** Whatever order their parts are in. */
+function same(a: Filters, b: Filters): boolean {
+  const text = (filters: Filters) => JSON.stringify(read(toDraft(filters)).filters);
+  return text(a) === text(b);
+}
+
+/** What makes no sense stays as it was, and does not hold up the rest. */
+function usable({ filters, problems }: ReturnType<typeof read>, saved: Filters): Filters {
+  const next = { ...filters };
+  // They were compared with each other, so both wait.
+  if (problems.minLines) {
+    next.minResolution = saved.minResolution;
+    next.maxResolution = saved.maxResolution;
+  }
+  if (problems.minRate || problems.maxRate) {
+    next.minMbps = saved.minMbps;
+    next.maxMbps = saved.maxMbps;
+  }
+  if (problems.size) next.maxSizeBytes = saved.maxSizeBytes;
+  return next;
+}
+
 /** The filters of the active profile. Changes apply at once, so that their effect can be seen. */
 export function FilterFields({ foot }: {
   /** Shown below. Gets what removes all filters. */
@@ -80,8 +102,11 @@ export function FilterFields({ foot }: {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const send = () => {
     clearTimeout(timer.current);
-    const { filters, problems } = read(unsent.current ?? EMPTY);
-    if (unsent.current && !Object.keys(problems).length) void attempt(client.setFilters(filters));
+    const now = client.state().filters;
+    const next = unsent.current ? usable(read(unsent.current), now) : now;
+    if (!same(next, now)) {
+      void attempt(client.setFilters(next));
+    }
     unsent.current = null;
   };
   const latest = useRef(send);
@@ -99,9 +124,7 @@ export function FilterFields({ foot }: {
   useEffect(() => {
     const { filters, problems } = read(draft);
     if (unsent.current || Object.keys(problems).length) return;
-    if (JSON.stringify(toDraft(filters)) !== JSON.stringify(toDraft(saved))) {
-      setDraft(toDraft(saved));
-    }
+    if (!same(filters, saved)) setDraft(toDraft(saved));
   }, [saved]);
 
   const lines = [{ value: "", name: "Any" }, ...LINES.map((n) => ({

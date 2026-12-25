@@ -148,3 +148,11 @@ pub async fn skip(seconds: u64) {
     tokio::time::advance(Duration::from_secs(seconds)).await;
     tokio::time::resume();
 }
+
+/// Answers only after something else had time to happen.
+pub async fn slowly(addon: &Addon, at: &str, body: serde_json::Value) {
+    let answer = wiremock::ResponseTemplate::new(200).set_body_json(body);
+    addon
+        .answer(at, answer.set_delay(std::time::Duration::from_millis(700)))
+        .await;
+}
