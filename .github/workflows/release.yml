@@ -30,6 +30,9 @@ jobs:
   mpv:
     needs: allowed
     uses: ./.github/workflows/mpv.yml
+    with:
+      # Any other run could have left a changed one. What people get is built here.
+      fresh: ${{ github.ref_type == 'tag' }}
   # Runs the code of every package the app uses, so it knows no secret and cannot write.
   # Without a cache, which another workflow could have filled.
   build:
@@ -113,7 +116,8 @@ jobs:
         run: |
           npx tauri signer generate --ci -p trial -w "$RUNNER_TEMP/trial.key" > /dev/null
           TAURI_SIGNING_PRIVATE_KEY=$(cat "$RUNNER_TEMP/trial.key") \
-            TAURI_SIGNING_PRIVATE_KEY_PASSWORD=trial scripts/sign-release.sh "$VERSION"
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD=trial \
+            TRIAL_PUBLIC_KEY=$(cat "$RUNNER_TEMP/trial.key.pub") scripts/sign-release.sh "$VERSION"
         env:
           VERSION: ${{ needs.allowed.outputs.version }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

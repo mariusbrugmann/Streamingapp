@@ -27,7 +27,7 @@ A media player for Windows that finds films and series through addons you choose
 Get-FileHash (Get-Item *-setup.exe)
 ```
 
-The app looks for new versions once a day, and installs one only when you say so and its signature is right. You can turn that off in **Settings**.
+The app looks for new versions once a day. It installs one only when you say so and its signature is right, and never while a video plays. You can turn that off in **Settings**.
 
 ## Privacy
 

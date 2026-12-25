@@ -191,7 +191,7 @@ export type LinkTarget = { "type": "stream", sessionId: string, streamId: string
 /**
  * An addon as another addon describes it.
  */
-export type ListedItem = { name: string, version: string, description: string, logo: string | null, displayUrl: string, resources: Array<string>, types: Array<string>, warnings: Array<Warning>, 
+export type ListedItem = { name: string, version: string, description: string, displayUrl: string, resources: Array<string>, types: Array<string>, warnings: Array<Warning>, 
 /**
  * Its place in the user's addons, when it is one of them.
  */

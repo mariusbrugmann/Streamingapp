@@ -124,9 +124,12 @@ impl Updater {
         if !started {
             return Ok(());
         }
-        // Without this it only asks more often.
-        let _ = self.database.set_setting(LAST_ASKED, &now().to_string());
         let found = self.unless_closing(self.source.find()).await;
+        if let Some(Ok(None)) = found {
+            // Otherwise it asks again at the next start. That is what "Later" means, and an
+            // update that could not be installed must not be forgotten for a day.
+            let _ = self.database.set_setting(LAST_ASKED, &now().to_string());
+        }
         let next = match &found {
             Some(Ok(Some(new))) => UpdateState::Available {
                 version: clean(&new.version, 50),
@@ -219,11 +222,17 @@ impl App {
         Ok(Reply::Done)
     }
 
-    /// What plays goes on during the download, and stops for good after it.
+    /// What plays goes on until the user leaves it. A film that closes by itself looks like a
+    /// crash.
     pub(crate) async fn install_update(&self) -> Result<Reply, AppError> {
         let Some(version) = self.updater.download().await else {
             return Ok(Reply::Done);
         };
+        let left = self.sessions.wait_until_left();
+        if self.updater.unless_closing(left).await.is_none() {
+            return Ok(Reply::Done);
+        }
+        // Anything that was started in this very moment.
         self.sessions.stop();
         self.sessions.wait_until_idle().await;
         self.updater.ready.store(true, Ordering::SeqCst);

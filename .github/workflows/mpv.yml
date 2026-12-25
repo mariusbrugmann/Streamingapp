@@ -5,6 +5,11 @@ on:
   workflow_dispatch:
   # From the workflows that need it.
   workflow_call:
+    inputs:
+      fresh:
+        description: Build it even if there is one
+        type: boolean
+        default: false
     outputs:
       key:
         value: ${{ jobs.build.outputs.key }}
@@ -27,6 +32,7 @@ jobs:
         run: bash scripts/find-mpv.sh
         env:
           GH_TOKEN: ${{ github.token }}
+          FRESH: ${{ inputs.fresh }}
       - name: Install the tools
         if: steps.have.outputs.run == ''
         run: |

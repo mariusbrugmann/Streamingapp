@@ -64,7 +64,7 @@ async function hasEverything(page) {
 }
 
 const addon = await startAddon(7123);
-const latest = {};
+const latest = { rest: Promise.resolve() };
 const server = createServer((request, response) => {
   const file = latest.files?.[request.url];
   if (request.url === "/latest.json" && latest.answer) {
@@ -73,7 +73,9 @@ const server = createServer((request, response) => {
   }
   if (!file) return response.writeHead(404).end();
   response.setHeader("Content-Length", file.length);
-  return response.end(file);
+  // The second half comes when the test says so.
+  response.write(file.subarray(0, file.length / 2));
+  return void latest.rest.then(() => response.end(file.subarray(file.length / 2)));
 });
 await new Promise((done) => server.listen(UPDATES_PORT, "127.0.0.1", done));
 
@@ -192,8 +194,18 @@ try {
       await check(page);
       await expect(bar(page).getByRole("status")).toHaveText("Version 0.1.1 is available");
       app.look("update");
+      let send;
+      latest.rest = new Promise((done) => (send = done));
       await button(bar(page), "Update").click();
+      await page.getByRole("link", { name: "Home" }).click();
+      await button(page, "Resume Test film").click();
+      await picture(page);
+      send();
+      await sleep(5000);
+      await moves(page, 2000);
+      const place = await position(page);
       const pressed = Date.now();
+      await page.keyboard.press("Escape");
       await app.child.ended;
       console.log(`closed after ${Date.now() - pressed} ms`);
       await app.browser.close();
@@ -202,6 +214,7 @@ try {
       console.log(`back after ${Date.now() - pressed} ms`);
       expect(Date.now() - pressed).toBeLessThan(60_000);
       await hasEverything(page);
+      expect(await position(page)).toBeGreaterThan(place - 5);
       await page.keyboard.press("Escape");
       await settingsPage(page);
       await ready(about(page).getByText("0.1.1")).toBeVisible();

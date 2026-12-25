@@ -644,12 +644,12 @@ export function mockTransport(name: ScenarioName): Transport {
     target.type === "text" ? target.text : LISTED[target.index]!;
   function listed(link: string): ListedItem {
     const host = new URL(link).hostname.split(".")[0]!;
-    const { displayUrl, name, version, description, logo, resources, types, warnings } =
+    const { displayUrl, name, version, description, resources, types, warnings } =
       addons.find((a) => a.displayUrl?.includes(`//${host}.`))
         ?? addon(host, host[0]!.toUpperCase() + host.slice(1));
     const installedAs = addons.find((a) => a.displayUrl === displayUrl)?.installId ?? null;
     return {
-      displayUrl: displayUrl!, name, version, description, logo, resources, types, warnings,
+      displayUrl: displayUrl!, name, version, description, resources, types, warnings,
       installedAs,
     };
   }

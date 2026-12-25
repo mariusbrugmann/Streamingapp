@@ -165,7 +165,6 @@ impl Addons {
                 name: clean(&manifest.name, 200),
                 version: clean(&manifest.version, 50),
                 description: clean(&manifest.description, 5000),
-                logo: manifest.logo.as_deref().and_then(image),
                 display_url: address.redacted(),
                 resources: resources(manifest),
                 types: types(manifest),

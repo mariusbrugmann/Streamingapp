@@ -65,7 +65,7 @@ function said(update: UpdateState): string {
   switch (update.type) {
     case "available": return `Version ${update.version} is available`;
     case "downloading":
-      return `Downloading version ${update.version}. The app restarts when it is ready.`;
+      return `Downloading version ${update.version}. The app restarts when it is ready and nothing plays.`;
     case "ready": return `Installing version ${update.version}. The app starts again by itself.`;
     case "failed": return update.message;
     default: return "";

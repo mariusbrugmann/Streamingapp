@@ -365,7 +365,8 @@ function About() {
         on={settings.lookForUpdates}
         change={(lookForUpdates) => change((now) => ({ ...now, lookForUpdates }))}
       >
-        Once a day, the app asks GitHub, which sees your IP address.
+        The app asks GitHub once a day, and at every start while a new version waits. GitHub sees
+        your IP address.
       </Switch>
       <button
         type="button"

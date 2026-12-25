@@ -4,13 +4,31 @@
 //   node scripts/release-files.mjs check tag     Stops when something is not ready.
 //   node scripts/release-files.mjs version
 
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const RELEASES = "https://github.com/mariusbrugmann/Streamingapp/releases/download";
 
-export function releaseFiles(folder, version, notes) {
+/**
+ * Whether an app with this public key accepts the file. Both texts are as Tauri writes them: a
+ * whole minisign file in base64, whose second line holds a kind, the key's name and the data.
+ */
+export function accepts(publicKey, signature, file) {
+  const inside = (text) => {
+    const lines = Buffer.from(text, "base64").toString("utf8").split("\n");
+    const data = Buffer.from(lines[1] ?? "", "base64");
+    return { name: data.subarray(2, 10), rest: data.subarray(10) };
+  };
+  const [key, signed] = [inside(publicKey), inside(signature)];
+  if (key.rest.length !== 32 || !key.name.equals(signed.name)) return false;
+  // What goes before the bare key in the form that Node reads.
+  const form = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), key.rest]);
+  const hash = createHash("blake2b512").update(readFileSync(file)).digest();
+  return verify(null, hash, createPublicKey({ key: form, format: "der", type: "spki" }), signed.rest);
+}
+
+export function releaseFiles(folder, version, notes, publicKey) {
   // GitHub does the same to the names of the files it is given.
   for (const name of readdirSync(folder)) {
     if (name.includes(" ")) renameSync(join(folder, name), join(folder, name.replaceAll(" ", ".")));
@@ -19,6 +37,10 @@ export function releaseFiles(folder, version, notes) {
   if (!setup) throw new Error(`There is no installer of version ${version}.`);
   const signature = join(folder, `${setup}.sig`);
   if (!existsSync(signature)) throw new Error(`${setup}.sig is missing.`);
+  // Nobody could update from a version that trusts another key, and it could not be repaired.
+  if (!accepts(publicKey, readFileSync(signature, "utf8"), join(folder, setup))) {
+    throw new Error(`${setup} is not signed with the key that the app trusts.`);
+  }
   const latest = {
     version,
     notes,
@@ -69,6 +91,8 @@ if (process.argv[1] === import.meta.filename) {
   if (what === "files") {
     const [folder, version, notes] = rest;
     const text = notes ? readFileSync(resolve(notes), "utf8").trim() : "";
-    releaseFiles(resolve(folder), version, text);
+    const config = JSON.parse(read(root, "apps/desktop/src-tauri/tauri.conf.json"));
+    const publicKey = process.env.TRIAL_PUBLIC_KEY ?? config.plugins.updater.pubkey;
+    releaseFiles(resolve(folder), version, text, publicKey);
   }
 }

@@ -47,7 +47,7 @@ test("the download shows how far it is", async ({ page }) => {
   await expect(bar(page)).toBeFocused();
   await expect(bar(page).getByRole("progressbar")).toHaveAttribute("value", "60");
   await expect(bar(page).getByRole("status"))
-    .toHaveText("Downloading version 0.2.0. The app restarts when it is ready.");
+    .toHaveText("Downloading version 0.2.0. The app restarts when it is ready and nothing plays.");
   await accessible(page);
   await expect(bar(page).getByRole("status"))
     .toHaveText("Installing version 0.2.0. The app starts again by itself.");
@@ -70,7 +70,8 @@ test("the settings say who is asked, and ask at once", async ({ page }) => {
   const look = about.getByRole("checkbox", { name: "Look for new versions" });
   await expect(look).toBeChecked();
   await expect(look).toHaveAccessibleDescription(
-    "Once a day, the app asks GitHub, which sees your IP address.");
+    "The app asks GitHub once a day, and at every start while a new version waits. "
+    + "GitHub sees your IP address.");
   await about.getByRole("button", { name: "Check now" }).click();
   await expect(about.getByRole("status")).toHaveText("This is the newest version.");
   await look.uncheck();

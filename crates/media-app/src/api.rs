@@ -1132,7 +1132,6 @@ pub struct ListedItem {
     pub name: String,
     pub version: String,
     pub description: String,
-    pub logo: Option<String>,
     pub display_url: String,
     pub resources: Vec<String>,
     pub types: Vec<String>,

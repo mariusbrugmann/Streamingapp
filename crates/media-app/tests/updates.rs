@@ -72,8 +72,8 @@ fn last_asked(dir: &TempDir, hours: i64) {
 #[tokio::test]
 async fn looks_once_a_day() {
     let dir = dir();
-    let r = rig_with(dir.clone(), newer());
-    assert_eq!(becomes(&r, |s| *s == available()).await, available());
+    let r = rig_in(dir.clone());
+    a_while().await;
     assert_eq!(asked(&r), 1);
     drop(r);
     // The last is a clock that was set back by a year.
@@ -86,6 +86,26 @@ async fn looks_once_a_day() {
     let r = rig_in(dir);
     a_while().await;
     assert_eq!(asked(&r), 0, "the clock counts from here again");
+}
+
+#[tokio::test]
+async fn asks_again_at_the_next_start_until_it_has_the_newest() {
+    let dir = dir();
+    let r = rig_with(dir.clone(), newer());
+    becomes(&r, |s| *s == available()).await;
+    r.ok(json!({"type": "dismissUpdate"})).await;
+    drop(r);
+    let r = rig_with(dir.clone(), newer());
+    becomes(&r, |s| *s == available()).await;
+    drop(r);
+    let updates = Arc::new(FakeUpdates::default());
+    *updates.fault.lock().unwrap() = Some(UpdateError::Unreachable);
+    let r = rig_with(dir.clone(), updates);
+    a_while().await;
+    assert_eq!(asked(&r), 1);
+    drop(r);
+    let r = rig_with(dir, newer());
+    becomes(&r, |s| *s == available()).await;
 }
 
 #[tokio::test]
@@ -155,7 +175,7 @@ async fn a_refused_file_changes_nothing() {
 }
 
 #[tokio::test]
-async fn the_film_is_saved_before_installing() {
+async fn the_film_goes_on_until_the_user_leaves_it() {
     let r = rig_with(dir(), newer());
     let _addon = library(&r).await;
     becomes(&r, |s| *s == available()).await;
@@ -176,6 +196,10 @@ async fn the_film_is_saved_before_installing() {
         r.ok(json!({"type": "checkForUpdate"})).await;
         assert_eq!(state(&r).await, downloading(Some(40)));
         r.updates.percent.send_replace(100);
+        a_while().await;
+        assert_eq!(r.snapshot().await.player.phase, PlayerPhase::Playing);
+        assert!(!r.app.update_ready());
+        r.ok(json!({"type": "stop"})).await;
     };
     tokio::join!(install, watch);
     assert!(r.app.update_ready());
@@ -210,6 +234,23 @@ async fn closing_ends_a_download() {
         .await
         .expect("nothing holds the app back");
     assert!(!r.app.update_ready());
+}
+
+#[tokio::test]
+async fn closing_during_the_film_does_not_wait_for_the_update() {
+    let r = rig_with(dir(), newer());
+    let _addon = library(&r).await;
+    becomes(&r, |s| *s == available()).await;
+    film(&r).await;
+    r.updates.percent.send_replace(100);
+    let install = r.ok(json!({"type": "installUpdate"}));
+    let close = async {
+        a_while().await;
+        r.app.finish(Duration::ZERO).await;
+    };
+    let both = async { tokio::join!(install, close) };
+    let done = timeout(Duration::from_secs(5), both).await;
+    assert!(done.is_ok() && !r.app.update_ready());
 }
 
 #[tokio::test]
