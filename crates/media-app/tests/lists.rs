@@ -7,7 +7,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use common::{Addon, FakeBox, Rig, manifest, play, rig_in, rig_reading};
@@ -155,6 +155,17 @@ fn read_ago(dir: &TempDir, install_id: &str, list: &str, seconds: i64) {
     index.finish_reading(&key, now() - seconds).unwrap();
 }
 
+/// Waits for something that takes longer on a slow computer.
+async fn until(is_so: impl AsyncFn() -> bool) {
+    for _ in 0..500 {
+        if is_so().await {
+            return;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    panic!("It did not happen within 5 s.");
+}
+
 #[tokio::test]
 async fn reads_ten_pages_and_no_more() {
     let one = addon("One", json!([catalog("top", &["skip"])]), pages(50)).await;
@@ -259,8 +270,7 @@ async fn reads_again_after_a_day() {
         read_ago(&dir, &id, "top", ago);
         let r = quick_in(dir.clone());
         assert_eq!(lists(&r, "").await.state, ListsState::Ready);
-        sleep(Duration::from_millis(200)).await;
-        assert_eq!(asked_for_lists(&one).await.len(), count);
+        until(async || asked_for_lists(&one).await.len() == count).await;
     }
 }
 
@@ -289,8 +299,7 @@ async fn a_failing_list_waits_for_the_next_start_and_leaves_the_rest() {
     assert_eq!(bad(asked_for_lists(&one).await), 2);
     drop(r);
     let _r = quick_in(dir);
-    sleep(Duration::from_millis(200)).await;
-    assert_eq!(bad(asked_for_lists(&one).await), 4);
+    until(async || bad(asked_for_lists(&one).await) == 4).await;
 }
 
 #[tokio::test]
@@ -566,6 +575,7 @@ async fn nothing_to_search_is_said() {
 async fn the_interface_hears_of_news_once_a_second_at_most() {
     let one = addon("One", json!([catalog("top", &["skip"])]), pages(50)).await;
     let r = quick();
+    let since = Instant::now();
     r.install(&one.address()).await;
     ready(&r).await;
     let told = || {
@@ -575,9 +585,14 @@ async fn the_interface_hears_of_news_once_a_second_at_most() {
             .filter(|event| matches!(event, AppEvent::ListsChanged))
             .count()
     };
-    assert_eq!(told(), 1, "ten pages came within a second");
+    // Ten pages came, at once or over some seconds on a slow computer.
+    let most = |since: Instant| 1 + usize::try_from(since.elapsed().as_secs()).unwrap();
+    let before = told();
+    assert!((1..=most(since)).contains(&before), "{before}");
     sleep(Duration::from_millis(1100)).await;
-    assert_eq!(told(), 2, "the last news is never left out");
+    let after = told();
+    assert!(after >= 2, "the last news is never left out");
+    assert!(after <= most(since), "{after}");
 }
 
 #[tokio::test]
