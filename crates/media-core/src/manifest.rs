@@ -1,7 +1,7 @@
 //! Addon manifests: what an addon offers and which requests it should receive.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::json;
 
@@ -87,6 +87,44 @@ impl Manifest {
                 p2p: json::flag(hints, "p2p"),
                 configurable: json::flag(hints, "configurable"),
                 configuration_required: json::flag(hints, "configurationRequired"),
+            },
+        })
+    }
+
+    /// The manifest as an addon would send it, for [`Manifest::from_value`].
+    pub fn to_value(&self) -> Value {
+        let catalogs = |list: &[Catalog]| -> Vec<Value> {
+            let extra = |extra: &Extra| {
+                json!({"name": extra.name, "isRequired": extra.is_required,
+                    "options": extra.options})
+            };
+            let write = |catalog: &Catalog| {
+                json!({"type": catalog.kind, "id": catalog.id, "name": catalog.name,
+                    "extra": catalog.extra.iter().map(extra).collect::<Vec<_>>()})
+            };
+            list.iter().map(write).collect()
+        };
+        let resource = |resource: &Resource| {
+            json!({"name": resource.name, "types": resource.types,
+                "idPrefixes": resource.id_prefixes})
+        };
+        let hints = &self.behavior_hints;
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "version": self.version,
+            "description": self.description,
+            "logo": self.logo,
+            "types": self.types,
+            "idPrefixes": self.id_prefixes,
+            "resources": self.resources.iter().map(resource).collect::<Vec<_>>(),
+            "catalogs": catalogs(&self.catalogs),
+            "addonCatalogs": catalogs(&self.addon_catalogs),
+            "behaviorHints": {
+                "adult": hints.adult,
+                "p2p": hints.p2p,
+                "configurable": hints.configurable,
+                "configurationRequired": hints.configuration_required,
             },
         })
     }
@@ -212,6 +250,26 @@ mod tests {
 
     fn parse(value: Value) -> Result<Manifest, ManifestError> {
         Manifest::parse(value.to_string().as_bytes())
+    }
+
+    #[test]
+    fn written_and_read_again_it_is_the_same() {
+        for value in [
+            json!({"id": "a", "name": "A", "resources": ["stream"]}),
+            json!({"id": "a", "name": "A", "version": "1.2.3", "description": "Text",
+                "logo": "https://a.example/logo.png", "types": ["movie"], "idPrefixes": ["tt"],
+                "resources": ["meta", {"name": "stream", "types": ["series"]},
+                    {"name": "subtitles", "idPrefixes": ["kitsu:"]}],
+                "catalogs": [
+                    {"type": "movie", "id": "top", "extraSupported": ["skip"]},
+                    {"type": "movie", "id": "all", "name": "All",
+                        "extra": [{"name": "genre", "isRequired": true, "options": ["Drama"]}]}],
+                "addonCatalogs": [{"type": "all", "id": "more"}],
+                "behaviorHints": {"adult": true, "p2p": true, "configurable": true}}),
+        ] {
+            let manifest = parse(value).unwrap();
+            assert_eq!(Manifest::from_value(&manifest.to_value()), Ok(manifest));
+        }
     }
 
     fn manifest(extra: Value) -> Manifest {

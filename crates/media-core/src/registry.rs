@@ -2,6 +2,7 @@
 
 mod profiles;
 
+pub(crate) use profiles::LONGEST_NAME;
 pub use profiles::{AddonChoices, MissingAddon, NewProfile, Profile};
 
 use std::{
@@ -231,13 +232,17 @@ impl Registry {
     /// Every addon in the active profile, in the user's order.
     pub fn list(&self) -> Result<Vec<InstalledAddon>, RegistryError> {
         let db = self.db();
-        let mut query = db.prepare(&format!(
+        self.list_in(&db, active_profile(&db)?)
+    }
+
+    fn list_in(&self, db: &Connection, profile: i64) -> Result<Vec<InstalledAddon>, RegistryError> {
+        let mut query = db.prepare(
             "SELECT install_id, sealed_input, manifest_json, enabled, tier, sort, timeout_ms,
                     allow_probe, share_playback, share_library
              FROM profile_addons JOIN addons USING (install_id)
-             WHERE profile_id = {ACTIVE} ORDER BY sort"
-        ))?;
-        let rows = query.query_map([], |row| Ok(self.read_addon(row)))?;
+             WHERE profile_id = ? ORDER BY sort",
+        )?;
+        let rows = query.query_map([profile], |row| Ok(self.read_addon(row)))?;
         rows.map(|row| row?).collect()
     }
 
@@ -458,7 +463,7 @@ fn load_hash_key(db: &Connection, secrets: &dyn SecretBox) -> Result<Vec<u8>, Re
     Ok(secrets.open(&saved()?.ok_or(SecretError)?)?)
 }
 
-fn check_timeout(timeout: Duration) -> Result<(), RegistryError> {
+pub(crate) fn check_timeout(timeout: Duration) -> Result<(), RegistryError> {
     if (SHORTEST_TIMEOUT..=LONGEST_TIMEOUT).contains(&timeout) {
         return Ok(());
     }

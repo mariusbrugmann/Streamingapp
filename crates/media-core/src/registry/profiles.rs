@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Registry, RegistryError, Tier, active_profile, delete_unused, found, from_json, millis, to_json,
 };
-use crate::{input::AddonInput, manifest::Manifest, ranking::Filters};
+use crate::{input::AddonInput, manifest::Manifest, profile_file, ranking::Filters};
 
 const MOST_PROFILES: usize = 50;
 pub const LONGEST_NAME: usize = 50;
@@ -191,6 +191,31 @@ impl Registry {
             activate(&tx, first)?;
         }
         Ok(tx.commit()?)
+    }
+
+    /// The name of any profile, and its content as [`profile_file`] writes it.
+    pub fn export_profile(
+        &self,
+        id: i64,
+        with_links: bool,
+    ) -> Result<(String, String), RegistryError> {
+        let db = self.db();
+        exists(&db, id)?;
+        let (name, pinned, filters, missing): (String, Option<String>, String, String) = db
+            .query_row(
+                "SELECT name, pinned_meta, filters_json, missing_json FROM profiles WHERE id = ?",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+        let text = profile_file::write(
+            &name,
+            &serde_json::from_str(&filters).unwrap_or_default(),
+            &self.list_in(&db, id)?,
+            pinned.as_deref(),
+            &read_missing(&missing),
+            with_links,
+        );
+        Ok((name, text))
     }
 
     /// Stops the active profile from waiting for this addon.

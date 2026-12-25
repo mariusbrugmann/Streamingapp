@@ -75,8 +75,12 @@ impl From<RegistryError> for AppError {
         let code = match error {
             RegistryError::AlreadyInstalled(_) => ErrorCode::AlreadyInstalled,
             RegistryError::NeedsConfiguration => ErrorCode::NeedsConfiguration,
-            RegistryError::NotFound => ErrorCode::NotFound,
-            RegistryError::BadTimeout => ErrorCode::InvalidValue,
+            RegistryError::NotFound | RegistryError::NoSuchProfile => ErrorCode::NotFound,
+            RegistryError::BadTimeout
+            | RegistryError::BadName
+            | RegistryError::NameTaken
+            | RegistryError::TooManyProfiles
+            | RegistryError::LastProfile => ErrorCode::InvalidValue,
             RegistryError::Secret(_) => ErrorCode::Storage,
             // The database's own message can quote stored values.
             RegistryError::Database(_) => return storage(),
