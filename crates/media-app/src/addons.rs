@@ -19,14 +19,14 @@ use crate::{
     Emit,
     api::{
         AddonChange, AddonItem, AppError, AppEvent, CatalogInfo, ConfigTarget, ErrorCode, Health,
-        Inspection, Reply, Warning,
+        Inspection, ProfileItem, Reply, Warning,
     },
     lock,
     text::{clean, image, is_clean},
 };
 
 pub struct Addons {
-    registry: Registry,
+    pub registry: Registry,
     client: reqwest::Client,
     open_in_browser: Arc<dyn Fn(&Url) + Send + Sync>,
     emit: Emit,
@@ -72,6 +72,11 @@ impl Addons {
         let mut addons = self.registry.list()?;
         addons.retain(|addon| addon.enabled);
         Ok(addons)
+    }
+
+    pub fn profiles(&self) -> Result<Vec<ProfileItem>, AppError> {
+        let profiles = self.registry.profiles()?;
+        Ok(profiles.into_iter().map(Into::into).collect())
     }
 
     pub fn filters(&self) -> Result<Filters, AppError> {
@@ -240,12 +245,25 @@ impl Addons {
         Ok(Reply::Addon { addon })
     }
 
-    fn changed(&self) -> Result<(), AppError> {
+    /// Profiles say how many addons they have, so they change with them.
+    pub fn changed(&self) -> Result<(), AppError> {
         let _sending = lock(&self.sending);
+        self.send_profiles()?;
         (self.emit)(AppEvent::AddonsChanged {
             addons: self.items()?,
             catalogs: self.catalogs()?,
         });
+        Ok(())
+    }
+
+    pub fn profiles_changed(&self) -> Result<(), AppError> {
+        let _sending = lock(&self.sending);
+        self.send_profiles()
+    }
+
+    fn send_profiles(&self) -> Result<(), AppError> {
+        let profiles = self.profiles()?;
+        (self.emit)(AppEvent::ProfilesChanged { profiles });
         Ok(())
     }
 

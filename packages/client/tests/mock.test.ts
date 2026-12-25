@@ -116,6 +116,43 @@ test("the mock goes by the playback settings", async () => {
   expect(await soon(refused)).toMatchObject({ code: "invalidValue" });
 });
 
+test("the mock keeps profiles apart, like the app", async () => {
+  const client = await start("home");
+  const { state } = client;
+  const names = () => state().profiles.map((p) => `${p.active ? "*" : ""}${p.name} ${p.addonCount}`);
+  const count = state().addons.length;
+  expect(names()).toEqual([`*Default ${count}`]);
+  await client.setFilters({ ...state().filters, maxResolution: 1080 });
+  await client.createProfile(" Kids ");
+  expect(names()).toEqual([`Default ${count}`, "*Kids 0"]);
+  expect(state().addons).toEqual([]);
+  expect(state().filters.maxResolution).toBeNull();
+  const first = state().profiles[0]!;
+  expect(first.onlyHere).toHaveLength(count);
+  await client.switchProfile(first.id);
+  expect(state().addons).toHaveLength(count);
+  expect(state().filters.maxResolution).toBe(1080);
+  await client.duplicateProfile(first.id, "Copy");
+  expect(names()).toEqual([`*Copy ${count}`, `Default ${count}`, "Kids 0"]);
+  expect(await client.renameProfile(first.id, "copy").catch((error: unknown) => error))
+    .toMatchObject({ code: "invalidValue" });
+
+  expect(await soon(client.exportProfile(first.id, false))).toBe("Default.profile.json");
+  const file = JSON.stringify({ kind: "media-client-profile", version: 1, name: "From afar",
+    addons: [{ id: "a", name: "A", link: "https://a.example" }, { id: "b", name: "B" }] });
+  expect(await soon(client.inspectImport(file))).toEqual({
+    name: "From afar", addons: [{ name: "A", included: true }, { name: "B", included: false }],
+  });
+  await client.importProfile(file, "From afar");
+  expect(state().addons.map((a) => a.name)).toEqual(["A"]);
+  const active = () => state().profiles.find((p) => p.active)!;
+  expect(active().missing).toEqual([{ addonId: "b", name: "B" }]);
+  await client.forgetMissing("b");
+  expect(active().missing).toEqual([]);
+  await client.deleteProfile(active().id);
+  expect(names()[0]).toBe(`*Copy ${count}`);
+});
+
 test("the mock installs only what was reviewed", async () => {
   const client = await start("addons-none");
   const text = "https://good.example/manifest.json";

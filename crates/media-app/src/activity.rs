@@ -44,6 +44,9 @@ pub struct Activity {
     /// One for each addon, so that its events arrive in order and never wait for another's.
     queues: Mutex<HashMap<String, mpsc::Sender<Job>>>,
     waiting: Arc<watch::Sender<usize>>,
+    /// What plays, and the profile in which it started. Its addons hear the rest of it, also
+    /// after a switch to another profile.
+    playing: Mutex<Option<(String, String, i64)>>,
 }
 
 impl Activity {
@@ -52,6 +55,7 @@ impl Activity {
             addons,
             queues: Mutex::default(),
             waiting: Arc::new(watch::Sender::new(0)),
+            playing: Mutex::default(),
         }
     }
 
@@ -63,6 +67,12 @@ impl Activity {
         position_ms: u64,
         duration_ms: u64,
     ) {
+        let Some(profile) = self.profile_for(kind, video_id) else {
+            return;
+        };
+        if action == PlayerAction::Stop {
+            *lock(&self.playing) = None;
+        }
         let action = match action {
             PlayerAction::Start => "start",
             PlayerAction::Pause => "pause",
@@ -74,7 +84,7 @@ impl Activity {
             ("duration", duration_ms.to_string()),
         ];
         let request = request("player", kind, video_id, &extra);
-        self.send(&request, |addon| addon.share_playback);
+        self.send(&request, Some(profile), |addon| addon.share_playback);
     }
 
     pub fn library(&self, action: LibraryAction, kind: &str, meta_id: &str) {
@@ -94,7 +104,7 @@ impl Activity {
         }
         for extra in events {
             let request = request("library", kind, meta_id, &extra);
-            self.send(&request, |addon| addon.share_library);
+            self.send(&request, None, |addon| addon.share_library);
         }
     }
 
@@ -104,14 +114,30 @@ impl Activity {
         let _ = timeout(limit, waiting.wait_for(|count| *count == 0)).await;
     }
 
-    fn send(&self, request: &Request, allowed: fn(&InstalledAddon) -> bool) {
+    fn profile_for(&self, kind: &str, video_id: &str) -> Option<i64> {
+        let mut playing = lock(&self.playing);
+        if let Some((known_kind, known_id, profile)) = &*playing
+            && known_kind == kind
+            && known_id == video_id
+        {
+            return Some(*profile);
+        }
+        let profile = self.addons.registry.active_profile().ok()?;
+        *playing = Some((kind.to_owned(), video_id.to_owned(), profile));
+        Some(profile)
+    }
+
+    /// To the addons of this profile, or of the active one.
+    fn send(&self, request: &Request, profile: Option<i64>, allowed: fn(&InstalledAddon) -> bool) {
+        let registry = &self.addons.registry;
+        let addons = profile.map_or_else(|| registry.list(), |id| registry.list_of(id));
         // An event that gets lost here is one that no addon can miss.
-        let mut addons = self.addons.enabled().unwrap_or_default();
+        let mut addons = addons.unwrap_or_default();
         addons.retain(|addon| {
             let Request {
                 resource, kind, id, ..
             } = request;
-            allowed(addon) && addon.manifest.handles(resource, kind, id)
+            addon.enabled && allowed(addon) && addon.manifest.handles(resource, kind, id)
         });
         let mut queues = lock(&self.queues);
         for addon in addons {

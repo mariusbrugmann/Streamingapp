@@ -1,6 +1,6 @@
 import type {
   AddonChange, AddonItem, AppError, AppEvent, Command, ConfigTarget, Filters, Inspection, Meta,
-  LinkTarget, Quality, Reply, Settings, StreamSession,
+  ImportedAddon, LinkTarget, Quality, Reply, Settings, StreamSession,
 } from "./generated/api.ts";
 import { Store, titleKey, type RowSet, type State } from "./store.ts";
 
@@ -87,6 +87,20 @@ export interface Client {
   openLink(target: LinkTarget): Promise<void>;
   refreshAddon(installId: string): Promise<AddonItem>;
   removeAddon(installId: string): Promise<void>;
+
+  /** These four also switch to the profile. */
+  createProfile(name: string): Promise<void>;
+  duplicateProfile(profileId: string, name: string): Promise<void>;
+  importProfile(text: string, name: string): Promise<void>;
+  switchProfile(profileId: string): Promise<void>;
+  renameProfile(profileId: string, name: string): Promise<void>;
+  deleteProfile(profileId: string): Promise<void>;
+  /** Saves it in the Downloads folder. Resolves to the file's name. */
+  exportProfile(profileId: string, withLinks: boolean): Promise<string>;
+  /** Shows what a profile file holds without saving anything. */
+  inspectImport(text: string): Promise<{ name: string; addons: ImportedAddon[] }>;
+  /** Stops the active profile from waiting for an addon. */
+  forgetMissing(addonId: string): Promise<void>;
 }
 
 export function createClient(transport: Transport): Client {
@@ -220,6 +234,20 @@ export function createClient(transport: Transport): Client {
     openLink: (target) => done({ type: "openLink", target }),
     refreshAddon: (installId) => addon({ type: "refreshAddon", installId }),
     removeAddon: (installId) => done({ type: "removeAddon", installId }),
+
+    createProfile: (name) => done({ type: "createProfile", name }),
+    duplicateProfile: (profileId, name) => done({ type: "duplicateProfile", profileId, name }),
+    importProfile: (text, name) => done({ type: "importProfile", text, name }),
+    switchProfile: (profileId) => done({ type: "switchProfile", profileId }),
+    renameProfile: (profileId, name) => done({ type: "renameProfile", profileId, name }),
+    deleteProfile: (profileId) => done({ type: "deleteProfile", profileId }),
+    exportProfile: async (profileId, withLinks) =>
+      (await send({ type: "exportProfile", profileId, withLinks }, "savedFile")).name,
+    inspectImport: async (text) => {
+      const { name, addons } = await send({ type: "inspectImport", text }, "importPreview");
+      return { name, addons };
+    },
+    forgetMissing: (addonId) => done({ type: "forgetMissing", addonId }),
   };
 }
 

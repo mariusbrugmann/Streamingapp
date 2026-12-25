@@ -29,13 +29,17 @@ message: string,
  */
 retryable: boolean, };
 
-export type AppEvent = { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, } | { "type": "settingsChanged", settings: Settings, };
+export type AppEvent = { "type": "profilesChanged", profiles: Array<ProfileItem>, } | { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, } | { "type": "settingsChanged", settings: Settings, };
 
 export type AppSnapshot = { addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, player: PlayerSnapshot, library: Array<LibraryItem>, 
 /**
  * Newest first.
  */
-continueWatching: Array<WatchItem>, filters: Filters, settings: Settings, };
+continueWatching: Array<WatchItem>, filters: Filters, settings: Settings, 
+/**
+ * By name.
+ */
+profiles: Array<ProfileItem>, };
 
 /**
  * A catalog that can be browsed.
@@ -55,7 +59,7 @@ export type CatalogRow = { rowId: string, installId: string, addonName: string, 
  */
 message: string | null, };
 
-export type Command = { "type": "getSnapshot" } | { "type": "inspectAddon", text: string, } | { "type": "installAddon", text: string, } | { "type": "updateAddon", installId: string, patch: AddonChange, } | { "type": "reorderAddons", installIds: Array<string>, } | { "type": "pinMetaAddon", installId: string | null, } | { "type": "openConfiguration", target: ConfigTarget, } | { "type": "openLink", target: LinkTarget, } | { "type": "refreshAddon", installId: string, } | { "type": "removeAddon", installId: string, } | { "type": "getHome", requestId: string, } | { "type": "getCatalog", installId: string, kind: string, id: string, genre: string | null, 
+export type Command = { "type": "getSnapshot" } | { "type": "inspectAddon", text: string, } | { "type": "installAddon", text: string, } | { "type": "createProfile", name: string, } | { "type": "duplicateProfile", profileId: string, name: string, } | { "type": "importProfile", text: string, name: string, } | { "type": "switchProfile", profileId: string, } | { "type": "renameProfile", profileId: string, name: string, } | { "type": "deleteProfile", profileId: string, } | { "type": "exportProfile", profileId: string, withLinks: boolean, } | { "type": "inspectImport", text: string, } | { "type": "forgetMissing", addonId: string, } | { "type": "updateAddon", installId: string, patch: AddonChange, } | { "type": "reorderAddons", installIds: Array<string>, } | { "type": "pinMetaAddon", installId: string | null, } | { "type": "openConfiguration", target: ConfigTarget, } | { "type": "openLink", target: LinkTarget, } | { "type": "refreshAddon", installId: string, } | { "type": "removeAddon", installId: string, } | { "type": "getHome", requestId: string, } | { "type": "getCatalog", installId: string, kind: string, id: string, genre: string | null, 
 /**
  * `nextSkip` of the page before, or 0.
  */
@@ -134,6 +138,12 @@ export type HdrRule = "any" | "only" | "never";
 
 export type Health = "ok" | "unreachable" | "needsConfiguration" | "changed";
 
+export type ImportedAddon = { name: string, 
+/**
+ * Otherwise it must be added again with its own link.
+ */
+included: boolean, };
+
 export type Inspection = { name: string, version: string, description: string, logo: string | null, 
 /**
  * Without private parts. Missing for pasted JSON.
@@ -175,6 +185,8 @@ export type MetaLink = { name: string, category: string,
 destination: string | null, };
 
 export type MetaPreview = { id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
+
+export type MissingItem = { addonId: string, name: string, };
 
 export type NextEpisode = { videoId: string, label: string, 
 /**
@@ -262,6 +274,19 @@ export type PosterShape = "poster" | "square" | "landscape";
 
 export type ProbeState = "none" | "running" | "ok" | "failed";
 
+/**
+ * One addon setup.
+ */
+export type ProfileItem = { id: string, name: string, addonCount: number, active: boolean, 
+/**
+ * Names of the addons that no other profile uses. Their links go when it is deleted.
+ */
+onlyHere: Array<string>, 
+/**
+ * Addons whose links did not come with the profile.
+ */
+missing: Array<MissingItem>, };
+
 export type Progress = "new" | "inProgress" | "watched";
 
 /**
@@ -281,7 +306,7 @@ export type Reply = { "type": "done" } | { "type": "snapshot", snapshot: AppSnap
 /**
  * Without titles that earlier pages held.
  */
-items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, } | { "type": "titleState", state: TitleState, };
+items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, } | { "type": "titleState", state: TitleState, } | { "type": "savedFile", name: string, } | { "type": "importPreview", name: string, addons: Array<ImportedAddon>, };
 
 /**
  * What the user set for the whole app, whatever the profile.

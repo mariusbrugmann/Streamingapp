@@ -10,7 +10,9 @@ use media_core::{
     input::InputError,
     language::code,
     playback::{self, choose},
-    player, ranking,
+    player,
+    profile_file::ProfileFileError,
+    ranking,
     registry::{self, RegistryError},
     router,
 };
@@ -89,6 +91,12 @@ impl From<RegistryError> for AppError {
     }
 }
 
+impl From<ProfileFileError> for AppError {
+    fn from(error: ProfileFileError) -> AppError {
+        AppError::new(ErrorCode::InvalidValue, error.to_string())
+    }
+}
+
 impl From<DatabaseError> for AppError {
     fn from(error: DatabaseError) -> AppError {
         match error {
@@ -118,6 +126,42 @@ pub enum Command {
     },
     InstallAddon {
         text: String,
+    },
+    /// This and the next three switch to the profile that they make or name.
+    CreateProfile {
+        name: String,
+    },
+    DuplicateProfile {
+        profile_id: String,
+        name: String,
+    },
+    ImportProfile {
+        text: String,
+        name: String,
+    },
+    SwitchProfile {
+        profile_id: String,
+    },
+    RenameProfile {
+        profile_id: String,
+        name: String,
+    },
+    /// Also deletes the links that no other profile uses.
+    DeleteProfile {
+        profile_id: String,
+    },
+    /// Saves a file in the Downloads folder. Links often hold private keys.
+    ExportProfile {
+        profile_id: String,
+        with_links: bool,
+    },
+    /// Shows what a profile file holds without saving anything.
+    InspectImport {
+        text: String,
+    },
+    /// Stops the active profile from waiting for an addon.
+    ForgetMissing {
+        addon_id: String,
     },
     /// An empty change confirms that the user has seen a changed addon.
     UpdateAddon {
@@ -388,6 +432,67 @@ pub enum Reply {
     TitleState {
         state: TitleState,
     },
+    /// The name of the file in the Downloads folder.
+    SavedFile {
+        name: String,
+    },
+    ImportPreview {
+        name: String,
+        addons: Vec<ImportedAddon>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct ImportedAddon {
+    pub name: String,
+    /// Otherwise it must be added again with its own link.
+    pub included: bool,
+}
+
+/// One addon setup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct ProfileItem {
+    pub id: String,
+    pub name: String,
+    pub addon_count: u32,
+    pub active: bool,
+    /// Names of the addons that no other profile uses. Their links go when it is deleted.
+    pub only_here: Vec<String>,
+    /// Addons whose links did not come with the profile.
+    pub missing: Vec<MissingItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct MissingItem {
+    pub addon_id: String,
+    pub name: String,
+}
+
+impl From<registry::Profile> for ProfileItem {
+    fn from(profile: registry::Profile) -> ProfileItem {
+        let clean = |name: &str| crate::text::clean(name, 200);
+        ProfileItem {
+            id: profile.id.to_string(),
+            name: clean(&profile.name),
+            addon_count: profile.addon_count,
+            active: profile.active,
+            only_here: profile.only_here.iter().map(|name| clean(name)).collect(),
+            missing: profile
+                .missing
+                .iter()
+                .map(|addon| MissingItem {
+                    name: clean(&addon.name),
+                    addon_id: addon.addon_id.clone(),
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -399,6 +504,9 @@ pub enum Reply {
 #[ts(export_to = "api.ts")]
 #[allow(clippy::large_enum_variant)] // Each is sent once, never stored in bulk.
 pub enum AppEvent {
+    ProfilesChanged {
+        profiles: Vec<ProfileItem>,
+    },
     AddonsChanged {
         addons: Vec<AddonItem>,
         catalogs: Vec<CatalogInfo>,
@@ -445,6 +553,8 @@ pub struct AppSnapshot {
     pub continue_watching: Vec<WatchItem>,
     pub filters: Filters,
     pub settings: Settings,
+    /// By name.
+    pub profiles: Vec<ProfileItem>,
 }
 
 /// What the user set for the whole app, whatever the profile.

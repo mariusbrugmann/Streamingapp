@@ -17,7 +17,7 @@ function wire(answer: Answer) {
       if (command.type === "getSnapshot") {
         return { type: "snapshot", snapshot: {
           addons: [], catalogs: [], player: idlePlayer, library: [], continueWatching: [],
-          filters: noFilters, settings: newSettings,
+          filters: noFilters, settings: newSettings, profiles: [],
         } };
       }
       return answer(command);

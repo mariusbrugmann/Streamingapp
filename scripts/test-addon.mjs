@@ -194,7 +194,11 @@ export async function startAddon(port = 7123, seed) {
     const path = decodeURIComponent(new URL(request.url, origin).pathname);
     const inside = path.startsWith(`/${KEY}/`) ? path.slice(KEY.length + 1) : "";
     const video = videos[inside.replace(/^\/video\//, "")];
-    if (video) return sendVideo(request, response, video);
+    if (video) {
+      // Otherwise the app may find a longer version working first, and never try the short one.
+      if (addon.offersShort && !inside.endsWith("short.mkv")) await sleep(400);
+      return sendVideo(request, response, video);
+    }
     if (inside === "/poster.png") {
       // Like real picture servers, which want pictures to be kept.
       response.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "max-age=86400" });

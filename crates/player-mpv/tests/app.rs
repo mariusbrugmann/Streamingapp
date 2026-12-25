@@ -105,6 +105,7 @@ async fn search_to_first_frame() {
         open_in_browser: Arc::new(|_| {}),
         display_height: 1080,
         cache_dir: dir.path().join("cache"),
+        downloads: None,
     };
     let (events, mut events_out) = mpsc::unbounded_channel();
     let app = App::new(services, move |event| {

@@ -1,5 +1,5 @@
 import type {
-  AddonItem, AddonStatus, CatalogInfo, LoadStatus, Meta, MetaPreview, PlayerPhase, PlayerSnapshot,
+  AddonItem, AddonStatus, CatalogInfo, LoadStatus, Meta, MissingItem, MetaPreview, PlayerPhase, PlayerSnapshot,
   Filters, StreamItem, StreamPhase, TorrentSettings, Track,
 } from "../generated/api.ts";
 import { ADDONS, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
@@ -23,6 +23,13 @@ export type SourcePlan = {
   message?: string;
   /** The name of a source that another addon also has. */
   also?: string;
+};
+
+export type MockProfile = {
+  name: string;
+  addons: AddonItem[];
+  filters?: Partial<Filters>;
+  missing?: MissingItem[];
 };
 
 export type Scenario = {
@@ -49,6 +56,8 @@ export type Scenario = {
   saved?: () => Saved[];
   filters?: Partial<Filters>;
   torrents?: Partial<TorrentSettings>;
+  /** The active one has `addons`. */
+  profiles?: MockProfile[];
 
   /** What the state must become, for tests. */
   rows?: { page: "home" | "search"; statuses: LoadStatus[] };

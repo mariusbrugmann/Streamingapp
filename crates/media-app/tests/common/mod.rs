@@ -194,6 +194,7 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
     let prober = Working::default();
     let tested = prober.0.clone();
     let events = Arc::new(Mutex::new(Vec::new()));
+    std::fs::create_dir_all(dir.path().join("downloads")).unwrap();
     let services = Services {
         database: Database::open(&Path::new(dir.path()).join("app.db")).unwrap(),
         secrets: Arc::new(FakeBox),
@@ -207,6 +208,7 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
         }),
         display_height: 1080,
         cache_dir: dir.path().join("cache"),
+        downloads: Some(dir.path().join("downloads")),
     };
     let app = App::new(services, {
         let events = events.clone();

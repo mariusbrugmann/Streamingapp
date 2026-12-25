@@ -1,13 +1,13 @@
 import type { Transport } from "../client.ts";
 import type {
   AddonItem, AppError, AppEvent, CatalogRow, Command, ErrorCode, Filters, Inspection, MetaPreview,
-  PlayerSnapshot, Quality, Reply, Settings, StreamSession, TorrentUse, Track, Warning,
+  PlayerSnapshot, ProfileItem, Quality, Reply, Settings, StreamSession, TorrentUse, Track, Warning,
 } from "../generated/api.ts";
 import { idlePlayer, newSettings, noFilters } from "../store.ts";
 import { ADDONS, EPISODES, SOURCES, addon, details, series, title, titles } from "./data.ts";
 import { Shelf } from "./shelf.ts";
 import {
-  CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, REOPENING, scenarios, type RowPlan, type ScenarioName,
+  CATALOGS, NORMAL_ROWS, NORMAL_SOURCES, REOPENING, scenarios, type MockProfile, type RowPlan, type ScenarioName,
   type SourcePlan,
 } from "./scenarios.ts";
 
@@ -63,7 +63,92 @@ export function mockTransport(name: ScenarioName): Transport {
     const usable = new Set(addons.filter((a) => a.enabled).map((a) => a.installId));
     return (scenario.catalogs ?? CATALOGS).filter((c) => usable.has(c.installId));
   };
-  const addonsChanged = () => emit({ type: "addonsChanged", addons, catalogs: catalogs() });
+  // Profiles. What the active one holds is in `addons` and `filters`.
+
+  type Profile = Required<MockProfile> & { id: string };
+  const setups: MockProfile[] = scenario.profiles ?? [{ name: "Default", addons }];
+  let profiles = setups.map((profile, at): Profile => ({
+    missing: [], ...profile, id: String(at + 1), filters: { ...noFilters, ...profile.filters },
+  }));
+  let active = profiles[0]!;
+  let profileCount = profiles.length;
+  /** Its content, also while it is the active one. */
+  const content = (profile: Profile): Profile =>
+    profile === active ? { ...profile, addons, filters } : profile;
+
+  function profileItems(): ProfileItem[] {
+    const items = profiles.map((profile): ProfileItem => {
+      const own = content(profile).addons;
+      const elsewhere = new Set(profiles.filter((other) => other !== profile)
+        .flatMap((other) => content(other).addons.map((a) => a.installId)));
+      return {
+        id: profile.id, name: profile.name, addonCount: own.length, active: profile === active,
+        onlyHere: own.filter((a) => !elsewhere.has(a.installId)).map((a) => a.name),
+        missing: profile.missing,
+      };
+    });
+    return items.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+  }
+
+  const profilesChanged = () => emit({ type: "profilesChanged", profiles: profileItems() });
+  const addonsChanged = () => {
+    profilesChanged();
+    emit({ type: "addonsChanged", addons, catalogs: catalogs() });
+  };
+
+  function findProfile(id: string): Profile {
+    const found = profiles.find((profile) => profile.id === id);
+    if (!found) throw fail("notFound", "That profile no longer exists.");
+    return found;
+  }
+
+  function freeName(text: string, own?: Profile): string {
+    const name = text.trim();
+    if (!name || name.length > 50) {
+      throw fail("invalidValue", "Give the profile a name of 1 to 50 characters.");
+    }
+    const taken = profiles.some((p) => p !== own && p.name.toLowerCase() === name.toLowerCase());
+    if (taken) throw fail("invalidValue", "Another profile already has this name.");
+    return name;
+  }
+
+  function activate(profile: Profile) {
+    Object.assign(active, content(active));
+    active = profile;
+    ({ addons } = profile);
+    filters = { ...noFilters, ...profile.filters };
+    addonsChanged();
+    filtersChanged();
+  }
+
+  function filtersChanged() {
+    emit({ type: "filtersChanged", filters });
+    for (const id of sessions.keys()) change(id, () => ({}));
+  }
+
+  function addProfile(name: string, from: Partial<MockProfile> = {}) {
+    const added: Profile = {
+      addons: [], missing: [], ...from, filters: from.filters ?? noFilters,
+      name: freeName(name), id: String(++profileCount),
+    };
+    profiles = [...profiles, added];
+    activate(added);
+  }
+
+  function readProfile(text: string) {
+    let file: { kind?: string; name: string; addons: { id: string; name: string; link?: string }[] };
+    try {
+      file = JSON.parse(text);
+    } catch {
+      file = { name: "", addons: [] };
+    }
+    if (file?.kind !== "media-client-profile") {
+      throw fail("invalidValue", "This file is not a profile from this app.");
+    }
+    return file;
+  }
+
+  let savedFiles = 0;
 
   // Rows
 
@@ -585,7 +670,7 @@ export function mockTransport(name: ScenarioName): Transport {
         return { type: "snapshot", snapshot: {
           addons, catalogs: catalogs(), player, library: shelf.library(),
           continueWatching: shelf.continueWatching(),
-          filters, settings,
+          filters, settings, profiles: profileItems(),
         } };
       case "getHome":
         return { type: "home", rows: rows("home", command.requestId) };
@@ -619,8 +704,61 @@ export function mockTransport(name: ScenarioName): Transport {
         return done;
       case "setFilters":
         filters = command.filters;
-        emit({ type: "filtersChanged", filters });
-        for (const id of sessions.keys()) change(id, () => ({}));
+        filtersChanged();
+        return done;
+      case "createProfile":
+        addProfile(command.name);
+        return done;
+      case "duplicateProfile":
+        addProfile(command.name, content(findProfile(command.profileId)));
+        return done;
+      case "switchProfile":
+        activate(findProfile(command.profileId));
+        return done;
+      case "renameProfile": {
+        const profile = findProfile(command.profileId);
+        profile.name = freeName(command.name, profile);
+        profilesChanged();
+        return done;
+      }
+      case "deleteProfile": {
+        const gone = findProfile(command.profileId);
+        if (profiles.length === 1) {
+          throw fail("invalidValue", "The last profile cannot be deleted.");
+        }
+        profiles = profiles.filter((profile) => profile !== gone);
+        const first = profileItems()[0]!;
+        activate(gone === active ? findProfile(first.id) : active);
+        return done;
+      }
+      case "exportProfile": {
+        const { name } = findProfile(command.profileId);
+        await wait(200);
+        return {
+          type: "savedFile",
+          name: `${name}${savedFiles++ ? ` (${savedFiles})` : ""}.profile.json`,
+        };
+      }
+      case "inspectImport": {
+        const { name, addons: found } = readProfile(command.text);
+        await wait(200);
+        return {
+          type: "importPreview", name,
+          addons: found.map((a) => ({ name: a.name, included: Boolean(a.link) })),
+        };
+      }
+      case "importProfile": {
+        const { addons: found } = readProfile(command.text);
+        const included = found.filter((a) => a.link);
+        addProfile(command.name, {
+          addons: included.map((a, at) => addon(`imported-${a.id}`, a.name, { order: at + 1 })),
+          missing: found.filter((a) => !a.link).map((a) => ({ addonId: a.id, name: a.name })),
+        });
+        return done;
+      }
+      case "forgetMissing":
+        active.missing = active.missing.filter((a) => a.addonId !== command.addonId);
+        profilesChanged();
         return done;
       case "updateSettings":
         changeSettings(command.settings);

@@ -1,6 +1,6 @@
 import type {
   AddonItem, AppError, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, Filters,
-  LibraryItem, PlayerSnapshot, Settings, StreamSession, TitleState, WatchItem,
+  LibraryItem, PlayerSnapshot, ProfileItem, Settings, StreamSession, TitleState, WatchItem,
 } from "./generated/api.ts";
 
 /** Which rows a request fills. Each new request of a kind replaces the one before it. */
@@ -21,6 +21,8 @@ export type State = {
   continueWatching: WatchItem[];
   filters: Filters;
   settings: Settings;
+  /** By name. */
+  profiles: ProfileItem[];
   /** What is known about titles that were opened, by `titleKey`. */
   titles: Record<string, TitleState>;
   fullscreen: boolean;
@@ -55,7 +57,7 @@ const KEPT_SESSIONS = 4;
 export class Store {
   #state: State = {
     ready: false, startError: null, addons: [], catalogs: [], player: idlePlayer, rows: {}, sessions: {},
-    library: [], continueWatching: [], filters: noFilters, settings: newSettings, titles: {}, fullscreen: false,
+    library: [], continueWatching: [], filters: noFilters, settings: newSettings, profiles: [], titles: {}, fullscreen: false,
   };
   #listeners = new Set<() => void>();
   /** Kinds of news that came before the snapshot, which is older. */
@@ -70,13 +72,14 @@ export class Store {
     return () => void this.#listeners.delete(listener);
   };
 
-  start({ addons, catalogs, player, library, continueWatching, filters, settings }: AppSnapshot) {
+  start({ addons, catalogs, player, library, continueWatching, filters, settings, profiles }: AppSnapshot) {
     this.#set({
       ready: true, player: newer(this.#state.player, player),
       ...(this.#news.has("addonsChanged") ? {} : { addons, catalogs }),
       ...(this.#news.has("libraryChanged") ? {} : { library, continueWatching }),
       ...(this.#news.has("filtersChanged") ? {} : { filters }),
       ...(this.#news.has("settingsChanged") ? {} : { settings }),
+      ...(this.#news.has("profilesChanged") ? {} : { profiles }),
     });
   }
 
@@ -103,6 +106,8 @@ export class Store {
         return this.#set({ filters: event.filters });
       case "settingsChanged":
         return this.#set({ settings: event.settings });
+      case "profilesChanged":
+        return this.#set({ profiles: event.profiles });
       case "titleStateChanged":
         return this.takeTitle(event.state);
     }

@@ -235,6 +235,16 @@ impl Registry {
         self.list_in(&db, active_profile(&db)?)
     }
 
+    /// The profile in use now, for [`Registry::list_of`].
+    pub fn active_profile(&self) -> Result<i64, RegistryError> {
+        Ok(active_profile(&self.db())?)
+    }
+
+    /// Like [`Registry::list`], for any profile. A deleted one has no addons.
+    pub fn list_of(&self, profile: i64) -> Result<Vec<InstalledAddon>, RegistryError> {
+        self.list_in(&self.db(), profile)
+    }
+
     fn list_in(&self, db: &Connection, profile: i64) -> Result<Vec<InstalledAddon>, RegistryError> {
         let mut query = db.prepare(
             "SELECT install_id, sealed_input, manifest_json, enabled, tier, sort, timeout_ms,

@@ -190,6 +190,8 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
             }
         }),
         cache_dir,
+        // Without this folder, saving a file says so.
+        downloads: app.path().download_dir().ok(),
         display_height: u16::try_from(height).unwrap_or(u16::MAX),
     };
     // Setting up starts tasks, so it has to happen inside the runtime.

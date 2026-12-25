@@ -7,9 +7,11 @@ mod activity;
 mod addons;
 pub mod api;
 mod browse;
+mod downloads;
 mod library;
 mod links;
 mod player;
+mod profiles;
 mod recorder;
 mod sessions;
 mod settings;
@@ -62,6 +64,8 @@ pub struct Services {
     pub display_height: u16,
     /// For files that are only needed while the app runs.
     pub cache_dir: PathBuf,
+    /// Where files for the user go.
+    pub downloads: Option<PathBuf>,
 }
 
 /// Plays torrents. Must do nothing on the network before the first `open`.
@@ -87,6 +91,9 @@ pub struct App {
     sessions: Sessions,
     activity: Arc<Activity>,
     settings: Mutex<Settings>,
+    /// Held while the profile or its filters change.
+    changing_profile: Mutex<()>,
+    downloads: Option<PathBuf>,
     database: Database,
     torrents: Arc<dyn TorrentControl>,
     open_in_browser: Arc<dyn Fn(&Url) + Send + Sync>,
@@ -172,6 +179,8 @@ impl App {
             shelf,
             activity,
             settings: Mutex::new(settings),
+            changing_profile: Mutex::default(),
+            downloads: services.downloads,
             database: services.database.clone(),
             torrents: services.torrents,
             open_in_browser: services.open_in_browser,
@@ -218,6 +227,7 @@ impl App {
                         continue_watching,
                         filters: self.addons.filters()?.into(),
                         settings: lock(&self.settings).clone(),
+                        profiles: self.addons.profiles()?,
                     },
                 })
             }
@@ -284,6 +294,7 @@ impl App {
             }
             Command::SetFilters { filters } => {
                 let filters = filters.check()?;
+                let _changing = lock(&self.changing_profile);
                 self.addons.set_filters(&filters)?;
                 self.sessions.set_filters(&filters);
                 let filters = filters.into();
@@ -301,6 +312,15 @@ impl App {
                 self.torrents.clear().await;
                 Ok(Reply::Done)
             }
+            Command::InspectImport { text } => profiles::inspect(&text),
+            command @ (Command::CreateProfile { .. }
+            | Command::DuplicateProfile { .. }
+            | Command::RenameProfile { .. }
+            | Command::SwitchProfile { .. }
+            | Command::DeleteProfile { .. }
+            | Command::ExportProfile { .. }
+            | Command::ImportProfile { .. }
+            | Command::ForgetMissing { .. }) => self.change_profiles(command),
             command => self.sessions.dispatch(command).await,
         }
     }
