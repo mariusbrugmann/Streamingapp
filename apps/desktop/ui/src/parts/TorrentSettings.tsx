@@ -92,7 +92,8 @@ export function TorrentSettings() {
       <p className="dim">What a torrent stores is deleted when you stop watching.</p>
       {saved.useTorrents === "on" && (
         <p className="dim">
-          While you watch a torrent, it is also uploaded, and others can see your IP address.
+          To test torrents, the app connects to other people as soon as you open a title. They can
+          see your IP address. While you watch a torrent, it is also uploaded to them.
         </p>
       )}
     </>

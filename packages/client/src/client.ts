@@ -49,6 +49,8 @@ export interface Client {
   /** Goes on where the video was left, unless it should start from the beginning. */
   playBest(sessionId: string, quality: Quality | null, fromStart?: boolean): Promise<void>;
   playStream(sessionId: string, streamId: string): Promise<void>;
+  /** Ends at once. What comes of it is the source's `status`. */
+  testSource(sessionId: string, streamId: string): Promise<void>;
   tryNext(): Promise<void>;
   stop(): Promise<void>;
   playNext(): Promise<void>;
@@ -212,6 +214,7 @@ export function createClient(transport: Transport): Client {
     playBest: (sessionId, quality, fromStart = false) =>
       control({ type: "playBest", sessionId, quality, fromStart }),
     playStream: (sessionId, streamId) => control({ type: "playStream", sessionId, streamId }),
+    testSource: (sessionId, streamId) => done({ type: "testSource", sessionId, streamId }),
     tryNext: () => control({ type: "tryNext" }),
     stop: () => control({ type: "stop" }),
     playNext: () => control({ type: "playNext" }),

@@ -15,7 +15,7 @@ use std::{
 
 use common::Seeder;
 use librqbit::{AddTorrent, AddTorrentOptions, Session, SessionOptions};
-use media_core::player::{FailReason, TorrentRequest};
+use media_core::player::{FailReason, TorrentRequest, TorrentSource};
 use reqwest::{Method, Response, StatusCode, header::RANGE};
 use tempfile::TempDir;
 use tokio::{
@@ -828,4 +828,19 @@ async fn shutting_down_is_quick() {
     assert_eq!(setup.seeder.asked(), asked);
     let refused = within(1, setup.engine.open(&setup.request())).await;
     assert_eq!(refused.err(), Some(FailReason::TorrentUnavailable));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_starts_with_the_file_list() {
+    let setup = film_setup().await;
+    let hash = &setup.seeder.info_hash;
+    assert!(setup.engine.progress(hash).is_none());
+    let opened = setup.open().await;
+    eventually("nobody is counted", || {
+        let now = setup.engine.progress(hash);
+        now.is_some_and(|now| now.peers == 1)
+    })
+    .await;
+    assert!(setup.engine.progress("0").is_none());
+    drop(opened);
 }

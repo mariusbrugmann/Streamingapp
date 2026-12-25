@@ -22,8 +22,9 @@ use crate::{
     model::{StreamSource, Video},
     player::{
         FailReason, LoadRequest, OpenTorrent, Player, PlayerEvent, SubtitleFile, TorrentActivity,
-        TorrentRequest, TorrentSource, Track, TrackKind,
+        TorrentSource, Track, TrackKind,
     },
+    prepare::torrent_request,
     ranking::{Candidate, Filters, Follow, Quality, RankContext, Ranked},
     router::{AddonStatus, SessionSnapshot},
 };
@@ -239,24 +240,6 @@ struct Source {
 
 fn is_torrent(candidate: &Candidate) -> bool {
     matches!(candidate.stream.source, StreamSource::Torrent { .. })
-}
-
-/// What to ask the torrent engine for, if it is a torrent.
-fn torrent_request(candidate: &Candidate) -> Option<TorrentRequest> {
-    let StreamSource::Torrent {
-        info_hash,
-        file_idx,
-        trackers,
-    } = &candidate.stream.source
-    else {
-        return None;
-    };
-    Some(TorrentRequest {
-        info_hash: info_hash.clone(),
-        file_idx: *file_idx,
-        filename: candidate.stream.filename.clone(),
-        trackers: trackers.clone(),
-    })
 }
 
 type OpenedTorrent = Result<Arc<dyn OpenTorrent>, FailReason>;
@@ -984,9 +967,11 @@ impl Worker {
             if self.torrent_use != TorrentUse::On {
                 return self.source_failed(FailReason::TorrentsOff);
             }
+            let preparer = &current.title.preparer;
+            let opening = preparer.open_torrent(&source.candidate.stream_id, request, torrents);
             current
                 .tasks
-                .spawn(async move { Done::TorrentReady(torrents.open(&request).await) });
+                .spawn(async move { Done::TorrentReady(opening.await) });
             return Publish::Now;
         }
         let Some(address) = current.title.preparer.address(&source.candidate.stream_id) else {
@@ -1504,8 +1489,10 @@ impl Worker {
         if let (Some(request), Some(torrents)) =
             (torrent_request(&candidate), self.torrents.clone())
         {
+            let preparer = &current.title.preparer;
+            let opening = preparer.open_torrent(&stream_id, request, torrents);
             switch.task = Some(AbortOnDrop(current.tasks.spawn(async move {
-                let opened = timeout(TORRENT_LIMIT, torrents.open(&request)).await;
+                let opened = timeout(TORRENT_LIMIT, opening).await;
                 let opened = opened.unwrap_or(Err(FailReason::TimedOut));
                 Done::SwitchReady(stream_id, opened.map(Some))
             })));

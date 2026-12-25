@@ -104,7 +104,7 @@ quality: Quality | null,
 /**
  * Otherwise a video that was partly watched goes on where it was left.
  */
-fromStart: boolean, } | { "type": "playStream", sessionId: string, streamId: string, } | { "type": "tryNext" } | { "type": "stop" } | { "type": "playNext" } | { "type": "playPrevious" } | { "type": "cancelNext" } | { "type": "setPaused", paused: boolean, } | { "type": "seek", positionMs: number, } | { "type": "setQuality", quality: Quality, } | { "type": "setVolume", 
+fromStart: boolean, } | { "type": "playStream", sessionId: string, streamId: string, } | { "type": "testSource", sessionId: string, streamId: string, } | { "type": "tryNext" } | { "type": "stop" } | { "type": "playNext" } | { "type": "playPrevious" } | { "type": "cancelNext" } | { "type": "setPaused", paused: boolean, } | { "type": "seek", positionMs: number, } | { "type": "setQuality", quality: Quality, } | { "type": "setVolume", 
 /**
  * From 0 to 100.
  */

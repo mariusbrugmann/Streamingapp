@@ -15,7 +15,8 @@ use media_core::{
         TrackPreference,
         choose::{first_video, previous_video, video_label},
     },
-    prepare::Preparer,
+    player::TorrentSource,
+    prepare::{Preparer, Tester},
     probe::Prober,
     ranking::{self, Filters, Health, Plays, Probe, RankContext, Ranked, health},
     registry::InstalledAddon,
@@ -58,6 +59,7 @@ pub struct Titles {
     addons: Arc<Addons>,
     router: StreamRouter,
     prober: Arc<dyn Prober>,
+    torrents: Arc<dyn TorrentSource>,
     display_height: u16,
     library: Library,
     /// For every title. Always changed while `open` is locked.
@@ -82,6 +84,8 @@ struct Entry {
     session: Arc<StreamSession>,
     /// Given to the engine with the title, so a second start needs a new one.
     preparer: Option<Preparer>,
+    /// Of the newest preparer.
+    tester: Tester,
     context: RankContext,
     page_open: bool,
     /// Set for a next episode: the session that was playing when it was opened.
@@ -157,7 +161,7 @@ impl Titles {
     pub fn new(
         addons: Arc<Addons>,
         router: StreamRouter,
-        prober: Arc<dyn Prober>,
+        (prober, torrents): (Arc<dyn Prober>, Arc<dyn TorrentSource>),
         display_height: u16,
         library: Library,
         journal: Arc<Journal>,
@@ -168,6 +172,7 @@ impl Titles {
             addons,
             router,
             prober,
+            torrents,
             display_height,
             library,
             filters: Mutex::new(filters),
@@ -281,8 +286,11 @@ impl Titles {
         lock(&self.playback).quality.0
     }
 
-    fn tests_links(&self) -> bool {
-        lock(&self.playback).test_links
+    /// Tests nothing by itself until it is told to begin.
+    fn preparer(&self, session: &Arc<StreamSession>) -> Preparer {
+        let tests = lock(&self.playback).test_links;
+        Preparer::new(session.clone(), self.prober.clone(), tests)
+            .with_torrents(self.torrents.clone())
     }
 
     /// Hands new rules to the titles that are open.
@@ -364,11 +372,13 @@ impl Titles {
         context.runtime = show.runtime();
         let session = self.session(show, video_id, context.clone());
         let id = session.updates().borrow().session_id.clone();
+        let preparer = self.preparer(&session);
         let entry = Entry {
             show: show.clone(),
             video_id: video_id.to_owned(),
             session: session.clone(),
             preparer: None,
+            tester: preparer.tester(),
             context: context.clone(),
             page_open: false,
             after,
@@ -383,7 +393,7 @@ impl Titles {
         });
         open.entries.insert(id, entry);
         OpenTitle {
-            preparer: Preparer::new(session.clone(), self.prober.clone(), self.tests_links()),
+            preparer,
             session,
             runtime: context.runtime,
             context,
@@ -396,13 +406,10 @@ impl Titles {
         entry.context.quality = quality;
         // The last time it played, another quality may have been chosen.
         entry.session.set_context(entry.context.clone());
-        let preparer = entry.preparer.take().unwrap_or_else(|| {
-            Preparer::start(
-                entry.session.clone(),
-                self.prober.clone(),
-                self.tests_links(),
-            )
-        });
+        let preparer = entry.preparer.take();
+        let mut preparer = preparer.unwrap_or_else(|| self.preparer(&entry.session));
+        preparer.begin();
+        entry.tester = preparer.tester();
         OpenTitle {
             session: entry.session.clone(),
             preparer,
@@ -481,6 +488,10 @@ impl Sessions {
                     engine.play_best(title, start);
                 })?;
             }
+            Command::TestSource {
+                session_id,
+                stream_id,
+            } => self.test(&session_id, &stream_id)?,
             Command::PlayStream {
                 session_id,
                 stream_id,
@@ -685,12 +696,13 @@ impl Sessions {
         });
         let context = self.titles.context(&show);
         let session = self.titles.session(&show, &video_id, context.clone());
-        let prober = self.titles.prober.clone();
-        let tests_links = self.titles.tests_links();
+        let mut preparer = self.titles.preparer(&session);
+        preparer.begin();
         let entry = Entry {
             show,
             video_id,
-            preparer: Some(Preparer::start(session.clone(), prober, tests_links)),
+            tester: preparer.tester(),
+            preparer: Some(preparer),
             session: session.clone(),
             context,
             page_open: true,
@@ -718,6 +730,19 @@ impl Sessions {
         let open = lock(&self.titles.open);
         act(open.entries.get(session_id).ok_or_else(not_open)?);
         Ok(())
+    }
+
+    fn test(&self, session_id: &str, stream_id: &str) -> Result<(), AppError> {
+        let mut open = lock(&self.titles.open);
+        let entry = open.entries.get_mut(session_id).ok_or_else(not_open)?;
+        let result = entry.tester.test(stream_id).unwrap_or_else(|| {
+            // It was played, and what tested its sources ended with that.
+            let preparer = self.titles.preparer(&entry.session);
+            entry.tester = preparer.tester();
+            entry.preparer = Some(preparer);
+            entry.tester.test(stream_id).unwrap_or(Ok(()))
+        });
+        result.map_err(|reason| AppError::new(ErrorCode::InvalidValue, reason.to_string()))
     }
 
     fn play(

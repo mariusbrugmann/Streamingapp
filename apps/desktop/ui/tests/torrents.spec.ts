@@ -1,9 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { SIZES, accessible, control, fits, hasVisibleFocus, open, sent, shows } from "./help.ts";
 
-const NOTICE = "While you watch, the video is also uploaded to other people, and everyone sharing "
-  + "it can see your IP address. Some networks and countries restrict this. You are responsible "
-  + "for what you play.";
+const NOTICE = "To see which torrents work, the app connects to other people as soon as you open a "
+  + "title, even before you press Play. They can see your IP address. While you watch, the video "
+  + "is also uploaded to them. Some networks and countries restrict this. You are responsible for "
+  + "what you play.";
 
 const notice = (page: Page) => page.getByRole("dialog", { name: "Torrents work differently" });
 const sources = (page: Page) => page.getByRole("list", { name: "Sources", exact: true });
@@ -11,7 +12,7 @@ const pick = (page: Page, name: string) =>
   sources(page).getByRole("button").filter({ hasText: name }).first().click();
 const answers = async (page: Page) => (await sent(page, "answerTorrentNotice")).map((c) => c.accept);
 
-test("picking a torrent asks first", async ({ page }) => {
+test("the notice says when others see you", async ({ page }) => {
   await open(page, "detail");
   await expect(page.getByText("6 found")).toBeVisible();
   await sources(page).getByRole("button").filter({ hasText: "48 seeders" }).press("Enter");
@@ -126,7 +127,7 @@ test("torrents can be set up in the settings", async ({ page }) => {
   await expect(dialog.getByLabel("Most disk space")).toHaveValue("25");
   await expect(dialog.getByText("deleted when you stop watching")).toBeVisible();
   await dialog.getByLabel("Use torrents").selectOption("On");
-  await expect(dialog.getByText("others can see your IP address")).toBeVisible();
+  await expect(dialog.getByText("They can see your IP address")).toBeVisible();
   await accessible(page);
 });
 
@@ -190,4 +191,26 @@ test("the notice and the settings fit every window", async ({ page }) => {
     await control(page, "Sources").click();
     await fits(page);
   }
+});
+
+test("tests a source by hand", async ({ page }) => {
+  await open(page, "sources-torrents");
+  const torrent = sources(page).getByRole("listitem").filter({ hasText: "120 seeders" });
+  const button = torrent.getByRole("button", { name: /^Test / });
+  await expect(torrent.getByText("Not tested")).toBeVisible();
+  await button.press("Enter");
+  await control(page, "Use torrents").click();
+  await expect(torrent.getByText("Testing")).toBeVisible();
+  await expect(torrent.getByText("Fast, 8 people have it")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: /: Fast, 8 people have it$/ }))
+    .toBeAttached();
+  // Asked only once, and nothing starts to play.
+  await button.press("Enter");
+  await expect(button).toHaveAttribute("aria-disabled", "true");
+  await expect(button).toBeFocused();
+  await hasVisibleFocus(page);
+  expect(await sent(page, "testSource")).toHaveLength(2);
+  expect(await sent(page, "playStream")).toEqual([]);
+  expect(await answers(page)).toEqual([true]);
+  await accessible(page);
 });

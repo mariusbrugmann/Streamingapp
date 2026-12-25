@@ -117,12 +117,12 @@ function Playback() {
         change={(autoplayNext) => change({ autoplayNext })}
       />
       <Switch
-        label="Test links before playing"
+        label="Test links and torrents before playing"
         on={playback.testLinks}
         change={(testLinks) => change({ testLinks })}
       >
-        Makes playing start faster and skips broken sources. The best links are contacted as soon as
-        a title is open.
+        Makes playing start faster and skips broken sources. The best links and torrents are
+        contacted as soon as a title is open.
       </Switch>
       <Switch
         label="Use the graphics card to decode video"

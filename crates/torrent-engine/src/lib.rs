@@ -133,6 +133,11 @@ impl TorrentSource for TorrentEngine {
     async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
         Ok(Arc::new(self.open(request).await?))
     }
+
+    fn progress(&self, info_hash: &str) -> Option<TorrentActivity> {
+        let torrents = lock(&self.torrents);
+        torrents.get(info_hash).map(|torrent| torrent.activity())
+    }
 }
 
 impl TorrentEngine {

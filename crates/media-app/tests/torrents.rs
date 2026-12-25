@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use common::{Addon, HASH, Rig, play::*, rig, rig_in};
 use media_app::api::{
-    AppEvent, ErrorCode, PlayerPhase, Settings, StreamKind, TorrentSettings, TorrentUse,
+    AppEvent, ErrorCode, PlayerPhase, Settings, SourceStatus, StreamKind, StreamSessionView,
+    TorrentSettings, TorrentUse,
 };
 use media_core::database::Database;
 use serde_json::json;
@@ -255,4 +256,71 @@ async fn finishing_shuts_torrents_down() {
         calls(&r)[calls(&r).len() - 2..],
         ["shut down", "delete all"]
     );
+}
+
+#[tokio::test]
+async fn an_older_yes_is_asked_again() {
+    let r = rig();
+    let database = Database::open(&r.dir.path().join("app.db")).unwrap();
+    let old = r#"{"torrents":{"useTorrents":"on","uploadLimitKb":null,"diskLimitGb":40}}"#;
+    database.set_setting("settings", old).unwrap();
+    let r = rig_in(r.dir.clone());
+    let now = torrents(&r).await;
+    assert_eq!(now.use_torrents, TorrentUse::Ask);
+    assert_eq!((now.upload_limit_kb, now.disk_limit_gb), (None, 40));
+}
+
+#[tokio::test]
+async fn accepting_saves_the_notice_version() {
+    let r = rig();
+    answer(&r, true).await;
+    let database = Database::open(&r.dir.path().join("app.db")).unwrap();
+    let saved = database.setting("settings").unwrap().unwrap();
+    assert!(saved.contains(r#""acceptedNotice":2"#), "{saved}");
+}
+
+#[tokio::test]
+async fn an_open_page_starts_testing_once_accepted() {
+    let r = rig();
+    let (_addon, id) = film(&r).await;
+    a_while().await;
+    let torrent = torrent_id(&r, &id).await;
+    let test = json!({"type": "testSource", "sessionId": id, "streamId": torrent});
+    let error = r.error(test.clone()).await;
+    assert_eq!(error.message, "Torrents are turned off.");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(opened(&r), 0);
+
+    answer(&r, true).await;
+    let status = |s: &StreamSessionView| {
+        let mut streams = s.streams.iter();
+        let torrent = streams.find(|s| s.stream_id == torrent).unwrap();
+        (torrent.status, torrent.peers)
+    };
+    let done = (SourceStatus::Slow, Some(3));
+    session(&r, &id, |s| status(s) == done).await;
+    assert_eq!(opened(&r), 1);
+    // By hand it is tested once more, also after it was played.
+    r.ok(test.clone()).await;
+    r.play(&id).await;
+    r.ok(json!({"type": "stop"})).await;
+    a_while().await;
+    let before = opened(&r);
+    r.ok(test).await;
+    session(&r, &id, |s| status(s) == done && opened(&r) == before + 1).await;
+}
+
+#[tokio::test]
+async fn play_uses_the_test_of_a_torrent() {
+    let r = rig();
+    answer(&r, true).await;
+    let (_addon, id) = film(&r).await;
+    session(&r, &id, |s| {
+        let mut streams = s.streams.iter();
+        streams.any(|s| s.kind == StreamKind::Torrent && s.first_piece_ms.is_some())
+    })
+    .await;
+    pick_torrent(&r, &id).await;
+    player(&r, |_| !loaded(&r).is_empty()).await;
+    assert_eq!(opened(&r), 1);
 }

@@ -12,7 +12,7 @@ use media_app::{
 };
 use media_core::{
     database::Database,
-    player::{FailReason, OpenTorrent, TorrentRequest, TorrentSource},
+    player::{FailReason, OpenTorrent, TorrentActivity, TorrentRequest, TorrentSource},
     probe::HttpProber,
     registry::{SecretBox, SecretError},
 };
@@ -56,6 +56,10 @@ impl TorrentSource for NoTorrents {
     async fn open(&self, _: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
         Err(FailReason::TorrentUnavailable)
     }
+
+    fn progress(&self, _: &str) -> Option<TorrentActivity> {
+        None
+    }
 }
 
 struct NoUpdates;
@@ -84,7 +88,7 @@ impl LinkRegistration for NoLinks {
 #[async_trait]
 impl TorrentControl for NoTorrents {
     fn set_limits(&self, _: Option<u32>, _: u32) {}
-    async fn clear(&self) {}
+    async fn delete_all(&self) {}
     async fn forget(&self) {}
     fn leave_when_unused(&self) {}
     fn shut_down(&self) {}

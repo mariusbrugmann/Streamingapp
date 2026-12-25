@@ -4,7 +4,7 @@ use std::{num::NonZeroU32, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use media_app::TorrentControl;
-use media_core::player::{FailReason, OpenTorrent, TorrentRequest, TorrentSource};
+use media_core::player::{FailReason, OpenTorrent, TorrentActivity, TorrentRequest, TorrentSource};
 use torrent_engine::{Limits, Options, TorrentEngine};
 
 /// Long enough to look for something else to watch without starting over.
@@ -45,6 +45,10 @@ fn limits(upload_kb: Option<u32>, disk_gb: u32) -> Limits {
 impl TorrentSource for Torrents {
     async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
         TorrentSource::open(&*self.0, request).await
+    }
+
+    fn progress(&self, info_hash: &str) -> Option<TorrentActivity> {
+        self.0.progress(info_hash)
     }
 }
 

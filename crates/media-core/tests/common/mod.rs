@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use media_core::{
     input::parse_input,
     manifest::Manifest,
-    player::FailReason,
+    player::{FailReason, OpenTorrent, TorrentActivity, TorrentRequest, TorrentSource},
     probe::{ProbeOk, Prober},
     ranking::{Filters, Plays, Quality, RankContext},
     registry::{InstalledAddon, Tier},
@@ -193,4 +193,79 @@ impl Prober for FakeProber {
         self.finished.fetch_add(1, Ordering::SeqCst);
         result
     }
+}
+
+/// Opens torrents as planned, and counts them.
+#[derive(Default)]
+pub struct Swarm {
+    /// The number of the torrent, how long it takes, and what comes of it.
+    pub plans: Mutex<HashMap<u32, (u64, Option<FailReason>)>>,
+    pub asked: Mutex<Vec<u32>>,
+    pub closed: Arc<Mutex<u32>>,
+}
+
+pub struct SwarmTorrent(Arc<Mutex<u32>>);
+
+impl OpenTorrent for SwarmTorrent {
+    fn url(&self) -> Url {
+        "http://127.0.0.1:9/film".parse().unwrap()
+    }
+    fn activity(&self) -> TorrentActivity {
+        TorrentActivity {
+            peers: 7,
+            ..TorrentActivity::default()
+        }
+    }
+}
+
+impl Drop for SwarmTorrent {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() += 1;
+    }
+}
+
+#[async_trait]
+impl TorrentSource for Swarm {
+    async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
+        let number = request.info_hash.parse().unwrap();
+        self.asked.lock().unwrap().push(number);
+        let plan = self.plans.lock().unwrap().get(&number).copied();
+        let (ms, fails) = plan.unwrap_or((600, None));
+        // Counts as closed, too, when it is given up on the way.
+        let torrent = SwarmTorrent(self.closed.clone());
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        fails.map_or(Ok(Arc::new(torrent) as _), Err)
+    }
+
+    fn progress(&self, _: &str) -> Option<TorrentActivity> {
+        Some(TorrentActivity {
+            peers: 2,
+            ..TorrentActivity::default()
+        })
+    }
+}
+
+impl Swarm {
+    pub fn plan(&self, number: u32, ms: u64, fails: Option<FailReason>) {
+        self.plans.lock().unwrap().insert(number, (ms, fails));
+    }
+
+    pub fn asked(&self) -> Vec<u32> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    pub fn closed(&self) -> u32 {
+        *self.closed.lock().unwrap()
+    }
+}
+
+/// "t1", "t2" and so on are torrents, best first. Others are links.
+pub fn mixed_streams(names: &[&str]) -> Result<Value, TransportError> {
+    let stream = |name: &&str| match name.strip_prefix('t').and_then(|n| n.parse::<u32>().ok()) {
+        Some(number) => json!({"name": name, "infoHash": format!("{number:040}"),
+            "description": format!("1080p 👤 {}", 99 - number)}),
+        None => json!({"name": name, "url": format!("https://cdn.example/{name}")}),
+    };
+    let streams: Vec<_> = names.iter().map(stream).collect();
+    Ok(json!({ "streams": streams }))
 }

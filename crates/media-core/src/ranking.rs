@@ -1,6 +1,6 @@
 //! Filters sources and orders them: fast to start first, then the best quality wanted.
 
-use std::time::Duration;
+use std::{cmp::Reverse, time::Duration};
 
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -438,6 +438,7 @@ fn sort_key(r: &Ranked, ctx: &RankContext) -> impl Ord + use<> {
         Some(height) => (1, height - target),
         None => (2, 0),
     };
+    let is_torrent = matches!(c.stream.source, StreamSource::Torrent { .. });
     let wanted = &ctx.filters.languages;
     let language = if wanted.is_empty() || c.facts.languages.iter().any(|l| wanted.contains(l)) {
         0
@@ -468,6 +469,8 @@ fn sort_key(r: &Ranked, ctx: &RankContext) -> impl Ord + use<> {
             language,
             c.tier,
             r.start_ms.unwrap_or(u32::MAX),
+            // For a torrent, more people who have it all is the best sign there is before a test.
+            is_torrent.then_some(Reverse(c.facts.seeders)),
             c.addon_order,
             c.stream_id.clone(),
         ),

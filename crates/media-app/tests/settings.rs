@@ -174,7 +174,8 @@ async fn settings_of_stage_6_are_kept() {
     let r = left_behind(&[("settings", stage_6), ("audio_language", "jpn")]);
     let now = settings(&r).await;
     let torrents = TorrentSettings {
-        use_torrents: TorrentUse::On,
+        // It agreed to less than what torrents do now.
+        use_torrents: TorrentUse::Ask,
         upload_limit_kb: Some(500),
         disk_limit_gb: 20,
     };
@@ -185,7 +186,8 @@ async fn settings_of_stage_6_are_kept() {
 
 #[tokio::test]
 async fn one_unreadable_part_does_not_lose_the_others() {
-    let good = r#""torrents":{"useTorrents":"on","uploadLimitKb":500,"diskLimitGb":20}"#;
+    let good = r#""torrents":{"useTorrents":"on","acceptedNotice":2,"uploadLimitKb":500,
+        "diskLimitGb":20}"#;
     for bad in [r#"{"audio":7}"#, r#"{"subtitles":["xx1"]}"#, "null"] {
         let r = left_behind(&[("settings", &format!(r#"{{"languages":{bad},{good}}}"#))]);
         let now = settings(&r).await;

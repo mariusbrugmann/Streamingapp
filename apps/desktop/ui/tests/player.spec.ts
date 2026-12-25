@@ -236,7 +236,7 @@ test("another source can be chosen while playing", async ({ page }) => {
   await expect(list.filter({ hasText: "Playing now" })).toHaveCount(1);
   await expect(page.getByText(/Started in 0\.7 s/)).toBeVisible();
   await accessible(page);
-  await list.filter({ hasText: "720p" }).getByRole("button").click();
+  await list.filter({ hasText: "720p" }).getByRole("button").first().click();
   await expect(page.getByText("Changing source")).toBeVisible();
   await expect(control(page, "Pause")).toBeVisible();
   await control(page, "Sources").click();
@@ -295,7 +295,7 @@ test("the bar stays as it is while another source opens", async ({ page }) => {
 test("a failed choice offers the next source", async ({ page }) => {
   await open(page, "detail");
   await expect(page.getByText("6 found")).toBeVisible();
-  await page.getByRole("button", { name: /1080p dead/ }).click();
+  await page.getByRole("button", { name: /^1080p.*1080p dead/ }).click();
   await expect(page.getByText("The source you chose did not play")).toBeVisible();
   await control(page, "Try the next one").click();
   await expect(control(page, "Pause")).toBeVisible();

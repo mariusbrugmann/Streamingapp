@@ -176,7 +176,7 @@ impl App {
         let titles = Arc::new(Titles::new(
             addons.clone(),
             StreamRouter::with_history(history),
-            services.prober,
+            (services.prober, services.torrents.clone()),
             services.display_height,
             library.clone(),
             journal.clone(),

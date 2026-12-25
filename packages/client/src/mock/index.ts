@@ -895,6 +895,20 @@ export function mockTransport(name: ScenarioName): Transport {
         if (player.sessionId === command.sessionId) void switchTo(command.streamId, player.quality);
         else void play(command.sessionId, command.streamId, settings.playback.quality);
         return done;
+      case "testSource": {
+        const { sessionId, streamId } = command;
+        const source = sessions.get(sessionId)?.streams.find((s) => s.streamId === streamId);
+        if (!source || source.status === "testing") return done;
+        const torrent = source.kind === "torrent";
+        if (torrent && use() !== "on") throw fail("invalidValue", "Torrents are turned off.");
+        const set = (found: Partial<Source>) => change(sessionId, ({ streams }) => ({
+          streams: streams.map((s) => (s.streamId === streamId ? { ...s, ...found } : s)),
+        }));
+        set({ status: "testing" });
+        void wait(300).then(() => set(torrent
+          ? { status: "fast", peers: 8, firstPieceMs: 700 } : { status: "fast" }));
+        return done;
+      }
       case "setQuality": {
         const source = choose(player.sessionId ?? "", command.quality, new Set());
         const fits = source && meets(source.resolution, command.quality);

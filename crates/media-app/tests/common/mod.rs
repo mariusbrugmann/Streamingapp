@@ -134,6 +134,10 @@ impl TorrentSource for FakeTorrents {
         self.opened.lock().unwrap().push(request.clone());
         Ok(Arc::new(FakeTorrent))
     }
+
+    fn progress(&self, _: &str) -> Option<TorrentActivity> {
+        None
+    }
 }
 
 #[async_trait]

@@ -162,6 +162,10 @@ impl TorrentSource for FakeTorrents {
         sleep(Duration::from_secs(1)).await;
         Ok(Arc::new(torrent))
     }
+
+    fn progress(&self, _: &str) -> Option<TorrentActivity> {
+        None
+    }
 }
 
 impl FakeTorrents {
@@ -1633,6 +1637,10 @@ impl TorrentSource for EmptyTorrents {
         let _running = self.0.clone();
         std::future::pending().await
     }
+
+    fn progress(&self, _: &str) -> Option<TorrentActivity> {
+        None
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -2621,7 +2629,9 @@ async fn losing_the_video_behind_the_notice_keeps_the_question() {
         r.engine().switch_stream(&id);
         settle().await;
         r.fail().await;
-        r.fail().await;
+        while r.now().phase == Phase::Reconnecting {
+            r.fail().await;
+        }
         assert!(r.now().torrent_notice.is_some());
         assert_eq!(r.now().phase, Phase::Fallback);
         if accept {

@@ -205,6 +205,9 @@ pub struct TorrentActivity {
 pub trait TorrentSource: Send + Sync {
     /// Can wait for ever for others who have it. Dropping the future gives up.
     async fn open(&self, request: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason>;
+
+    /// How a torrent does that is being opened. `None` until its list of files arrived.
+    fn progress(&self, info_hash: &str) -> Option<TorrentActivity>;
 }
 
 /// Dropping it stops the traffic.

@@ -315,6 +315,11 @@ pub enum Command {
         session_id: String,
         stream_id: String,
     },
+    /// Tests a source now. The session tells what comes of it.
+    TestSource {
+        session_id: String,
+        stream_id: String,
+    },
     /// Accepts the offered source.
     TryNext,
     /// Also cancels a start.

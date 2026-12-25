@@ -172,7 +172,7 @@ test("Play says why it cannot start", async ({ page }) => {
 test("a chosen source or quality starts playing", async ({ page }) => {
   await open(page, "detail");
   await expect(sources(page)).toHaveCount(6);
-  await sources(page).filter({ hasText: "720p" }).getByRole("button").click();
+  await sources(page).filter({ hasText: "720p" }).getByRole("button").first().click();
   await expect(page).toHaveURL(/#\/player$/);
   await page.goBack();
   // The same sources are still there.
