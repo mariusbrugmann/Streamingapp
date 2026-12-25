@@ -20,7 +20,8 @@ use media_core::{
     },
     player::{
         FailReason, LoadRequest, OpenTorrent, Player, PlayerError, PlayerEvent as Event,
-        SubtitleFile, TorrentActivity, TorrentRequest, TorrentSource, Track, TrackKind,
+        SubtitleFile, SubtitleStyle, TorrentActivity, TorrentRequest, TorrentSource, Track,
+        TrackKind,
     },
     prepare::Preparer,
     probe::ProbeOk,
@@ -104,6 +105,15 @@ impl Player for FakePlayer {
     }
     fn set_subtitle_scale(&self, scale: f64) -> Result<(), PlayerError> {
         self.called(format!("scale {scale}"));
+        Ok(())
+    }
+    fn set_hardware_decoding(&self, on: bool) -> Result<(), PlayerError> {
+        self.called(format!("hardware {on}"));
+        Ok(())
+    }
+    fn set_subtitle_style(&self, style: SubtitleStyle) -> Result<(), PlayerError> {
+        let SubtitleStyle { yellow, boxed } = style;
+        self.called(format!("yellow {yellow} boxed {boxed}"));
         Ok(())
     }
 }
@@ -1274,7 +1284,8 @@ impl Rig {
             video("tt1:2", Some(1), Some(2), None),
         ];
         self.engine()
-            .set_series(videos, opener.clone(), autoplay, "2026-12-24");
+            .set_series(videos, opener.clone(), "2026-12-24");
+        self.engine().set_autoplay(autoplay);
         settle().await;
         self.first_frame().await;
         self.duration(seconds_long).await;
@@ -2059,7 +2070,7 @@ async fn turning_subtitles_off_drops_the_file() {
 #[tokio::test(start_paused = true)]
 async fn preferred_languages_apply_to_a_new_title() {
     let r = rig();
-    let german = Some(TrackPreference::Language("deu".into()));
+    let german = languages(&["deu"]);
     r.engine().prefer(None, german);
     r.playing(&["1080p"], 600.0).await;
     r.subtitles(&["eng", "ger"]).await;
@@ -2074,6 +2085,55 @@ async fn preferred_languages_apply_to_a_new_title() {
     r.play(&["1080p"]).await;
     r.subtitles(&["eng", "ger"]).await;
     assert_eq!(r.picks().last().unwrap(), "Subtitle None");
+}
+
+fn languages(codes: &[&str]) -> Option<TrackPreference> {
+    let codes = codes.iter().map(|&code| code.to_owned()).collect();
+    Some(TrackPreference::Languages(codes))
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_language_on_the_list_wins() {
+    for (wanted, picks) in [
+        (["dan", "eng"], &["Subtitle Some(2)"][..]),
+        (["fra", "eng"], &["Subtitle Some(1)"]),
+        (["fra", "spa"], &[]),
+    ] {
+        let r = rig();
+        r.engine().prefer(None, languages(&wanted));
+        r.playing(&["1080p"], 600.0).await;
+        r.subtitles(&["eng", "dan"]).await;
+        assert_eq!(r.picks(), picks, "{wanted:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn turning_autoplay_off_stops_a_countdown() {
+    let r = rig();
+    r.episode(3000.0, true).await;
+    r.at(2999.0).await;
+    r.end().await;
+    assert!(r.countdown().is_some());
+    r.engine().set_autoplay(false);
+    settle().await;
+    assert!(r.now().next.is_some() && r.countdown().is_none());
+    // This end is over, so turning it on again starts nothing.
+    r.engine().set_autoplay(true);
+    wait_ms(30_000).await;
+    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Ended, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn decoding_and_style_reach_the_player() {
+    let r = rig();
+    r.engine().set_hardware_decoding(false);
+    let style = SubtitleStyle {
+        yellow: true,
+        boxed: false,
+    };
+    r.engine().set_subtitle_style(style);
+    settle().await;
+    assert_eq!(r.calls(), ["hardware false", "yellow true boxed false"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2487,7 +2547,7 @@ async fn next_episode_is_never_opened_early() {
         video("tt1:2", Some(1), Some(2), None),
     ];
     r.engine()
-        .set_series(videos, Arc::new(TorrentOpener), true, "2026-12-24");
+        .set_series(videos, Arc::new(TorrentOpener), "2026-12-24");
     settle().await;
     r.first_frame().await;
     r.duration(3000.0).await;

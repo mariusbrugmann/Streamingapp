@@ -660,7 +660,7 @@ impl Sessions {
             });
             let today = self.database.today()?;
             self.engine
-                .set_series(show.videos().to_vec(), opener, true, &today);
+                .set_series(show.videos().to_vec(), opener, &today);
         }
         Ok(())
     }

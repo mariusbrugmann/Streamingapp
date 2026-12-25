@@ -11,7 +11,7 @@ use common::*;
 use media_core::player::{
     LoadRequest, Player, PlayerError,
     PlayerEvent::{self, Failed, FirstFrame, Opened, Position},
-    SubtitleFile, Track, TrackKind,
+    SubtitleFile, SubtitleStyle, Track, TrackKind,
 };
 
 #[test]
@@ -333,6 +333,26 @@ fn delay_and_size_reach_mpv() {
     player.set_subtitle_delay(1.5).unwrap();
     player.set_subtitle_scale(1.25).unwrap();
     assert_eq!(player.subtitle_timing_and_size(), (1.5, 1.25));
+}
+
+#[test]
+fn style_and_decoding_change_while_playing() {
+    let server = Server::start();
+    let (player, rx) = player();
+    let id = player.load(&request(&server.url("/clip.mkv"))).unwrap();
+    rx.wait_for(first_frame(id));
+    let look = |yellow, boxed| player.set_subtitle_style(SubtitleStyle { yellow, boxed });
+    let is = |name| player.setting(name);
+    let plain = (is("sub-color"), is("sub-back-color"));
+    look(true, true).unwrap();
+    player.set_hardware_decoding(false).unwrap();
+    assert_eq!(is("sub-color"), "#FFFFFF00");
+    assert_eq!(is("sub-back-color"), "#C0000000");
+    assert_eq!(is("hwdec"), "no");
+    look(false, false).unwrap();
+    player.set_hardware_decoding(true).unwrap();
+    assert_eq!((is("sub-color"), is("sub-back-color")), plain);
+    assert_eq!(is("hwdec"), "auto-safe");
 }
 
 /// Sends half of the clip, is silent for 12 seconds, and sends the rest. Whoever hangs up in

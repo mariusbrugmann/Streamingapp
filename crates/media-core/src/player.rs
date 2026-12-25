@@ -32,6 +32,18 @@ pub trait Player: Send + Sync {
     fn set_subtitle_delay(&self, seconds: f64) -> Result<(), PlayerError>;
     /// 1 is the normal size. Stays for the files after this one.
     fn set_subtitle_scale(&self, scale: f64) -> Result<(), PlayerError>;
+    /// Whether the graphics card may decode video, also for the files after this one.
+    fn set_hardware_decoding(&self, on: bool) -> Result<(), PlayerError>;
+    /// Stays for the files after this one. Subtitles with a style of their own keep it.
+    fn set_subtitle_style(&self, style: SubtitleStyle) -> Result<(), PlayerError>;
+}
+
+/// White without a box unless said otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SubtitleStyle {
+    pub yellow: bool,
+    /// Dark, behind the text.
+    pub boxed: bool,
 }
 
 /// Must hold recognised subtitles, see [`crate::subtitle_file`].

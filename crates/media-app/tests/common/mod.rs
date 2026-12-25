@@ -22,7 +22,7 @@ use media_core::{
     database::Database,
     player::{
         FailReason, LoadRequest, OpenTorrent, Player, PlayerError, PlayerEvent, SubtitleFile,
-        TorrentActivity, TorrentRequest, TorrentSource, TrackKind,
+        SubtitleStyle, TorrentActivity, TorrentRequest, TorrentSource, TrackKind,
     },
     probe::{ProbeOk, Prober},
     registry::{SecretBox, SecretError},
@@ -97,6 +97,13 @@ impl Player for FakePlayer {
     }
     fn set_subtitle_scale(&self, scale: f64) -> Result<(), PlayerError> {
         self.called(format!("scale {scale}"))
+    }
+    fn set_hardware_decoding(&self, on: bool) -> Result<(), PlayerError> {
+        self.called(format!("hardware {on}"))
+    }
+    fn set_subtitle_style(&self, style: SubtitleStyle) -> Result<(), PlayerError> {
+        let SubtitleStyle { yellow, boxed } = style;
+        self.called(format!("yellow {yellow} boxed {boxed}"))
     }
 }
 

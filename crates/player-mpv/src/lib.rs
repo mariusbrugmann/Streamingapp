@@ -19,9 +19,13 @@ use std::{
 use libmpv2::{Format, Mpv};
 use libmpv2_sys as sys;
 use media_core::player::{
-    FailReason, LoadRequest, Player, PlayerError, PlayerEvent, SubtitleFile, Track, TrackKind,
+    FailReason, LoadRequest, Player, PlayerError, PlayerEvent, SubtitleFile, SubtitleStyle, Track,
+    TrackKind,
 };
 use serde_json::Value;
+
+/// The decoders that mpv trusts.
+const HARDWARE: &str = "auto-safe";
 
 /// Applied to every player. See the design document, section 9.
 const BASE_OPTIONS: &[(&str, &str)] = &[
@@ -36,7 +40,7 @@ const BASE_OPTIONS: &[(&str, &str)] = &[
     ("cache-pause-wait", "1"),
     ("demuxer-max-bytes", "150MiB"),
     ("demuxer-max-back-bytes", "50MiB"),
-    ("hwdec", "auto-safe"),
+    ("hwdec", HARDWARE),
     ("network-timeout", "10"),
     // Track numbers mean nothing in another file.
     ("reset-on-next-file", "aid,sid"),
@@ -145,6 +149,11 @@ impl MpvPlayer {
         (read("sub-delay"), read("sub-scale"))
     }
 
+    /// How mpv itself writes one of its options, for tests.
+    pub fn setting(&self, name: &str) -> String {
+        self.mpv.get_property(name).unwrap_or_default()
+    }
+
     pub fn mpv_version(&self) -> String {
         self.mpv.get_property("mpv-version").unwrap_or_default()
     }
@@ -216,6 +225,36 @@ impl Player for MpvPlayer {
 
     fn set_subtitle_scale(&self, scale: f64) -> Result<(), PlayerError> {
         self.mpv.set_property("sub-scale", scale).map_err(mpv_error)
+    }
+
+    fn set_hardware_decoding(&self, on: bool) -> Result<(), PlayerError> {
+        self.mpv
+            .set_property("hwdec", if on { HARDWARE } else { "no" })
+            .map_err(mpv_error)
+    }
+
+    fn set_subtitle_style(&self, style: SubtitleStyle) -> Result<(), PlayerError> {
+        let SubtitleStyle { yellow, boxed } = style;
+        // Older versions draw a box whenever the colour behind the text can be seen.
+        let border = if boxed {
+            "background-box"
+        } else {
+            "outline-and-shadow"
+        };
+        match self.mpv.set_property("sub-border-style", border) {
+            Err(libmpv2::Error::Raw(sys::mpv_error_MPV_ERROR_PROPERTY_NOT_FOUND)) => {}
+            result => result.map_err(mpv_error)?,
+        }
+        for (name, value) in [
+            ("sub-color", if yellow { "#FFFFFF00" } else { "#FFFFFFFF" }),
+            (
+                "sub-back-color",
+                if boxed { "#C0000000" } else { "#00000000" },
+            ),
+        ] {
+            self.mpv.set_property(name, value).map_err(mpv_error)?;
+        }
+        Ok(())
     }
 }
 

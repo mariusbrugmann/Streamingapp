@@ -72,6 +72,7 @@ pub(super) fn spawn(
         subtitle_delay: 0.0,
         subtitle_scale: 1.0,
         preferred: ChosenTracks::default(),
+        autoplay: true,
         revision: 0,
     };
     let (updates_in, updates) = watch::channel(worker.snapshot());
@@ -93,6 +94,8 @@ struct Worker {
     subtitle_scale: f64,
     /// For titles in which the user picked nothing.
     preferred: ChosenTracks,
+    /// Whether the next episode starts by itself.
+    autoplay: bool,
     revision: u64,
 }
 
@@ -384,6 +387,21 @@ impl Worker {
                 self.preferred = preferred;
                 return Publish::No;
             }
+            Command::SetAutoplay(on) => {
+                self.autoplay = on;
+                if !on {
+                    self.cancel_next();
+                }
+            }
+            // The player goes on as before when it cannot.
+            Command::SetHardwareDecoding(on) => {
+                let _ = self.player.set_hardware_decoding(on);
+                return Publish::No;
+            }
+            Command::SetSubtitleStyle(style) => {
+                let _ = self.player.set_subtitle_style(style);
+                return Publish::No;
+            }
             Command::TryNext => return self.try_next(),
             Command::Stop => self.stop(),
             Command::SetPaused(paused) => self.set_paused(paused),
@@ -405,11 +423,7 @@ impl Worker {
                 }
             }
             Command::PlayNext => return self.play_next(),
-            Command::CancelNext => {
-                if let Some(next) = self.current.as_mut().and_then(|c| c.next.as_mut()) {
-                    next.countdown = None;
-                }
-            }
+            Command::CancelNext => self.cancel_next(),
             Command::SetTorrentUse(torrents) => return self.set_torrent_use(torrents),
             Command::DismissTorrentNotice => {
                 let Some(current) = &mut self.current else {
@@ -721,6 +735,12 @@ impl Worker {
         }
     }
 
+    fn cancel_next(&mut self) {
+        if let Some(next) = self.current.as_mut().and_then(|c| c.next.as_mut()) {
+            next.countdown = None;
+        }
+    }
+
     fn select_track(&mut self, kind: TrackKind, id: Option<i64>) {
         let Some(current) = &mut self.current else {
             return;
@@ -730,7 +750,7 @@ impl Worker {
         let language = track.and_then(|track| track.language.clone());
         *current.chosen_tracks.slot(kind) = match id {
             None => Some(TrackPreference::Off),
-            Some(_) => language.clone().map(TrackPreference::Language),
+            Some(_) => language.clone().map(TrackPreference::language),
         };
         if kind == TrackKind::Subtitle {
             current.subtitle_file = track.and_then(|track| {
@@ -749,7 +769,7 @@ impl Worker {
         let Some(current) = &mut self.current else {
             return;
         };
-        current.chosen_tracks.subtitle = file.language.clone().map(TrackPreference::Language);
+        current.chosen_tracks.subtitle = file.language.clone().map(TrackPreference::language);
         // Otherwise it is added once the video is open.
         if current.tracks_applied || matches!(current.stage, Stage::Playing) {
             current.tracks_applied = true;
@@ -792,10 +812,12 @@ impl Worker {
             let id = match chosen.or(self.preferred.slot(kind).as_ref()) {
                 None => continue,
                 Some(TrackPreference::Off) => None,
-                Some(TrackPreference::Language(language)) => {
-                    let found = current.tracks.iter().find(|track| {
-                        let own = track.language.as_ref();
-                        track.kind == kind && own.is_some_and(|own| same(own, language))
+                Some(TrackPreference::Languages(languages)) => {
+                    let found = languages.iter().find_map(|language| {
+                        current.tracks.iter().find(|track| {
+                            let own = track.language.as_ref();
+                            track.kind == kind && own.is_some_and(|own| same(own, language))
+                        })
                     });
                     match found {
                         Some(track) => Some(track.id),
@@ -1063,7 +1085,7 @@ impl Worker {
             }
             PlayerEvent::Ended { .. } if current.ends_here() => {
                 current.switch = None;
-                current.end();
+                current.end(self.autoplay);
                 Publish::Now
             }
             PlayerEvent::Ended { .. } if matches!(current.stage, Stage::Starting { .. }) => {
@@ -1082,7 +1104,7 @@ impl Worker {
             }
             PlayerEvent::Ended { .. } => {
                 current.switch = None;
-                current.end();
+                current.end(self.autoplay);
                 Publish::Now
             }
             PlayerEvent::Failed { reason, .. } if matches!(current.stage, Stage::Playing) => {
@@ -1711,18 +1733,17 @@ impl Current {
     }
 
     /// The film is over. Watching it again opens it again.
-    fn end(&mut self) {
+    fn end(&mut self, autoplay: bool) {
         self.stage = Stage::Ended;
         if let Some(source) = &mut self.source {
             source.torrent = None;
         }
-        self.start_countdown();
+        if autoplay {
+            self.start_countdown();
+        }
     }
 
     fn start_countdown(&mut self) {
-        if !self.series.as_ref().is_some_and(|series| series.autoplay) {
-            return;
-        }
         self.open_next();
         self.test_next();
         if let Some(next) = &mut self.next {

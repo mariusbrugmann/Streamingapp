@@ -170,7 +170,7 @@ impl Subtitles {
         let read = |name| -> Result<Option<TrackPreference>, AppError> {
             Ok(database.setting(name)?.map(|text| match text.as_str() {
                 "off" => TrackPreference::Off,
-                _ => TrackPreference::Language(text),
+                _ => TrackPreference::language(text),
             }))
         };
         let state = State {
@@ -295,7 +295,7 @@ impl Subtitles {
         engine.select_track(TrackKind::Audio, Some(number));
         if let Some(language) = language {
             let mut state = lock(&self.state);
-            state.audio = Some(TrackPreference::Language(language));
+            state.audio = Some(TrackPreference::language(language));
             self.remember(&state)?;
         }
         Ok(())
@@ -315,7 +315,7 @@ impl Subtitles {
                 let language = language_of(&engine, TrackKind::Subtitle, number);
                 engine.select_track(TrackKind::Subtitle, Some(number));
                 state.wanted = None;
-                language.map(TrackPreference::Language)
+                language.map(TrackPreference::language)
             }
             Some(id) => {
                 let number = id.strip_prefix(OFFER).and_then(|id| id.parse().ok());
@@ -323,7 +323,7 @@ impl Subtitles {
                 let offer = state.find(number).ok_or_else(no_track)?;
                 let language = offer.language.clone();
                 self.show(&mut state, number);
-                language.map(TrackPreference::Language)
+                language.map(TrackPreference::language)
             }
         };
         self.chosen(&mut state, choice)
@@ -362,7 +362,7 @@ impl Subtitles {
             state: TrackState::Ready,
         });
         self.show(&mut state, id);
-        self.chosen(&mut state, language.map(TrackPreference::Language))
+        self.chosen(&mut state, language.map(TrackPreference::language))
     }
 
     /// A choice without a known language says nothing about other videos.
@@ -386,7 +386,7 @@ impl Subtitles {
             let text = match choice {
                 None => continue,
                 Some(TrackPreference::Off) => "off",
-                Some(TrackPreference::Language(language)) => language,
+                Some(TrackPreference::Languages(languages)) => &languages.join(","),
             };
             self.database.set_setting(name, text)?;
         }
@@ -396,7 +396,10 @@ impl Subtitles {
     /// Fetches the first offer in the remembered language, unless the video has a track in
     /// it or the user has already chosen something.
     fn fetch_remembered(self: &Arc<Self>, state: &mut State, now: &PlaybackSnapshot) {
-        let Some(TrackPreference::Language(language)) = &state.subtitle else {
+        let Some(TrackPreference::Languages(languages)) = &state.subtitle else {
+            return;
+        };
+        let Some(language) = languages.first() else {
             return;
         };
         if state.hands_off || state.wanted.is_some() || state.session_id != now.session_id {

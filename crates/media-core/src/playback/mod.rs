@@ -15,7 +15,10 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     history::{StartHistory, StartTiming},
     model::Video,
-    player::{Player, PlayerEvent, SubtitleFile, TorrentActivity, TorrentSource, Track, TrackKind},
+    player::{
+        Player, PlayerEvent, SubtitleFile, SubtitleStyle, TorrentActivity, TorrentSource, Track,
+        TrackKind,
+    },
     prepare::Preparer,
     ranking::{Filters, Quality, RankContext},
     router::StreamSession,
@@ -137,13 +140,19 @@ pub enum TorrentUse {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackPreference {
     Off,
-    Language(String),
+    /// The first one the file has. Without any, the file's own choice stays.
+    Languages(Vec<String>),
+}
+
+impl TrackPreference {
+    pub fn language(language: String) -> TrackPreference {
+        TrackPreference::Languages(vec![language])
+    }
 }
 
 struct Series {
     videos: Vec<Video>,
     opener: Arc<dyn TitleOpener>,
-    autoplay: bool,
     today: String,
 }
 
@@ -174,6 +183,9 @@ enum Command {
     SetSubtitleDelay(f64),
     SetSubtitleScale(f64),
     Prefer(ChosenTracks),
+    SetAutoplay(bool),
+    SetHardwareDecoding(bool),
+    SetSubtitleStyle(SubtitleStyle),
     SetQuality(Quality),
     SetFilters(Filters),
     SwitchStream(String),
@@ -291,6 +303,20 @@ impl Engine {
         self.send(Command::Prefer(ChosenTracks { audio, subtitle }));
     }
 
+    /// Whether the next episode starts by itself, which it does until this is called.
+    /// Turning it off stops a countdown; turning it on starts none.
+    pub fn set_autoplay(&self, on: bool) {
+        self.send(Command::SetAutoplay(on));
+    }
+
+    pub fn set_hardware_decoding(&self, on: bool) {
+        self.send(Command::SetHardwareDecoding(on));
+    }
+
+    pub fn set_subtitle_style(&self, style: SubtitleStyle) {
+        self.send(Command::SetSubtitleStyle(style));
+    }
+
     /// Moves to the best source at this quality, at the same position. Applies to the
     /// current title only.
     pub fn set_quality(&self, quality: Quality) {
@@ -310,17 +336,10 @@ impl Engine {
 
     /// Tells the engine which episodes surround the current title. It keeps them while it
     /// moves from episode to episode. `today` is written `YYYY-MM-DD`.
-    pub fn set_series(
-        &self,
-        videos: Vec<Video>,
-        opener: Arc<dyn TitleOpener>,
-        autoplay: bool,
-        today: &str,
-    ) {
+    pub fn set_series(&self, videos: Vec<Video>, opener: Arc<dyn TitleOpener>, today: &str) {
         self.send(Command::SetSeries(Series {
             videos,
             opener,
-            autoplay,
             today: today.to_owned(),
         }));
     }
