@@ -6,6 +6,7 @@ import { Dialog } from "../parts/Dialog.tsx";
 import { InstallDialog } from "../parts/InstallDialog.tsx";
 import { Notice } from "../parts/Notice.tsx";
 import { kindName, supplies, wantsToKnow, warningText } from "../format.ts";
+import { paths } from "../router.ts";
 import { attempt, useApp, useClient } from "../state.ts";
 
 export function Addons() {
@@ -216,6 +217,13 @@ function Card({ addon, first, last, move, remove }: {
           </p>
         )}
         {wanted && <p>If you allow it, this addon can be told {wanted}.</p>}
+        {addon.lists.map(({ kind, id, name: list }) => (
+          <p key={`${kind}/${id}`}>
+            <a href={`#${paths.addonList(installId, kind, id)}`} data-focus={`${installId}/${kind}/${id}`}>
+              Addons it lists{addon.lists.length > 1 && `: ${list}`}
+            </a>
+          </p>
+        ))}
         {addon.warnings.map((warning) => (
           <p key={warning} className="bad">{warningText(warning)}</p>
         ))}

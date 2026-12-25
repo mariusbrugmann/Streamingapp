@@ -327,8 +327,13 @@ impl App {
                 Ok(Reply::Done)
             }
             Command::GetNotices => notices::read(&self.notices),
-            Command::InspectAddon { text } => self.addons.inspect(&text).await,
-            Command::InstallAddon { text } => self.addons.install(&text).await,
+            Command::InspectAddon { target } => self.addons.inspect(target).await,
+            Command::InstallAddon { target } => self.addons.install(target).await,
+            Command::GetAddonList {
+                install_id,
+                kind,
+                id,
+            } => self.addons.list(&install_id, &kind, &id).await,
             Command::UpdateAddon { install_id, patch } => self.addons.update(&install_id, patch),
             Command::ReorderAddons { install_ids } => self.addons.reorder(&install_ids),
             Command::PinMetaAddon { install_id } => self.addons.pin_meta(install_id.as_deref()),

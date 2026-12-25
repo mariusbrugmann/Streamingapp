@@ -65,8 +65,8 @@ export type Scenario = {
   /** Opened in the browser. */
   receivedLink?: string;
   settings?: Partial<Settings>;
-  /** The newest version of the app. `fails` is said to the first download. */
   noticesMissing?: true;
+  /** The newest version of the app. `fails` is said to the first download. */
   newVersion?: { version: string; notes: string; fails?: string };
   /** Said to every change of the settings. */
   refuse?: string;
@@ -497,6 +497,17 @@ const all = {
     newVersion: {
       version: "0.2.0", notes: "Films start faster.\n\n<b>Fixed</b>: subtitles stay after a jump.",
     },
+  },
+  "addon-lists": {
+    about: "An addon that lists other addons", route: "/addons", plans: NORMAL_ROWS,
+    addons: ADDONS.map((a) => a.installId !== "details" ? a : {
+      ...a,
+      lists: [
+        { kind: "all", id: "everyone", name: "Everyone’s" },
+        { kind: "all", id: "empty", name: "Empty" },
+        { kind: "all", id: "broken", name: "Broken" },
+      ],
+    }),
   },
   "notices-missing": {
     about: "The list of licences is missing", route: "/notices", noticesMissing: true,

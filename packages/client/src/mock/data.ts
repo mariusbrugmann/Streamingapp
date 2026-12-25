@@ -97,7 +97,7 @@ export function addon(installId: string, name: string, change: Partial<AddonItem
     logo: null, displayUrl: `https://${installId}.example/…/manifest.json`,
     resources: ["stream"], types: ["movie", "series"], enabled: true, tier: "primary", order: 1,
     pinnedForMeta: false, configurable: false, warnings: [], health: "ok", timeoutMs: 3000,
-    allowProbe: true, sharePlayback: false, shareLibrary: false, ...change,
+    allowProbe: true, sharePlayback: false, shareLibrary: false, lists: [], ...change,
   };
 }
 

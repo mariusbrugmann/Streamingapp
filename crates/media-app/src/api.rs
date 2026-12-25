@@ -122,10 +122,16 @@ pub enum Command {
     GetSnapshot,
     /// Shows what an addon offers without saving anything.
     InspectAddon {
-        text: String,
+        target: AddonTarget,
     },
     InstallAddon {
-        text: String,
+        target: AddonTarget,
+    },
+    /// Asks an addon for one of the lists in [`AddonItem::lists`].
+    GetAddonList {
+        install_id: String,
+        kind: String,
+        id: String,
     },
     /// This and the next three switch to the profile that they make or name.
     CreateProfile {
@@ -371,6 +377,22 @@ pub enum Command {
 pub enum ConfigTarget {
     Installed { install_id: String },
     Text { text: String },
+    Listed { list_id: String, index: u32 },
+}
+
+/// An addon that is not installed yet.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "api.ts")]
+pub enum AddonTarget {
+    /// What the user pasted.
+    Text { text: String },
+    /// Its place in the answer to `getAddonList`.
+    Listed { list_id: String, index: u32 },
 }
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -452,6 +474,11 @@ pub enum Reply {
     },
     TitleState {
         state: TitleState,
+    },
+    AddonList {
+        /// Only the last few lists are known, and only until the app closes.
+        list_id: String,
+        items: Vec<ListedItem>,
     },
     Notices {
         items: Vec<Notice>,
@@ -1084,6 +1111,34 @@ pub struct AddonItem {
     pub allow_probe: bool,
     pub share_playback: bool,
     pub share_library: bool,
+    /// Lists of other addons that it supplies.
+    pub lists: Vec<AddonListInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct AddonListInfo {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+}
+
+/// An addon as another addon describes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct ListedItem {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub logo: Option<String>,
+    pub display_url: String,
+    pub resources: Vec<String>,
+    pub types: Vec<String>,
+    pub warnings: Vec<Warning>,
+    /// Its place in the user's addons, when it is one of them.
+    pub installed_as: Option<String>,
 }
 
 /// `"auto"`, `"lower"` or the number of lines.

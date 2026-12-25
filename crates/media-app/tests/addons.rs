@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
 async fn inspect(r: &common::Rig, text: &str) -> Inspection {
-    match r.ok(json!({"type": "inspectAddon", "text": text})).await {
+    match r
+        .ok(json!({"type": "inspectAddon", "target": {"type": "text", "text": text}}))
+        .await
+    {
         Reply::Inspection { inspection } => inspection,
         other => panic!("{other:?}"),
     }
@@ -125,7 +128,9 @@ async fn each_bad_input_has_its_own_code() {
         (&needs.address(), ErrorCode::NeedsConfiguration, false),
         (&good.address(), ErrorCode::AlreadyInstalled, false),
     ] {
-        let error = r.error(json!({"type": "installAddon", "text": text})).await;
+        let error = r
+            .error(json!({"type": "installAddon", "target": {"type": "text", "text": text}}))
+            .await;
         assert_eq!((error.code, error.retryable), (code, retryable), "{text}");
         assert!(error.message.ends_with('.'), "{error:?}");
     }

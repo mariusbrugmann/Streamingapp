@@ -364,7 +364,10 @@ impl Rig {
     }
 
     pub async fn install(&self, text: &str) -> AddonItem {
-        match self.ok(json!({"type": "installAddon", "text": text})).await {
+        match self
+            .ok(json!({"type": "installAddon", "target": {"type": "text", "text": text}}))
+            .await
+        {
             Reply::Addon { addon } => addon,
             other => panic!("{other:?}"),
         }

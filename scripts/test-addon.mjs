@@ -141,6 +141,9 @@ function answers(origin, torrent) {
     source("Alive 720p", "720.mkv"),
   ];
   const catalog = (type, ...metas) => ({ [`/catalog/${type}/all.json`]: { metas } });
+  const listed = {
+    id: "test.listed", version: "1.0.0", name: "Listed addon", resources: ["stream"], types: ["movie"],
+  };
   return {
     "/manifest.json": {
       id: "test.addon", version: "1.0.0", name: "Test addon", description: "For tests only.",
@@ -148,7 +151,15 @@ function answers(origin, torrent) {
       catalogs: [film, series].map(({ type }) => ({
         type, id: "all", name: "Everything", extra: [{ name: "search" }],
       })),
+      addonCatalogs: [{ type: "all", id: "more", name: "More" }],
     },
+    "/addon_catalog/all/more.json": {
+      addons: [
+        { transportName: "http", transportUrl: "file:///c:/x", manifest: listed },
+        { transportName: "http", transportUrl: `${origin}/${KEY}/listed/manifest.json`, manifest: listed },
+      ],
+    },
+    "/listed/manifest.json": listed,
     ...catalog("movie", film, online, ...formats, ...(shared ? [shared] : [])),
     ...catalog("series", series),
     "/meta/movie/film.json": { meta: film },

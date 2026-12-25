@@ -6,6 +6,7 @@ import { UpdateBar } from "./parts/UpdateBar.tsx";
 import { moveWithArrows } from "./parts/arrows.ts";
 import { useRestoredPage } from "./restore.ts";
 import { go, paths, replace, usePlace, type Route } from "./router.ts";
+import { AddonList } from "./screens/AddonList.tsx";
 import { Addons } from "./screens/Addons.tsx";
 import { Detail } from "./screens/Detail.tsx";
 import { Discover } from "./screens/Discover.tsx";
@@ -56,7 +57,7 @@ export function App({ extra }: {
             <Link to="/" now={route.page === "home"}>Home</Link>
             <Link to="/discover" now={route.page === "discover"}>Discover</Link>
             <Link to="/library" now={route.page === "library"}>Library</Link>
-            <Link to="/addons" now={route.page === "addons" || route.page === "profiles"}>Addons</Link>
+            <Link to="/addons" now={["addons", "addonList", "profiles"].includes(route.page)}>Addons</Link>
             <Link to="/settings" now={route.page === "settings" || route.page === "notices"}>Settings</Link>
           </nav>
           <SearchBox route={route} />
@@ -85,6 +86,7 @@ function Screen({ route }: { route: Route }) {
     case "title": return <Detail {...route} />;
     case "library": return <Library />;
     case "addons": return <Addons />;
+    case "addonList": return <AddonList {...route} />;
     case "profiles": return <Profiles />;
     case "settings": return <Settings />;
     case "notices": return <Notices />;

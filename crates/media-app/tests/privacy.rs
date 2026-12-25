@@ -300,7 +300,8 @@ async fn known_addons_are_recognised_after_a_reset_and_a_restart() {
     r.ok(json!({"type": "deleteAllData"})).await;
     r.install(&addon.address()).await;
     let r = rig_in(r.dir.clone());
-    let again = json!({"type": "installAddon", "text": addon.address()});
+    let again =
+        json!({"type": "installAddon", "target": {"type": "text", "text": addon.address()}});
     assert_eq!(r.error(again).await.code, ErrorCode::AlreadyInstalled);
 }
 
@@ -318,7 +319,9 @@ async fn nothing_that_was_under_way_comes_back_after_deleting_all_data() {
     let film = json!({"meta": {"id": "m", "type": "movie", "name": "Film"}});
     slowly(&addon, "/meta/movie/m.json", film).await;
     let (installed, added, watched, ()) = tokio::join!(
-        r.send(json!({"type": "installAddon", "text": other.address()})),
+        r.send(
+            json!({"type": "installAddon", "target": {"type": "text", "text": other.address()}})
+        ),
         r.send(
             json!({"type": "setInLibrary", "metaKind": "movie", "metaId": "m", "name": "Film",
             "inLibrary": true})

@@ -149,7 +149,8 @@ async fn search_to_first_frame() {
         app.dispatch(command).await.unwrap()
     };
 
-    send(json!({"type": "installAddon", "text": addon.to_string()})).await;
+    send(json!({"type": "installAddon", "target": {"type": "text", "text": addon.to_string()}}))
+        .await;
     send(json!({"type": "search", "requestId": "s", "text": "test"})).await;
     let item = wait(&mut events_out, |event| match event {
         AppEvent::SearchGroupChanged { group, .. } if group.status == LoadStatus::Ready => {

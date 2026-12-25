@@ -170,11 +170,11 @@ test("the mock forgets what it is told to", async () => {
 test("the mock installs only what was reviewed", async () => {
   const client = await start("addons-none");
   const text = "https://good.example/manifest.json";
-  const seen = await soon(client.inspectAddon(text));
+  const seen = await soon(client.inspectAddon({ type: "text", text }));
   expect(client.state().addons).toEqual([]);
-  await soon(client.installAddon(text));
+  await soon(client.installAddon({ type: "text", text }));
   expect(client.state().addons.map((addon) => addon.name)).toEqual([seen.name]);
-  const again = client.installAddon(text).catch((error: unknown) => error);
+  const again = client.installAddon({ type: "text", text }).catch((error: unknown) => error);
   expect(await soon(again)).toMatchObject({ code: "alreadyInstalled" });
 });
 

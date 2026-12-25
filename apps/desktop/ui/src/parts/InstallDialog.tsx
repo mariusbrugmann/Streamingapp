@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { toAppError, type AppError, type Inspection } from "@app/client";
+import { toAppError, type AddonTarget, type AppError, type Inspection } from "@app/client";
 import { useClient } from "../state.ts";
 import { Dialog } from "./Dialog.tsx";
 import { kindName, supplies, wantsToKnow, warningText } from "../format.ts";
@@ -10,16 +10,22 @@ type Step =
   | { at: "review"; found: Inspection; error?: AppError; installing?: boolean }
   | { at: "installed"; name: string };
 
-export function InstallDialog({ link = "", close, show }: {
-  /** Checked at once. Nothing is installed before the user says so. */
+export function InstallDialog({ link = "", listed: from, installed, close, show }: {
+  /** Checked at once, like `listed`. Nothing is installed before the user says so. */
   link?: string;
+  /** An entry of an addon's list, whose address only the app knows. */
+  listed?: { listId: string; index: number };
+  installed?: (installId: string) => void;
   close: () => void;
   /** Points at an addon that is already in the list. */
   show: (installId: string) => void;
 }) {
   const client = useClient();
   const [text, setText] = useState(link);
-  const [step, setStep] = useState<Step>({ at: link ? "checking" : "input" });
+  /** Until the user has another link for it. */
+  const [listed, setListed] = useState(from);
+  const target: AddonTarget = listed ? { type: "listed", ...listed } : { type: "text", text };
+  const [step, setStep] = useState<Step>({ at: link || listed ? "checking" : "input" });
   const id = useId();
   const input = useRef<HTMLTextAreaElement>(null);
   /** Goes up with every new check and cancel, so that late answers are recognised. */
@@ -30,18 +36,18 @@ export function InstallDialog({ link = "", close, show }: {
   }, [step.at]);
 
   const check = async () => {
-    if (!text.trim()) return;
+    if (!listed && !text.trim()) return;
     const mine = ++turn.current;
     setStep({ at: "checking" });
     try {
-      const found = await client.inspectAddon(text);
+      const found = await client.inspectAddon(target);
       if (mine === turn.current) setStep({ at: "review", found });
     } catch (error) {
       if (mine === turn.current) setStep({ at: "input", error: toAppError(error) });
     }
   };
   useEffect(() => {
-    if (link) void check();
+    if (link || listed) void check();
     // Only when it opens.
   }, []);
   const submit = (event: FormEvent) => {
@@ -51,20 +57,22 @@ export function InstallDialog({ link = "", close, show }: {
   const install = async (found: Inspection) => {
     setStep({ at: "review", found, installing: true });
     try {
-      const { name } = await client.installAddon(text);
+      const { installId, name } = await client.installAddon(target);
       setStep({ at: "installed", name });
+      if (listed) installed?.(installId);
     } catch (error) {
       setStep({ at: "review", found, error: toAppError(error) });
     }
   };
   const again = (hint?: string) => {
     turn.current++;
+    setListed(undefined);
     if (step.at !== "checking") setText("");
     setStep({ at: "input", hint });
   };
   const configure = async () => {
     try {
-      await client.openConfiguration({ type: "text", text });
+      await client.openConfiguration(target);
       again("Its page is open in your browser. Paste the link you get there.");
     } catch (error) {
       setStep({ at: "input", error: toAppError(error) });
@@ -73,7 +81,22 @@ export function InstallDialog({ link = "", close, show }: {
 
   return (
     <Dialog title="Install an addon" close={close}>
-      {(step.at === "input" || step.at === "checking") && (
+      {listed && step.at === "checking" && (
+        <div className="actions">
+          <span role="status">Checking</span>
+          <button type="button" onClick={close}>Cancel</button>
+        </div>
+      )}
+      {listed && step.at === "input" && (
+        <>
+          {step.error && <p role="alert" className="bad">{step.error.message}</p>}
+          <div className="actions">
+            <button type="button" className="primary" onClick={() => void check()}>Try again</button>
+            <button type="button" onClick={close}>Close</button>
+          </div>
+        </>
+      )}
+      {!listed && (step.at === "input" || step.at === "checking") && (
         <form onSubmit={submit}>
           <label htmlFor={id}>The addon’s link, or its manifest as JSON</label>
           <textarea
@@ -135,7 +158,9 @@ export function InstallDialog({ link = "", close, show }: {
                 {step.installing ? "Installing" : "Install"}
               </button>
             )}
-            <button type="button" onClick={() => again()}>Use another link</button>
+            {listed
+              ? <button type="button" onClick={close}>Cancel</button>
+              : <button type="button" onClick={() => again()}>Use another link</button>}
           </div>
         </>
       )}
@@ -144,7 +169,7 @@ export function InstallDialog({ link = "", close, show }: {
           <p role="status">{step.name} is installed.</p>
           <div className="actions">
             <button type="button" className="primary" onClick={close}>Done</button>
-            <button type="button" onClick={() => again()}>Install another</button>
+            {!listed && <button type="button" onClick={() => again()}>Install another</button>}
           </div>
         </>
       )}

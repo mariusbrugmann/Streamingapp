@@ -15,11 +15,22 @@ export type AddonItem = { installId: string, name: string, version: string, desc
 /**
  * Without private parts. Missing for pasted JSON.
  */
-displayUrl: string | null, resources: Array<string>, types: Array<string>, enabled: boolean, tier: Tier, order: number, pinnedForMeta: boolean, configurable: boolean, warnings: Array<Warning>, health: Health, timeoutMs: number, allowProbe: boolean, sharePlayback: boolean, shareLibrary: boolean, };
+displayUrl: string | null, resources: Array<string>, types: Array<string>, enabled: boolean, tier: Tier, order: number, pinnedForMeta: boolean, configurable: boolean, warnings: Array<Warning>, health: Health, timeoutMs: number, allowProbe: boolean, sharePlayback: boolean, shareLibrary: boolean, 
+/**
+ * Lists of other addons that it supplies.
+ */
+lists: Array<AddonListInfo>, };
+
+export type AddonListInfo = { kind: string, id: string, name: string, };
 
 export type AddonProgress = { installId: string, name: string, status: AddonStatus, count: number, elapsedMs: number | null, message: string | null, };
 
 export type AddonStatus = "waiting" | "done" | "empty" | "timeout" | "error" | "skipped" | "unsupported";
+
+/**
+ * An addon that is not installed yet.
+ */
+export type AddonTarget = { "type": "text", text: string, } | { "type": "listed", listId: string, index: number, };
 
 export type AppError = { code: ErrorCode, 
 /**
@@ -65,7 +76,7 @@ export type CatalogRow = { rowId: string, installId: string, addonName: string, 
  */
 message: string | null, };
 
-export type Command = { "type": "getSnapshot" } | { "type": "inspectAddon", text: string, } | { "type": "installAddon", text: string, } | { "type": "createProfile", name: string, } | { "type": "duplicateProfile", profileId: string, name: string, } | { "type": "importProfile", text: string, name: string, } | { "type": "switchProfile", profileId: string, } | { "type": "renameProfile", profileId: string, name: string, } | { "type": "deleteProfile", profileId: string, } | { "type": "exportProfile", profileId: string, withLinks: boolean, } | { "type": "inspectImport", text: string, } | { "type": "forgetMissing", addonId: string, } | { "type": "updateAddon", installId: string, patch: AddonChange, } | { "type": "reorderAddons", installIds: Array<string>, } | { "type": "pinMetaAddon", installId: string | null, } | { "type": "openConfiguration", target: ConfigTarget, } | { "type": "openLink", target: LinkTarget, } | { "type": "refreshAddon", installId: string, } | { "type": "removeAddon", installId: string, } | { "type": "getHome", requestId: string, } | { "type": "getCatalog", installId: string, kind: string, id: string, genre: string | null, 
+export type Command = { "type": "getSnapshot" } | { "type": "inspectAddon", target: AddonTarget, } | { "type": "installAddon", target: AddonTarget, } | { "type": "getAddonList", installId: string, kind: string, id: string, } | { "type": "createProfile", name: string, } | { "type": "duplicateProfile", profileId: string, name: string, } | { "type": "importProfile", text: string, name: string, } | { "type": "switchProfile", profileId: string, } | { "type": "renameProfile", profileId: string, name: string, } | { "type": "deleteProfile", profileId: string, } | { "type": "exportProfile", profileId: string, withLinks: boolean, } | { "type": "inspectImport", text: string, } | { "type": "forgetMissing", addonId: string, } | { "type": "updateAddon", installId: string, patch: AddonChange, } | { "type": "reorderAddons", installIds: Array<string>, } | { "type": "pinMetaAddon", installId: string | null, } | { "type": "openConfiguration", target: ConfigTarget, } | { "type": "openLink", target: LinkTarget, } | { "type": "refreshAddon", installId: string, } | { "type": "removeAddon", installId: string, } | { "type": "getHome", requestId: string, } | { "type": "getCatalog", installId: string, kind: string, id: string, genre: string | null, 
 /**
  * `nextSkip` of the page before, or 0.
  */
@@ -119,7 +130,7 @@ delayMs: number, } | { "type": "setSubtitleSize",
  */
 percent: number, };
 
-export type ConfigTarget = { "type": "installed", installId: string, } | { "type": "text", text: string, };
+export type ConfigTarget = { "type": "installed", installId: string, } | { "type": "text", text: string, } | { "type": "listed", listId: string, index: number, };
 
 export type ErrorCode = "badAddress" | "unreachable" | "notAManifest" | "badJson" | "manifestHasNoAddress" | "needsConfiguration" | "alreadyInstalled" | "notFound" | "invalidValue" | "nothingToPlay" | "storage" | "internal";
 
@@ -176,6 +187,15 @@ nextVideoId: string | null, nextLabel: string | null,
 watch: WatchState | null, };
 
 export type LinkTarget = { "type": "stream", sessionId: string, streamId: string, } | { "type": "details", metaKind: string, metaId: string, index: number, } | { "type": "youtube", id: string, } | { "type": "sourceCode" };
+
+/**
+ * An addon as another addon describes it.
+ */
+export type ListedItem = { name: string, version: string, description: string, logo: string | null, displayUrl: string, resources: Array<string>, types: Array<string>, warnings: Array<Warning>, 
+/**
+ * Its place in the user's addons, when it is one of them.
+ */
+installedAs: string | null, };
 
 export type LoadStatus = "loading" | "ready" | "empty" | "error";
 
@@ -331,7 +351,11 @@ export type Reply = { "type": "done" } | { "type": "snapshot", snapshot: AppSnap
 /**
  * Without titles that earlier pages held.
  */
-items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, } | { "type": "titleState", state: TitleState, } | { "type": "notices", items: Array<Notice>, } | { "type": "savedFile", name: string, } | { "type": "importPreview", name: string, addons: Array<ImportedAddon>, } | { "type": "recentStarts", starts: Array<RecentStart>, };
+items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, } | { "type": "titleState", state: TitleState, } | { "type": "addonList", 
+/**
+ * Only the last few lists are known, and only until the app closes.
+ */
+listId: string, items: Array<ListedItem>, } | { "type": "notices", items: Array<Notice>, } | { "type": "savedFile", name: string, } | { "type": "importPreview", name: string, addons: Array<ImportedAddon>, } | { "type": "recentStarts", starts: Array<RecentStart>, };
 
 /**
  * What the user set for the whole app, whatever the profile.

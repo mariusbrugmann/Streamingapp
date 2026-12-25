@@ -68,6 +68,7 @@ impl App {
             *now = settings;
         }
         self.browser.forget();
+        self.addons.forget_lists();
         self.torrents.forget().await;
         self.journal.clear();
         let snapshot = self.snapshot()?;

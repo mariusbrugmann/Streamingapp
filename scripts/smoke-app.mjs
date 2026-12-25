@@ -616,6 +616,21 @@ try {
     await button(page, "Play").click();
     await picture(page);
     await page.keyboard.press("Escape");
+  });
+
+  await step("installs an addon from another addon's list", async () => {
+    await page.getByRole("link", { name: "Addons", exact: true }).click();
+    await page.getByRole("link", { name: "Addons it lists" }).click();
+    await ready(page.getByRole("heading", { name: "Listed by Test addon" })).toBeVisible();
+    await button(page, "Install Listed addon").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "Install", exact: true }).click({ timeout: 10_000 });
+    await ready(dialog.getByText("Listed addon is installed.")).toBeVisible();
+    await button(dialog, "Done").click();
+    look("addon-list");
+    await button(page, "Back").click();
+    await ready(page.getByRole("article", { name: "Listed addon" })).toBeVisible();
+    // Its address is looked for in the last step.
     await close();
   });
 
