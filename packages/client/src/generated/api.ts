@@ -31,7 +31,7 @@ message: string,
  */
 retryable: boolean, };
 
-export type AppEvent = { "type": "linkReceived", text: string, } | { "type": "reset", snapshot: AppSnapshot, } | { "type": "profilesChanged", profiles: Array<ProfileItem>, } | { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, } | { "type": "settingsChanged", settings: Settings, };
+export type AppEvent = { "type": "linkReceived", text: string, } | { "type": "reset", snapshot: AppSnapshot, } | { "type": "profilesChanged", profiles: Array<ProfileItem>, } | { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, } | { "type": "settingsChanged", settings: Settings, } | { "type": "updateChanged", state: UpdateState, };
 
 export type AppSnapshot = { addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, player: PlayerSnapshot, library: Array<LibraryItem>, 
 /**
@@ -45,7 +45,7 @@ profiles: Array<ProfileItem>, about: About,
 /**
  * A link to an addon that was opened in the browser, until it is dismissed.
  */
-receivedLink: string | null, };
+receivedLink: string | null, update: UpdateState, };
 
 /**
  * A catalog that can be browsed.
@@ -77,7 +77,7 @@ name: string, inLibrary: boolean, } | { "type": "setWatched", metaKind: string, 
 /**
  * Used when no addon has details.
  */
-name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "updateSettings", settings: Settings, } | { "type": "answerTorrentNotice", accept: boolean, } | { "type": "dismissTorrentNotice" } | { "type": "clearTorrentData" } | { "type": "clearHistory" } | { "type": "clearTimings" } | { "type": "getRecentStarts" } | { "type": "deleteAllData" } | { "type": "exportLog" } | { "type": "dismissLink" } | { "type": "openStreamSession", metaKind: string, metaId: string, 
+name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "updateSettings", settings: Settings, } | { "type": "answerTorrentNotice", accept: boolean, } | { "type": "dismissTorrentNotice" } | { "type": "clearTorrentData" } | { "type": "clearHistory" } | { "type": "clearTimings" } | { "type": "getRecentStarts" } | { "type": "deleteAllData" } | { "type": "exportLog" } | { "type": "dismissLink" } | { "type": "checkForUpdate" } | { "type": "installUpdate" } | { "type": "dismissUpdate" } | { "type": "openStreamSession", metaKind: string, metaId: string, 
 /**
  * Left out, the addon's suggestion or the first released episode is used.
  */
@@ -331,7 +331,11 @@ export type Settings = { playback: PlaybackSettings, languages: LanguageSettings
 /**
  * Whether `stremio://` links in the browser open this app.
  */
-openStremioLinks: boolean, };
+openStremioLinks: boolean, 
+/**
+ * Whether the app asks for new versions of itself once a day.
+ */
+lookForUpdates: boolean, };
 
 /**
  * Milliseconds since Play was pressed.
@@ -456,6 +460,15 @@ source: string, state: TrackState, };
 export type TrackState = "ready" | "loading" | "failed";
 
 export type Trailer = { youtubeId: string, };
+
+/**
+ * What is known about a newer version of the app.
+ */
+export type UpdateState = { "type": "none" } | { "type": "checking" } | { "type": "available", version: string, notes: string, } | { "type": "downloading", version: string, 
+/**
+ * `null` while the size is unknown.
+ */
+percent: number | null, } | { "type": "ready", version: string, } | { "type": "failed", version: string, message: string, };
 
 export type Video = { id: string, title: string, season: number | null, episode: number | null, 
 /**

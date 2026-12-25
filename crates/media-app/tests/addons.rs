@@ -60,7 +60,9 @@ async fn inspect_then_install() {
         [Warning::Adult, Warning::P2p, Warning::Insecure]
     );
     assert!(!seen.needs_configuration && seen.installed_as.is_none());
-    assert!(r.addons().await.is_empty() && r.events().is_empty());
+    let events = r.events();
+    let about_updates = |e: &AppEvent| matches!(e, AppEvent::UpdateChanged { .. });
+    assert!(r.addons().await.is_empty() && events.iter().all(about_updates));
 
     let item = r.install(&addon.address()).await;
     assert_eq!(addon_events(&r), [1]);

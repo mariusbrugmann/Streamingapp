@@ -1,7 +1,8 @@
 import type { Transport } from "../client.ts";
 import type {
   AddonItem, AppError, AppEvent, AppSnapshot, CatalogRow, Command, ErrorCode, Filters, Inspection, MetaPreview,
-  PlayerSnapshot, ProfileItem, Quality, Reply, Settings, StreamSession, TorrentUse, Track, Warning,
+  PlayerSnapshot, ProfileItem, Quality, Reply, Settings, StreamSession, TorrentUse, Track,
+  UpdateState, Warning,
 } from "../generated/api.ts";
 import { idlePlayer, newSettings, noFilters } from "../store.ts";
 import { ADDONS, EPISODES, SOURCES, addon, details, series, title, titles } from "./data.ts";
@@ -157,6 +158,27 @@ export function mockTransport(name: ScenarioName): Transport {
   }
   let starts = scenario.starts ?? [];
   let receivedLink = scenario.receivedLink ?? null;
+
+  const { newVersion } = scenario;
+  const available = (): UpdateState => newVersion
+    ? { type: "available", version: newVersion.version, notes: newVersion.notes } : { type: "none" };
+  let update = available();
+  let refusal = newVersion?.fails;
+  function setUpdate(state: UpdateState) {
+    update = state;
+    emit({ type: "updateChanged", state });
+  }
+  async function installUpdate() {
+    if (!newVersion || !["available", "failed"].includes(update.type)) return;
+    const { version } = newVersion;
+    for (const percent of [null, 20, 60, 100]) {
+      setUpdate({ type: "downloading", version, percent });
+      await wait(400);
+    }
+    if (refusal) setUpdate({ type: "failed", version, message: refusal });
+    else setUpdate({ type: "ready", version });
+    refusal = undefined;
+  }
 
   // Rows
 
@@ -673,7 +695,7 @@ export function mockTransport(name: ScenarioName): Transport {
   const snapshot = (): AppSnapshot => ({
     addons, catalogs: catalogs(), player, library: shelf.library(),
     continueWatching: shelf.continueWatching(), filters, settings, profiles: profileItems(),
-    about: { version: "0.1.0", playerVersion: "preview" }, receivedLink,
+    about: { version: "0.1.0", playerVersion: "preview" }, receivedLink, update,
   });
 
   async function handle(command: Command): Promise<Reply> {
@@ -813,6 +835,17 @@ export function mockTransport(name: ScenarioName): Transport {
         return done;
       case "dismissLink":
         receivedLink = null;
+        return done;
+      case "checkForUpdate":
+        setUpdate({ type: "checking" });
+        await wait(200);
+        setUpdate(available());
+        return done;
+      case "installUpdate":
+        await installUpdate();
+        return done;
+      case "dismissUpdate":
+        setUpdate({ type: "none" });
         return done;
       case "exportLog":
         await wait(200);

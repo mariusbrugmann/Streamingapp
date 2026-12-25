@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { InstallDialog } from "./parts/InstallDialog.tsx";
 import { Menu } from "./parts/Menu.tsx";
 import { Notice } from "./parts/Notice.tsx";
+import { UpdateBar } from "./parts/UpdateBar.tsx";
 import { moveWithArrows } from "./parts/arrows.ts";
 import { useRestoredPage } from "./restore.ts";
 import { go, paths, replace, usePlace, type Route } from "./router.ts";
@@ -62,6 +63,7 @@ export function App({ extra }: {
           {extra}
         </header>
       )}
+      {!WATCHING.includes(route.page) && <UpdateBar />}
       <main ref={page} tabIndex={-1} onKeyDown={moveWithArrows} className={route.page}>
         {ready && (
           // A title belongs to the addons that were asked, so another profile opens it anew.

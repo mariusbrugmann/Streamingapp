@@ -20,6 +20,7 @@ mod sessions;
 mod settings;
 mod subtitles;
 pub mod text;
+mod updates;
 
 use std::{
     path::PathBuf,
@@ -42,6 +43,7 @@ use media_core::{
 use tokio::sync::mpsc;
 use url::Url;
 
+pub use crate::updates::{NewVersion, UpdateError, Updates};
 use crate::{
     activity::Activity,
     addons::Addons,
@@ -54,6 +56,7 @@ use crate::{
     recorder::Recorder,
     sessions::{Sessions, Titles},
     subtitles::Subtitles,
+    updates::Updater,
 };
 
 /// What the app needs from the computer it runs on.
@@ -73,6 +76,7 @@ pub struct Services {
     pub downloads: Option<PathBuf>,
     pub about: About,
     pub links: Arc<dyn LinkRegistration>,
+    pub updates: Arc<dyn Updates>,
 }
 
 /// Decides whether `stremio://` links in the browser open this app.
@@ -117,6 +121,7 @@ pub struct App {
     about: About,
     links: Arc<dyn LinkRegistration>,
     received_link: Mutex<Option<String>>,
+    updater: Arc<Updater>,
     journal: Arc<Journal>,
     database: Database,
     torrents: Arc<dyn TorrentControl>,
@@ -209,7 +214,17 @@ impl App {
             services.database.clone(),
         )?;
         sessions.apply_settings(&settings, None);
+        let updater = Arc::new(Updater::new(
+            services.updates,
+            services.database.clone(),
+            journal.clone(),
+            emit.clone(),
+        ));
+        if settings.look_for_updates {
+            updater.start();
+        }
         Ok(App {
+            updater,
             sessions,
             addons,
             browser,
@@ -233,6 +248,7 @@ impl App {
     /// Ends torrent traffic, saves the position and lets the last events out. To be called
     /// before closing.
     pub async fn finish(&self, limit: Duration) {
+        self.updater.close();
         self.torrents.shut_down();
         self.sessions.save();
         self.activity.finish(limit).await;
@@ -272,6 +288,7 @@ impl App {
             profiles: self.addons.profiles()?,
             about: self.about.clone(),
             received_link: lock(&self.received_link).clone(),
+            update: self.updater.state(),
         })
     }
 
@@ -296,6 +313,12 @@ impl App {
             Command::ExportLog => self.export_log(),
             Command::DismissLink => {
                 *lock(&self.received_link) = None;
+                Ok(Reply::Done)
+            }
+            Command::CheckForUpdate => self.check_for_update().await,
+            Command::InstallUpdate => self.install_update().await,
+            Command::DismissUpdate => {
+                self.updater.dismiss();
                 Ok(Reply::Done)
             }
             Command::InspectAddon { text } => self.addons.inspect(&text).await,

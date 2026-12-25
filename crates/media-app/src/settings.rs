@@ -31,6 +31,7 @@ pub fn load(database: &Database) -> Result<Settings, AppError> {
             .filter(|torrents| check_torrents(torrents).is_ok())
             .unwrap_or_default(),
         open_stremio_links: part(&saved, "openStremioLinks").unwrap_or_default(),
+        look_for_updates: part(&saved, "lookForUpdates").unwrap_or(true),
     })
 }
 

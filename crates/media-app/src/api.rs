@@ -269,6 +269,12 @@ pub enum Command {
     ExportLog,
     /// The user has seen the link that arrived from the browser.
     DismissLink,
+    /// Asks for a newer version of the app. The answer is in the state when this is done.
+    CheckForUpdate,
+    /// Downloads the version that is available, stops playback, and then the app restarts.
+    InstallUpdate,
+    /// The user does not want it now.
+    DismissUpdate,
     /// Starts collecting sources.
     OpenStreamSession {
         meta_kind: String,
@@ -576,6 +582,41 @@ pub enum AppEvent {
     SettingsChanged {
         settings: Settings,
     },
+    UpdateChanged {
+        state: UpdateState,
+    },
+}
+
+/// What is known about a newer version of the app.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "api.ts")]
+pub enum UpdateState {
+    #[default]
+    None,
+    Checking,
+    /// The notes are plain text.
+    Available {
+        version: String,
+        notes: String,
+    },
+    Downloading {
+        version: String,
+        /// `null` while the size is unknown.
+        percent: Option<u8>,
+    },
+    /// The app is about to close and install it.
+    Ready {
+        version: String,
+    },
+    Failed {
+        version: String,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -595,6 +636,7 @@ pub struct AppSnapshot {
     pub about: About,
     /// A link to an addon that was opened in the browser, until it is dismissed.
     pub received_link: Option<String>,
+    pub update: UpdateState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -606,7 +648,7 @@ pub struct About {
 }
 
 /// What the user set for the whole app, whatever the profile.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export_to = "api.ts")]
 pub struct Settings {
@@ -616,6 +658,21 @@ pub struct Settings {
     pub torrents: TorrentSettings,
     /// Whether `stremio://` links in the browser open this app.
     pub open_stremio_links: bool,
+    /// Whether the app asks for new versions of itself once a day.
+    pub look_for_updates: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            playback: PlaybackSettings::default(),
+            languages: LanguageSettings::default(),
+            subtitle_style: SubtitleStyle::default(),
+            torrents: TorrentSettings::default(),
+            open_stremio_links: false,
+            look_for_updates: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -65,6 +65,8 @@ export type Scenario = {
   /** Opened in the browser. */
   receivedLink?: string;
   settings?: Partial<Settings>;
+  /** The newest version of the app. `fails` is said to the first download. */
+  newVersion?: { version: string; notes: string; fails?: string };
   /** Said to every change of the settings. */
   refuse?: string;
 
@@ -488,6 +490,19 @@ const all = {
       },
     ],
     saved: SAVED,
+  },
+  update: {
+    about: "A new version of the app", route: "/", plans: NORMAL_ROWS, saved: SAVED,
+    newVersion: {
+      version: "0.2.0", notes: "Films start faster.\n\n<b>Fixed</b>: subtitles stay after a jump.",
+    },
+  },
+  "update-refused": {
+    about: "A new version that cannot be verified", route: "/", plans: NORMAL_ROWS,
+    newVersion: {
+      version: "0.2.0", notes: "",
+      fails: "The update could not be verified, so it was not installed.",
+    },
   },
   "settings-refused": {
     about: "Windows refuses a change", route: "/settings",

@@ -8,14 +8,14 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
 use async_trait::async_trait;
 use media_app::{
-    App, LinkError, LinkRegistration, Services, TorrentControl,
+    App, LinkError, LinkRegistration, NewVersion, Services, TorrentControl, UpdateError, Updates,
     api::{About, AddonItem, AppError, AppEvent, AppSnapshot, Command, Reply},
 };
 use media_core::{
@@ -30,7 +30,7 @@ use media_core::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use url::Url;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
 
@@ -189,7 +189,47 @@ impl LinkRegistration for FakeLinks {
     }
 }
 
+/// Knows of no newer version unless told so.
+#[derive(Default)]
+pub struct FakeUpdates {
+    pub newer: Mutex<Option<NewVersion>>,
+    /// Said to every question.
+    pub fault: Mutex<Option<UpdateError>>,
+    /// Said at the end of every download.
+    pub bad_file: Mutex<Option<UpdateError>>,
+    /// Downloads get this far, and end at 100.
+    pub percent: watch::Sender<u8>,
+    pub asked: AtomicUsize,
+}
+
+#[async_trait]
+impl Updates for FakeUpdates {
+    async fn find(&self) -> Result<Option<NewVersion>, UpdateError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        match *self.fault.lock().unwrap() {
+            Some(fault) => Err(fault),
+            None => Ok(self.newer.lock().unwrap().clone()),
+        }
+    }
+    async fn download(
+        &self,
+        progress: &(dyn Fn(Option<u8>) + Send + Sync),
+    ) -> Result<(), UpdateError> {
+        let mut percent = self.percent.subscribe();
+        progress(None);
+        while *percent.borrow_and_update() < 100 {
+            progress(Some(*percent.borrow()));
+            percent.changed().await.unwrap();
+        }
+        self.bad_file.lock().unwrap().map_or(Ok(()), Err)
+    }
+    fn install(&self) -> Result<(), UpdateError> {
+        unreachable!("the window does this")
+    }
+}
+
 pub struct Rig {
+    pub updates: Arc<FakeUpdates>,
     pub app: App,
     pub dir: Arc<TempDir>,
     pub player: Arc<FakePlayer>,
@@ -208,6 +248,10 @@ pub fn rig() -> Rig {
 
 /// Starts the app with the data already in `dir`.
 pub fn rig_in(dir: Arc<TempDir>) -> Rig {
+    rig_with(dir, Arc::default())
+}
+
+pub fn rig_with(dir: Arc<TempDir>, updates: Arc<FakeUpdates>) -> Rig {
     let (player_events, player_events_out) = mpsc::unbounded_channel();
     let player = Arc::new(FakePlayer::default());
     let torrents = Arc::new(FakeTorrents::default());
@@ -232,6 +276,7 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
         cache_dir: dir.path().join("cache"),
         downloads: Some(dir.path().join("downloads")),
         links: links.clone(),
+        updates: updates.clone(),
         about: About {
             version: "9.8.7".into(),
             player_version: "test player 6.5".into(),
@@ -246,6 +291,7 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
     })
     .unwrap();
     Rig {
+        updates,
         app,
         dir,
         player,

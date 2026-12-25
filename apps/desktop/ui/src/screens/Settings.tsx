@@ -334,6 +334,16 @@ function Diagnostics() {
 
 function About() {
   const client = useClient();
+  const [settings, change] = useSettings();
+  const update = useApp((s) => s.update);
+  const [said, setSaid] = useState("");
+  const checkNow = async () => {
+    setSaid("");
+    if (!(await attempt(client.checkForUpdate()))) return;
+    const now = client.state().update;
+    if (now.type === "none") setSaid("This is the newest version.");
+    if (now.type === "available") setSaid(`Version ${now.version} is available.`);
+  };
   const { version, playerVersion } = useApp((s) => s.about);
   return (
     <>
@@ -348,6 +358,21 @@ function About() {
       >
         Source code
       </button>
+      <Switch
+        label="Look for new versions"
+        on={settings.lookForUpdates}
+        change={(lookForUpdates) => change((now) => ({ ...now, lookForUpdates }))}
+      >
+        Once a day, the app asks GitHub, which sees your IP address.
+      </Switch>
+      <button
+        type="button"
+        disabled={update.type === "checking"}
+        onClick={() => void checkNow()}
+      >
+        Check now
+      </button>
+      <p role="status">{said}</p>
     </>
   );
 }

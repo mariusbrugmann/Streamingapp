@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Streamingapp",
-  "version": "0.1.0",
   "identifier": "io.github.mariusbrugmann.streamingapp",
   "build": { "frontendDist": "../ui/dist" },
   "app": {
@@ -21,6 +20,16 @@
     ],
     "security": {
       "csp": "default-src 'self'; img-src 'self' https: http: data:; style-src 'self'; script-src 'self'; frame-src https://www.youtube-nocookie.com; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "REPLACE-WITH-THE-PUBLIC-KEY",
+      "requireSignedVersion": true,
+      "endpoints": [
+        "https://github.com/mariusbrugmann/Streamingapp/releases/latest/download/latest.json"
+      ],
+      "windows": { "installMode": "passive" }
     }
   },
   "bundle": { "active": false, "icon": ["icons/icon.ico"] }

@@ -88,6 +88,11 @@ export interface Client {
   exportLog(): Promise<string>;
   /** The user has seen the link that came from the browser. */
   dismissLink(): Promise<void>;
+  /** The answer is in the state once this resolves. */
+  checkForUpdate(): Promise<void>;
+  /** Downloads it and closes the app. A failure is in the state. */
+  installUpdate(): Promise<void>;
+  dismissUpdate(): Promise<void>;
 
   /** Shows what an addon offers without saving anything. */
   inspectAddon(text: string): Promise<Inspection>;
@@ -244,6 +249,9 @@ export function createClient(transport: Transport): Client {
       store.dismissLink();
       return done({ type: "dismissLink" });
     },
+    checkForUpdate: () => done({ type: "checkForUpdate" }),
+    installUpdate: () => done({ type: "installUpdate" }),
+    dismissUpdate: () => done({ type: "dismissUpdate" }),
     exportLog: async () => (await send({ type: "exportLog" }, "savedFile")).name,
 
     inspectAddon: async (text) =>

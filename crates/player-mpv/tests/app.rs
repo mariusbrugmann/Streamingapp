@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use media_app::{
-    App, LinkError, LinkRegistration, Services, TorrentControl,
+    App, LinkError, LinkRegistration, NewVersion, Services, TorrentControl, UpdateError, Updates,
     api::{About, AppEvent, Command, LoadStatus, PlayerPhase, Reply},
 };
 use media_core::{
@@ -55,6 +55,21 @@ struct NoTorrents;
 impl TorrentSource for NoTorrents {
     async fn open(&self, _: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
         Err(FailReason::TorrentUnavailable)
+    }
+}
+
+struct NoUpdates;
+
+#[async_trait]
+impl Updates for NoUpdates {
+    async fn find(&self) -> Result<Option<NewVersion>, UpdateError> {
+        Ok(None)
+    }
+    async fn download(&self, _: &(dyn Fn(Option<u8>) + Send + Sync)) -> Result<(), UpdateError> {
+        Err(UpdateError::Unreachable)
+    }
+    fn install(&self) -> Result<(), UpdateError> {
+        Err(UpdateError::Refused)
     }
 }
 
@@ -116,6 +131,7 @@ async fn search_to_first_frame() {
         cache_dir: dir.path().join("cache"),
         downloads: None,
         links: Arc::new(NoLinks),
+        updates: Arc::new(NoUpdates),
         about: About {
             version: String::new(),
             player_version: String::new(),
