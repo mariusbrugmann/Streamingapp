@@ -1,6 +1,6 @@
 import type {
   AddonChange, AddonItem, AppError, AppEvent, Command, ConfigTarget, Filters, Inspection, Meta,
-  Quality, Reply, StreamSession,
+  Quality, Reply, Settings, StreamSession,
 } from "./generated/api.ts";
 import { Store, titleKey, type RowSet, type State } from "./store.ts";
 
@@ -70,6 +70,11 @@ export interface Client {
 
   /** Applies at once, but never stops what plays. */
   setFilters(filters: Filters): Promise<void>;
+  updateSettings(settings: Settings): Promise<void>;
+  answerTorrentNotice(accept: boolean): Promise<void>;
+  /** Closes the notice without an answer. */
+  dismissTorrentNotice(): Promise<void>;
+  clearTorrentData(): Promise<void>;
 
   /** Shows what an addon offers without saving anything. */
   inspectAddon(text: string): Promise<Inspection>;
@@ -198,6 +203,10 @@ export function createClient(transport: Transport): Client {
     setSubtitleDelay: (delayMs) => control({ type: "setSubtitleDelay", delayMs }),
     setSubtitleSize: (percent) => control({ type: "setSubtitleSize", percent }),
     setFilters: (filters) => done({ type: "setFilters", filters }),
+    updateSettings: (settings) => done({ type: "updateSettings", settings }),
+    answerTorrentNotice: (accept) => done({ type: "answerTorrentNotice", accept }),
+    dismissTorrentNotice: () => done({ type: "dismissTorrentNotice" }),
+    clearTorrentData: () => done({ type: "clearTorrentData" }),
 
     inspectAddon: async (text) =>
       (await send({ type: "inspectAddon", text }, "inspection")).inspection,

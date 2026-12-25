@@ -16,10 +16,12 @@ path = "src/main.rs"
 tauri-build = "2.8"
 
 [dependencies]
+async-trait = "0.1"
 media-app = { path = "../../../crates/media-app" }
 media-core = { path = "../../../crates/media-core" }
 player-mpv = { path = "../../../crates/player-mpv" }
 thiserror = "2.0"
+torrent-engine = { path = "../../../crates/torrent-engine" }
 url = "2.5"
 
 # Everything that needs a window is only built for Windows, so the rest can be tested anywhere.
@@ -30,3 +32,7 @@ tauri-plugin-opener = "2.7"
 tauri-plugin-single-instance = "2.5"
 tokio = { version = "1.55", features = ["sync", "time"] }
 windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread", "time"] }

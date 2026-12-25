@@ -552,7 +552,7 @@ async fn old_data_is_deleted_at_the_start() {
     std::fs::write(stored.join("7/0-0"), "old").unwrap();
     std::fs::write(dir.path().join("other.txt"), "mine").unwrap();
     let _engine = TorrentEngine::new(options(stored.clone()));
-    assert_eq!(files_in(dir.path()), ["other.txt"]);
+    eventually("old data is left", || files_in(dir.path()) == ["other.txt"]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

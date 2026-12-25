@@ -150,7 +150,7 @@ struct Current {
 
 enum Asking {
     /// The user picked this torrent.
-    Picked(Candidate),
+    Picked(Box<Candidate>),
     /// There is nothing else to start.
     OnlyTorrents,
 }
@@ -460,11 +460,12 @@ impl Worker {
             return Publish::No;
         };
         let waiting = matches!(current.stage, Stage::Choosing { .. });
+        let only_torrents = matches!(asking, Some(Asking::OnlyTorrents));
         match asking {
-            Some(Asking::Picked(candidate)) if on => self.switch_to(candidate),
+            Some(Asking::Picked(candidate)) if on => self.switch_to(*candidate),
             // Fails with the reason, and offers another.
             Some(Asking::Picked(candidate)) if waiting && current.chosen => {
-                self.start(candidate, None)
+                self.start(*candidate, None)
             }
             Some(Asking::OnlyTorrents) if on => {
                 current.pressed = Instant::now();
@@ -472,6 +473,12 @@ impl Worker {
             }
             _ => {
                 self.choose();
+                if let Some(current) = &mut self.current
+                    && only_torrents
+                    && matches!(current.stage, Stage::Failed)
+                {
+                    current.notice = Some(FailReason::TorrentsOff.to_string());
+                }
                 Publish::Now
             }
         }
@@ -856,7 +863,7 @@ impl Worker {
                 current.stage = Stage::Choosing {
                     settle_for_less_at: None,
                 };
-                current.asking = Some(Asking::Picked(candidate));
+                current.asking = Some(Asking::Picked(Box::new(candidate)));
                 return Publish::Now;
             }
             current.asking = None;
@@ -1338,7 +1345,7 @@ impl Worker {
         };
         let playing = matches!(current.stage, Stage::Playing);
         if playing && must_ask && is_torrent(&candidate) {
-            current.asking = Some(Asking::Picked(candidate));
+            current.asking = Some(Asking::Picked(Box::new(candidate)));
             return Publish::Now;
         }
         if !playing {

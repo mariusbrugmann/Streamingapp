@@ -10,7 +10,7 @@ use media_core::{
     input::InputError,
     language::code,
     playback::{self, choose},
-    ranking,
+    player, ranking,
     registry::{self, RegistryError},
     router,
 };
@@ -192,6 +192,18 @@ pub enum Command {
     SetFilters {
         filters: Filters,
     },
+    /// Applies at once. Turning torrents off also stops one that plays.
+    UpdateSettings {
+        settings: Settings,
+    },
+    /// Saved, so it is asked only once. What waited for it starts or is given up.
+    AnswerTorrentNotice {
+        accept: bool,
+    },
+    /// Closes the notice without an answer. A video that plays goes on; a start is cancelled.
+    DismissTorrentNotice,
+    /// Deletes what was downloaded. A torrent that plays goes on.
+    ClearTorrentData,
     /// Starts collecting sources.
     OpenStreamSession {
         meta_kind: String,
@@ -382,6 +394,9 @@ pub enum AppEvent {
     FiltersChanged {
         filters: Filters,
     },
+    SettingsChanged {
+        settings: Settings,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -395,6 +410,45 @@ pub struct AppSnapshot {
     /// Newest first.
     pub continue_watching: Vec<WatchItem>,
     pub filters: Filters,
+    pub settings: Settings,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct Settings {
+    pub torrents: TorrentSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct TorrentSettings {
+    pub use_torrents: TorrentUse,
+    /// In kB per second, from 64 to 100000. `null` sets no limit.
+    pub upload_limit_kb: Option<u32>,
+    /// From 1 to 500.
+    pub disk_limit_gb: u32,
+}
+
+impl Default for TorrentSettings {
+    fn default() -> TorrentSettings {
+        TorrentSettings {
+            use_torrents: TorrentUse::Ask,
+            upload_limit_kb: Some(1000),
+            disk_limit_gb: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub enum TorrentUse {
+    /// The user has not answered yet, and is asked before the first one.
+    Ask,
+    On,
+    Off,
 }
 
 /// Which sources are hidden. Anything left out sets no limit.
@@ -459,6 +513,7 @@ macro_rules! same_names {
     };
 }
 same_names!(HdrRule, ranking::HdrRule, Any, Only, Never);
+same_names!(TorrentUse, playback::TorrentUse, Ask, On, Off);
 same_names!(
     ReleaseType,
     media_core::stream_text::ReleaseType,
@@ -516,6 +571,7 @@ impl Filters {
             blocked_codecs: tidy(&self.blocked_codecs),
             blocked_releases: self.blocked_releases.into_iter().map(Into::into).collect(),
             blocked_words: tidy(&self.blocked_words),
+            // Decided by the settings.
             allow_torrents: false,
         })
     }
@@ -813,8 +869,48 @@ pub struct PlayerSnapshot {
     pub chosen_by_user: bool,
     /// Why the last switch did not happen.
     pub notice: Option<String>,
+    /// While a torrent opens or plays. Zeros until someone who has it was found.
+    pub torrent: Option<TorrentActivity>,
+    /// Set while the user must say whether torrents may be used.
+    pub torrent_notice: Option<TorrentNotice>,
     /// Set while the phase is `failed`.
     pub error: Option<AppError>,
+}
+
+/// Speeds are in bytes per second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct TorrentActivity {
+    pub peers: u32,
+    pub download_bps: u64,
+    pub upload_bps: u64,
+}
+
+impl From<player::TorrentActivity> for TorrentActivity {
+    fn from(activity: player::TorrentActivity) -> TorrentActivity {
+        TorrentActivity {
+            peers: activity.peers,
+            download_bps: activity.download_bps,
+            upload_bps: activity.upload_bps,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "api.ts")]
+pub struct TorrentNotice {
+    /// What the user picked. `null` when Play found nothing but torrents.
+    pub stream_id: Option<String>,
+}
+
+impl From<&playback::TorrentNotice> for TorrentNotice {
+    fn from(notice: &playback::TorrentNotice) -> TorrentNotice {
+        TorrentNotice {
+            stream_id: notice.stream_id.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]

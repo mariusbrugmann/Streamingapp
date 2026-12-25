@@ -1,6 +1,6 @@
 import type {
   AddonItem, AppError, AppEvent, AppSnapshot, CatalogInfo, CatalogRow, Filters,
-  LibraryItem, PlayerSnapshot, StreamSession, TitleState, WatchItem,
+  LibraryItem, PlayerSnapshot, Settings, StreamSession, TitleState, WatchItem,
 } from "./generated/api.ts";
 
 /** Which rows a request fills. Each new request of a kind replaces the one before it. */
@@ -20,6 +20,7 @@ export type State = {
   library: LibraryItem[];
   continueWatching: WatchItem[];
   filters: Filters;
+  settings: Settings;
   /** What is known about titles that were opened, by `titleKey`. */
   titles: Record<string, TitleState>;
   fullscreen: boolean;
@@ -31,12 +32,16 @@ export const idlePlayer: PlayerSnapshot = {
   volume: 100, muted: false, speed: 1, subtitleDelayMs: 0,
   subtitleSize: 100, quality: "auto", qualities: [], audioTracks: [],
   subtitleTracks: [], title: null, next: null, previous: null, timing: null, failures: [],
-  offeredStreamId: null, chosenByUser: false, notice: null, error: null,
+  offeredStreamId: null, chosenByUser: false, notice: null, torrent: null, torrentNotice: null, error: null,
 };
 
 export const noFilters: Filters = {
   minResolution: null, maxResolution: null, maxSizeBytes: null, minMbps: null, maxMbps: null,
   languages: [], hdr: "any", blockedCodecs: [], blockedReleases: [], blockedWords: [],
+};
+
+export const newSettings: Settings = {
+  torrents: { useTorrents: "ask", uploadLimitKb: 1000, diskLimitGb: 10 },
 };
 
 export const titleKey = (kind: string, id: string) => `${kind}/${id}`;
@@ -47,7 +52,7 @@ const KEPT_SESSIONS = 4;
 export class Store {
   #state: State = {
     ready: false, startError: null, addons: [], catalogs: [], player: idlePlayer, rows: {}, sessions: {},
-    library: [], continueWatching: [], filters: noFilters, titles: {}, fullscreen: false,
+    library: [], continueWatching: [], filters: noFilters, settings: newSettings, titles: {}, fullscreen: false,
   };
   #listeners = new Set<() => void>();
   /** Kinds of news that came before the snapshot, which is older. */
@@ -62,12 +67,13 @@ export class Store {
     return () => void this.#listeners.delete(listener);
   };
 
-  start({ addons, catalogs, player, library, continueWatching, filters }: AppSnapshot) {
+  start({ addons, catalogs, player, library, continueWatching, filters, settings }: AppSnapshot) {
     this.#set({
       ready: true, player: newer(this.#state.player, player),
       ...(this.#news.has("addonsChanged") ? {} : { addons, catalogs }),
       ...(this.#news.has("libraryChanged") ? {} : { library, continueWatching }),
       ...(this.#news.has("filtersChanged") ? {} : { filters }),
+      ...(this.#news.has("settingsChanged") ? {} : { settings }),
     });
   }
 
@@ -92,6 +98,8 @@ export class Store {
         return this.#set({ library: event.library, continueWatching: event.continueWatching });
       case "filtersChanged":
         return this.#set({ filters: event.filters });
+      case "settingsChanged":
+        return this.#set({ settings: event.settings });
       case "titleStateChanged":
         return this.takeTitle(event.state);
     }

@@ -154,7 +154,13 @@ export const SOURCES = {
     stream("480p", { addonNames: ["Slow Links"], videoCodec: "H.264" }),
     stream("2160p", {
       addonNames: ["Slow Links"], kind: "torrent", seeders: 48,
-      unsupportedReason: "Not available in this version yet.",
     }),
+  ],
+  torrents: () => [
+    stream("1080p", { kind: "torrent", seeders: 120, reasons: ["1080p", "Many seeders"] }),
+    stream("720p", { kind: "torrent", seeders: 3 }),
+  ],
+  unplayable: () => [
+    stream("1080p", { kind: "youtube", unsupportedReason: "Not available in this version yet." }),
   ],
 };

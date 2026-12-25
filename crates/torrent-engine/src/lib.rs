@@ -75,6 +75,8 @@ pub struct TorrentEngine {
     /// How many torrents are open or being opened.
     busy: watch::Sender<usize>,
     closed: CancellationToken,
+    /// Once the folder is empty.
+    emptied: CancellationToken,
 }
 
 struct Busy(watch::Sender<usize>);
@@ -123,9 +125,15 @@ impl TorrentSource for TorrentEngine {
 }
 
 impl TorrentEngine {
-    /// Deletes what an earlier run left in the folder.
+    /// Deletes what an earlier run left in the folder. That can be much, so it happens in the
+    /// background, and the first torrent waits for it.
     pub fn new(options: Options) -> Arc<TorrentEngine> {
-        let _ = std::fs::remove_dir_all(&options.folder);
+        let emptied = CancellationToken::new();
+        let (folder, done) = (options.folder.clone(), emptied.clone().drop_guard());
+        std::thread::spawn(move || {
+            let _ = std::fs::remove_dir_all(folder);
+            drop(done);
+        });
         Arc::new_cyclic(|me| TorrentEngine {
             me: me.clone(),
             limits: Mutex::new(options.limits),
@@ -137,6 +145,7 @@ impl TorrentEngine {
             space: Default::default(),
             busy: watch::Sender::new(0),
             closed: CancellationToken::new(),
+            emptied,
             changing: Default::default(),
         })
     }
@@ -272,6 +281,7 @@ impl TorrentEngine {
         if let Some(session) = &*lock(&self.session) {
             return Ok(session.clone());
         }
+        self.emptied.cancelled().await;
         let folder = self.options.folder.clone();
         std::fs::create_dir_all(&folder)?;
         let nodes = folder.with_file_name("torrent-nodes.json");

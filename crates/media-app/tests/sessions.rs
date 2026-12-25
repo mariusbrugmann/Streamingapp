@@ -122,9 +122,8 @@ async fn embedded_streams_ask_no_addon() {
 async fn unsupported_kinds_say_why() {
     let r = rig();
     let library = library(&r).await;
-    let hash = "abcdef0123456789abcdef0123456789abcdef01";
     let list = json!({"streams": [
-        {"name": "2160p", "infoHash": hash}, {"name": "1080p", "ytId": "x"},
+        {"name": "1080p", "ytId": "x"},
         {"name": "1080p", "externalUrl": "https://a.example/SECRET"},
         {"name": "1080p", "nzbUrl": "https://a.example/SECRET"},
     ]});
@@ -137,7 +136,7 @@ async fn unsupported_kinds_say_why() {
             done.hidden_count,
             &done.picked_stream_id
         ),
-        (4, 0, &None)
+        (3, 0, &None)
     );
     for item in &done.streams {
         let why = item.unsupported_reason.as_deref().unwrap();

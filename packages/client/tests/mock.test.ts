@@ -110,3 +110,30 @@ test("the mock installs only what was reviewed", async () => {
   const again = client.installAddon(text).catch((error: unknown) => error);
   expect(await soon(again)).toMatchObject({ code: "alreadyInstalled" });
 });
+
+test("the mock asks before the first torrent, like the engine", async () => {
+  const client = await start("sources-torrents");
+  const player = () => client.state().player;
+  const { sessionId } = await soon(client.openStreamSession("movie", "m1", null, "Film"));
+  await vi.advanceTimersByTimeAsync(2000);
+  await client.playBest(sessionId, null);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(player()).toMatchObject({ phase: "choosing", torrentNotice: { streamId: null } });
+  await client.dismissTorrentNotice();
+  expect(player()).toMatchObject({ phase: "idle", torrentNotice: null });
+  expect(client.state().settings.torrents.useTorrents).toBe("ask");
+
+  const id = client.state().sessions[sessionId]!.streams[1]!.streamId;
+  await client.playStream(sessionId, id);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(player().torrentNotice).toEqual({ streamId: id });
+  await client.answerTorrentNotice(true);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(player()).toMatchObject({ phase: "opening", torrentNotice: null, torrent: { peers: 0 } });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(player()).toMatchObject({ phase: "playing", streamId: id, torrent: { peers: 3 } });
+  const { torrents } = client.state().settings;
+  await client.updateSettings({ torrents: { ...torrents, useTorrents: "off" } });
+  expect(player().phase).toBe("failed");
+  expect(client.state().sessions[sessionId]!.hiddenCount).toBe(2);
+});

@@ -30,6 +30,7 @@ use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use crate::{
     layering,
     startup::{StartupError, is_own_page, is_web_address},
+    torrents::Torrents,
 };
 
 const EXIT_LIMIT: Duration = Duration::from_millis(1500);
@@ -173,6 +174,7 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
         secrets: Arc::new(DpapiSecretBox),
         player: player.clone(),
         player_events,
+        torrents: Arc::new(Torrents::new(&cache_dir)),
         prober: Arc::new(HttpProber::new().map_err(|_| StartupError::Player)?),
         open_in_browser: Arc::new(move |url| {
             if is_web_address(url) {

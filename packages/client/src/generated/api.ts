@@ -29,13 +29,13 @@ message: string,
  */
 retryable: boolean, };
 
-export type AppEvent = { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, };
+export type AppEvent = { "type": "addonsChanged", addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, } | { "type": "playerChanged", player: PlayerSnapshot, } | { "type": "catalogRowChanged", requestId: string, row: CatalogRow, } | { "type": "streamSessionChanged", session: StreamSession, } | { "type": "searchGroupChanged", requestId: string, group: CatalogRow, } | { "type": "libraryChanged", library: Array<LibraryItem>, continueWatching: Array<WatchItem>, } | { "type": "titleStateChanged", state: TitleState, } | { "type": "filtersChanged", filters: Filters, } | { "type": "settingsChanged", settings: Settings, };
 
 export type AppSnapshot = { addons: Array<AddonItem>, catalogs: Array<CatalogInfo>, player: PlayerSnapshot, library: Array<LibraryItem>, 
 /**
  * Newest first.
  */
-continueWatching: Array<WatchItem>, filters: Filters, };
+continueWatching: Array<WatchItem>, filters: Filters, settings: Settings, };
 
 /**
  * A catalog that can be browsed.
@@ -67,7 +67,7 @@ name: string, inLibrary: boolean, } | { "type": "setWatched", metaKind: string, 
 /**
  * Used when no addon has details.
  */
-name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "openStreamSession", metaKind: string, metaId: string, 
+name: string, videoIds: Array<string>, watched: boolean, } | { "type": "removeFromContinue", metaKind: string, metaId: string, } | { "type": "setFilters", filters: Filters, } | { "type": "updateSettings", settings: Settings, } | { "type": "answerTorrentNotice", accept: boolean, } | { "type": "dismissTorrentNotice" } | { "type": "clearTorrentData" } | { "type": "openStreamSession", metaKind: string, metaId: string, 
 /**
  * Left out, the addon's suggestion or the first released episode is used.
  */
@@ -211,6 +211,14 @@ chosenByUser: boolean,
  */
 notice: string | null, 
 /**
+ * While a torrent opens or plays. Zeros until someone who has it was found.
+ */
+torrent: TorrentActivity | null, 
+/**
+ * Set while the user must say whether torrents may be used.
+ */
+torrentNotice: TorrentNotice | null, 
+/**
  * Set while the phase is `failed`.
  */
 error: AppError | null, };
@@ -245,6 +253,8 @@ export type Reply = { "type": "done" } | { "type": "snapshot", snapshot: AppSnap
  * Without titles that earlier pages held.
  */
 items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, } | { "type": "titleState", state: TitleState, };
+
+export type Settings = { torrents: TorrentSettings, };
 
 /**
  * Milliseconds since Play was pressed.
@@ -314,6 +324,29 @@ export type TitleState = { metaKind: string, metaId: string, inLibrary: boolean,
  * By video ID. Videos that were never watched are missing.
  */
 videos: { [key in string]: WatchState }, };
+
+/**
+ * Speeds are in bytes per second.
+ */
+export type TorrentActivity = { peers: number, downloadBps: number, uploadBps: number, };
+
+export type TorrentNotice = { 
+/**
+ * What the user picked. `null` when Play found nothing but torrents.
+ */
+streamId: string | null, };
+
+export type TorrentSettings = { useTorrents: TorrentUse, 
+/**
+ * In kB per second, from 64 to 100000. `null` sets no limit.
+ */
+uploadLimitKb: number | null, 
+/**
+ * From 1 to 500.
+ */
+diskLimitGb: number, };
+
+export type TorrentUse = "ask" | "on" | "off";
 
 export type Track = { id: string, 
 /**

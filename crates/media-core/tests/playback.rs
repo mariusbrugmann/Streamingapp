@@ -2280,6 +2280,8 @@ async fn declining_ends_the_wait() {
     r.engine().set_torrent_use(TorrentUse::Off);
     settle().await;
     assert_eq!(r.now().phase, Phase::Failed);
+    let told = r.now().notice;
+    assert_eq!(told.as_deref(), Some("Torrents are turned off."));
     assert_eq!(torrents.counts(), (0, 0));
 }
 

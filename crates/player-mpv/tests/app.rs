@@ -5,12 +5,14 @@ mod site;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
+use async_trait::async_trait;
 use media_app::{
-    App, Services,
+    App, Services, TorrentControl,
     api::{AppEvent, Command, LoadStatus, PlayerPhase, Reply},
 };
 use media_core::{
     database::Database,
+    player::{FailReason, OpenTorrent, TorrentRequest, TorrentSource},
     probe::HttpProber,
     registry::{SecretBox, SecretError},
 };
@@ -47,6 +49,22 @@ async fn wait<T>(
         .expect("no such event in time")
 }
 
+struct NoTorrents;
+
+#[async_trait]
+impl TorrentSource for NoTorrents {
+    async fn open(&self, _: &TorrentRequest) -> Result<Arc<dyn OpenTorrent>, FailReason> {
+        Err(FailReason::TorrentUnavailable)
+    }
+}
+
+#[async_trait]
+impl TorrentControl for NoTorrents {
+    fn set_limits(&self, _: Option<u32>, _: u32) {}
+    async fn clear(&self) {}
+    fn shut_down(&self) {}
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn search_to_first_frame() {
     let site = Site::start(
@@ -81,6 +99,7 @@ async fn search_to_first_frame() {
         secrets: Arc::new(Plain),
         player: Arc::new(player),
         player_events: player_events_out,
+        torrents: Arc::new(NoTorrents),
         prober: Arc::new(HttpProber::new().unwrap()),
         open_in_browser: Arc::new(|_| {}),
         display_height: 1080,

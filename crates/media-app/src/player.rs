@@ -103,6 +103,8 @@ impl Reporter {
             offered_stream_id: p.offered_stream_id.clone(),
             chosen_by_user: p.chosen_by_user,
             notice: p.notice.clone().filter(|_| !failed),
+            torrent: p.torrent.map(Into::into),
+            torrent_notice: p.torrent_notice.as_ref().map(Into::into),
             error: failed.then(|| {
                 let message = p.notice.clone();
                 AppError::new(

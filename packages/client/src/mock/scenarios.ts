@@ -1,6 +1,6 @@
 import type {
   AddonItem, AddonStatus, CatalogInfo, LoadStatus, MetaPreview, PlayerPhase, PlayerSnapshot,
-  Filters, StreamItem, StreamPhase, Track,
+  Filters, StreamItem, StreamPhase, TorrentSettings, Track,
 } from "../generated/api.ts";
 import { ADDONS, CATALOGS, SOURCES, addon, series, stream, title, titles } from "./data.ts";
 import type { Saved } from "./shelf.ts";
@@ -46,6 +46,7 @@ export type Scenario = {
   /** Titles in the library or watched before. */
   saved?: () => Saved[];
   filters?: Partial<Filters>;
+  torrents?: Partial<TorrentSettings>;
 
   /** What the state must become, for tests. */
   rows?: { page: "home" | "search"; statuses: LoadStatus[] };
@@ -331,8 +332,23 @@ const all = {
   },
   "sources-unplayable": {
     about: "Only sources this version cannot play", route: MOVIE,
-    asked: [ask("quick", "done", SOURCES.slow().slice(2))],
+    asked: [ask("quick", "done", SOURCES.unplayable())],
     sources: { phase: "complete", addons: ["done"] },
+  },
+
+  "sources-torrents": {
+    about: "Only torrents, before the first one", route: MOVIE,
+    asked: [ask("quick", "done", SOURCES.torrents())],
+    sources: { phase: "complete", addons: ["done"] },
+  },
+  "torrents-on": {
+    about: "Only torrents, which are accepted", route: MOVIE, torrents: { useTorrents: "on" },
+    asked: [ask("quick", "done", SOURCES.torrents())],
+    sources: { phase: "complete", addons: ["done"] },
+  },
+  "torrents-off": {
+    about: "Torrents are turned off", route: MOVIE, torrents: { useTorrents: "off" },
+    sources: { phase: "complete", addons: ["done", "done"] },
   },
 
   "player-choosing": { about: "Looking for the best source", route: "/player", phase: "choosing" },
@@ -382,6 +398,24 @@ const all = {
       positionMs: 6_700_000,
       next: { videoId: "e1-2", label: "S1 E2 · Weather Permitting", startsInMs: 8000 },
     },
+  },
+  "player-asked": {
+    about: "The first torrent waits for an answer", route: "/player", phase: "choosing",
+    player: { torrentNotice: { streamId: null }, chosenByUser: true },
+  },
+  "player-asked-meanwhile": {
+    about: "A torrent was picked during playback", route: "/player", phase: "playing",
+    player: { torrentNotice: { streamId: "offered" } },
+  },
+  "player-peers": {
+    about: "A torrent looks for others who have it", route: "/player", phase: "opening",
+    torrents: { useTorrents: "on" },
+    player: { torrent: { peers: 0, downloadBps: 0, uploadBps: 0 } },
+  },
+  "player-torrent": {
+    about: "A torrent plays", route: "/player", phase: "playing",
+    torrents: { useTorrents: "on" },
+    player: { torrent: { peers: 3, downloadBps: 1_200_000, uploadBps: 40_000 } },
   },
   "player-ended": { about: "The end", route: "/player", phase: "ended" },
   "player-ended-next": {
