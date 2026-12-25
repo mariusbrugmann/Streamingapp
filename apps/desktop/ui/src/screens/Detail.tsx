@@ -213,7 +213,8 @@ function Play({ session, name, video, resumeMs, play }: {
   resumeMs: number;
   play: (quality: Quality | null, fromStart: boolean) => void;
 }) {
-  const [quality, setQuality] = useKept<Quality>("quality", "auto");
+  const usual = useApp((s) => s.settings.playback.quality);
+  const [quality, setQuality] = useKept<Quality>("quality", usual);
   const [starting, setStarting] = useState(false);
   const picked = session?.streams.find((s) => s.streamId === session.pickedStreamId);
   const useTorrents = useApp((s) => s.settings.torrents.useTorrents);
@@ -240,7 +241,7 @@ function Play({ session, name, video, resumeMs, play }: {
   const start = (fromStart: boolean) => {
     setStarting(true);
     setTimeout(() => setStarting(false), 1000);
-    play(quality === "auto" ? null : quality, fromStart);
+    play(quality === usual ? null : quality, fromStart);
   };
   return (
     <div className="play">

@@ -443,11 +443,76 @@ pub struct AppSnapshot {
     pub settings: Settings,
 }
 
+/// What the user set for the whole app, whatever the profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 #[ts(export_to = "api.ts")]
 pub struct Settings {
+    pub playback: PlaybackSettings,
+    pub languages: LanguageSettings,
+    pub subtitle_style: SubtitleStyle,
     pub torrents: TorrentSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "api.ts")]
+pub struct PlaybackSettings {
+    /// For titles in which the user chooses no other.
+    pub quality: Quality,
+    /// Whether the next episode starts by itself.
+    pub autoplay_next: bool,
+    /// Whether the best link of an open title is tested before Play is pressed.
+    pub test_links: bool,
+    /// Whether the graphics card may decode video.
+    pub hardware_decoding: bool,
+}
+
+impl Default for PlaybackSettings {
+    fn default() -> PlaybackSettings {
+        PlaybackSettings {
+            quality: Quality(ranking::Quality::Auto),
+            autoplay_next: true,
+            test_links: true,
+            hardware_decoding: true,
+        }
+    }
+}
+
+/// Codes such as `"eng"`, the best first, at most 10. An empty list has no wishes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "api.ts")]
+pub struct LanguageSettings {
+    pub audio: Vec<String>,
+    pub show_subtitles: bool,
+    pub subtitles: Vec<String>,
+}
+
+impl Default for LanguageSettings {
+    fn default() -> LanguageSettings {
+        LanguageSettings {
+            audio: Vec::new(),
+            show_subtitles: true,
+            subtitles: Vec::new(),
+        }
+    }
+}
+
+/// For subtitles without a style of their own. White without a box unless set otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "api.ts")]
+pub struct SubtitleStyle {
+    pub yellow: bool,
+    /// Dark, behind the text.
+    pub boxed: bool,
+}
+
+impl From<SubtitleStyle> for player::SubtitleStyle {
+    fn from(SubtitleStyle { yellow, boxed }: SubtitleStyle) -> player::SubtitleStyle {
+        player::SubtitleStyle { yellow, boxed }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

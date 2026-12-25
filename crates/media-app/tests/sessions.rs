@@ -517,7 +517,12 @@ async fn volume_is_restored_on_next_launch() {
     assert_eq!(now.volume, 35);
     assert_eq!(
         *again.player.calls.lock().unwrap(),
-        ["volume 35", "muted true"]
+        [
+            "volume 35",
+            "muted true",
+            "hardware true",
+            "yellow false boxed false"
+        ]
     );
 }
 

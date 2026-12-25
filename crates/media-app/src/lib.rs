@@ -145,10 +145,9 @@ impl App {
             addons.clone(),
             titles.clone(),
             client,
-            services.database.clone(),
             &services.cache_dir,
             &engine,
-        )?);
+        ));
         let reporter = Reporter::start(
             &engine,
             titles.clone(),
@@ -165,7 +164,7 @@ impl App {
             reporter,
             services.database.clone(),
         )?;
-        sessions.set_torrent_use(settings.torrents.use_torrents.into());
+        sessions.apply_settings(&settings, None);
         Ok(App {
             sessions,
             addons,
@@ -194,11 +193,11 @@ impl App {
         let mut now = lock(&self.settings);
         let mut settings = now.clone();
         change(&mut settings);
+        let settings = settings::check(settings)?;
         settings::save(&self.database, &settings)?;
-        *now = settings.clone();
+        let before = std::mem::replace(&mut *now, settings.clone());
         settings::limit(&*self.torrents, &settings);
-        self.sessions
-            .set_torrent_use(settings.torrents.use_torrents.into());
+        self.sessions.apply_settings(&settings, Some(&before));
         if settings.torrents.use_torrents == TorrentUse::Off {
             self.torrents.leave_when_unused();
         }

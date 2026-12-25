@@ -54,7 +54,9 @@ export function mockTransport(name: ScenarioName): Transport {
 
   const shelf = new Shelf(scenario.saved?.() ?? []);
   let filters: Filters = { ...noFilters, ...scenario.filters };
-  let settings: Settings = { torrents: { ...newSettings.torrents, ...scenario.torrents } };
+  let settings: Settings = {
+    ...newSettings, torrents: { ...newSettings.torrents, ...scenario.torrents },
+  };
   let addons: AddonItem[] = scenario.addons ?? ADDONS;
   const plans = scenario.plans ?? NORMAL_ROWS;
   const catalogs = () => {
@@ -332,6 +334,9 @@ export function mockTransport(name: ScenarioName): Transport {
     }
     if (disk < 1 || disk > 500) {
       throw fail("invalidValue", "The disk space must be from 1 to 500 GB.");
+    }
+    if ([next.languages.audio, next.languages.subtitles].some((list) => list.length > 10)) {
+      throw fail("invalidValue", "Choose at most 10 languages.");
     }
     settings = next;
     emit({ type: "settingsChanged", settings });
@@ -622,7 +627,7 @@ export function mockTransport(name: ScenarioName): Transport {
         return done;
       case "answerTorrentNotice":
         changeSettings({
-          torrents: { ...settings.torrents, useTorrents: command.accept ? "on" : "off" },
+          ...settings, torrents: { ...settings.torrents, useTorrents: command.accept ? "on" : "off" },
         });
         return done;
       case "dismissTorrentNotice": {
@@ -649,11 +654,11 @@ export function mockTransport(name: ScenarioName): Transport {
         if (player.sessionId !== command.sessionId) sessions.delete(command.sessionId);
         return done;
       case "playBest":
-        void play(command.sessionId, null, command.quality ?? "auto", command.fromStart);
+        void play(command.sessionId, null, command.quality ?? settings.playback.quality, command.fromStart);
         return done;
       case "playStream":
         if (player.sessionId === command.sessionId) void switchTo(command.streamId, player.quality);
-        else void play(command.sessionId, command.streamId, "auto");
+        else void play(command.sessionId, command.streamId, settings.playback.quality);
         return done;
       case "setQuality": {
         const source = choose(player.sessionId ?? "", command.quality, new Set());

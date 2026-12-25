@@ -30,8 +30,8 @@ export function TorrentSettings() {
   const { uploadIsWrong, diskLimitGb } = read(draft);
 
   const save = (change: Partial<Saved>) => {
-    const { torrents } = client.state().settings;
-    void attempt(client.updateSettings({ torrents: { ...torrents, ...change } }));
+    const { torrents, ...others } = client.state().settings;
+    void attempt(client.updateSettings({ ...others, torrents: { ...torrents, ...change } }));
   };
   const unsent = useRef<Draft | null>(null);
   const send = () => {

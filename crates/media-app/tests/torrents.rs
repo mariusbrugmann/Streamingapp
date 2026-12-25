@@ -92,6 +92,7 @@ async fn settings_survive_a_restart() {
     });
     let want = Settings {
         torrents: now.clone(),
+        ..Settings::default()
     };
     assert_eq!(told, Some(want));
     let dir = r.dir.clone();

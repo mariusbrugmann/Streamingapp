@@ -140,6 +140,11 @@ export type Inspection = { name: string, version: string, description: string, l
  */
 displayUrl: string | null, resources: Array<string>, types: Array<string>, warnings: Array<Warning>, needsConfiguration: boolean, installedAs: string | null, };
 
+/**
+ * Codes such as `"eng"`, the best first, at most 10. An empty list has no wishes.
+ */
+export type LanguageSettings = { audio: Array<string>, showSubtitles: boolean, subtitles: Array<string>, };
+
 export type LibraryItem = { meta: MetaPreview, 
 /**
  * Milliseconds since 1970.
@@ -176,6 +181,24 @@ export type NextEpisode = { videoId: string, label: string,
  * Set while the countdown runs.
  */
 startsInMs: number | null, };
+
+export type PlaybackSettings = { 
+/**
+ * For titles in which the user chooses no other.
+ */
+quality: Quality, 
+/**
+ * Whether the next episode starts by itself.
+ */
+autoplayNext: boolean, 
+/**
+ * Whether the best link of an open title is tested before Play is pressed.
+ */
+testLinks: boolean, 
+/**
+ * Whether the graphics card may decode video.
+ */
+hardwareDecoding: boolean, };
 
 export type PlayerPhase = "idle" | "choosing" | "opening" | "fallback" | "reconnecting" | "switching" | "playing" | "paused" | "buffering" | "failed" | "ended";
 
@@ -260,7 +283,10 @@ export type Reply = { "type": "done" } | { "type": "snapshot", snapshot: AppSnap
  */
 items: Array<MetaPreview>, hasMore: boolean, nextSkip: number, } | { "type": "search", groups: Array<CatalogRow>, } | { "type": "meta", meta: Meta, } | { "type": "session", session: StreamSession, } | { "type": "titleState", state: TitleState, };
 
-export type Settings = { torrents: TorrentSettings, };
+/**
+ * What the user set for the whole app, whatever the profile.
+ */
+export type Settings = { playback: PlaybackSettings, languages: LanguageSettings, subtitleStyle: SubtitleStyle, torrents: TorrentSettings, };
 
 /**
  * Milliseconds since Play was pressed.
@@ -330,6 +356,15 @@ streams: Array<StreamItem>, hiddenCount: number,
  * What Play would start.
  */
 pickedStreamId: string | null, };
+
+/**
+ * For subtitles without a style of their own. White without a box unless set otherwise.
+ */
+export type SubtitleStyle = { yellow: boolean, 
+/**
+ * Dark, behind the text.
+ */
+boxed: boolean, };
 
 export type Tier = "primary" | "backup";
 

@@ -376,7 +376,7 @@ impl Worker {
             }
             Command::SetSpeed(speed) => self.set_speed(speed),
             Command::SelectTrack(kind, id) => self.select_track(kind, id),
-            Command::SelectSubtitleFile(file) => self.select_subtitle_file(file),
+            Command::SelectSubtitleFile(file, picked) => self.select_subtitle_file(file, picked),
             Command::SetSubtitleDelay(seconds) => self.set_subtitle_delay(seconds),
             Command::SetSubtitleScale(scale) => {
                 if self.player.set_subtitle_scale(scale).is_ok() {
@@ -389,9 +389,10 @@ impl Worker {
             }
             Command::SetAutoplay(on) => {
                 self.autoplay = on;
-                if !on {
-                    self.cancel_next();
+                if on {
+                    return Publish::No;
                 }
+                self.cancel_next();
             }
             // The player goes on as before when it cannot.
             Command::SetHardwareDecoding(on) => {
@@ -765,11 +766,14 @@ impl Worker {
         let _ = self.player.select_track(kind, id);
     }
 
-    fn select_subtitle_file(&mut self, file: SubtitleFile) {
+    fn select_subtitle_file(&mut self, file: SubtitleFile, picked: bool) {
         let Some(current) = &mut self.current else {
             return;
         };
-        current.chosen_tracks.subtitle = file.language.clone().map(TrackPreference::language);
+        if picked {
+            let language = file.language.clone();
+            current.chosen_tracks.subtitle = language.map(TrackPreference::language);
+        }
         // Otherwise it is added once the video is open.
         if current.tracks_applied || matches!(current.stage, Stage::Playing) {
             current.tracks_applied = true;
@@ -1608,6 +1612,7 @@ impl Worker {
             subtitle_delay: self.subtitle_delay,
             subtitle_scale: self.subtitle_scale,
             tracks: current.map_or(Vec::new(), |c| c.tracks.clone()),
+            chosen_subtitles: current.and_then(|c| c.chosen_tracks.subtitle.clone()),
             failures: current.map_or(Vec::new(), |c| c.failures.clone()),
             offered_stream_id: current
                 .filter(|c| matches!(c.stage, Stage::Failed))

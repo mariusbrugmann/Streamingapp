@@ -11,7 +11,7 @@ use media_core::{
     library::Library,
     model::{Meta, StreamSource, Video},
     playback::{
-        Engine, OpenTitle, PlaybackPhase, TitleOpener, TorrentUse,
+        Engine, OpenTitle, PlaybackPhase, TitleOpener, TorrentUse, TrackPreference,
         choose::{first_video, previous_video, video_label},
     },
     prepare::Preparer,
@@ -27,8 +27,9 @@ use crate::{
     Emit,
     addons::Addons,
     api::{
-        AddonProgress, AppError, AppEvent, Command, ErrorCode, NextEpisode, PlayerSnapshot,
-        PlayingTitle, ProbeState, Reply, StreamItem, StreamKind, StreamSessionView,
+        AddonProgress, AppError, AppEvent, Command, ErrorCode, NextEpisode, PlaybackSettings,
+        PlayerSnapshot, PlayingTitle, ProbeState, Reply, Settings, StreamItem, StreamKind,
+        StreamSessionView,
     },
     browse::Browser,
     library::title_info,
@@ -59,6 +60,7 @@ pub struct Titles {
     /// For every title. Always changed while `open` is locked.
     filters: Mutex<Filters>,
     plays: Mutex<Plays>,
+    playback: Mutex<PlaybackSettings>,
     emit: Emit,
     open: Mutex<Open>,
 }
@@ -165,6 +167,7 @@ impl Titles {
             library,
             filters: Mutex::new(filters),
             plays: Mutex::default(),
+            playback: Mutex::default(),
             emit,
             open: Mutex::default(),
         }
@@ -250,6 +253,15 @@ impl Titles {
         })
     }
 
+    /// For titles in which the user chose no other.
+    fn quality(&self) -> ranking::Quality {
+        lock(&self.playback).quality.0
+    }
+
+    fn tests_links(&self) -> bool {
+        lock(&self.playback).test_links
+    }
+
     /// Hands new rules to the titles that are open.
     fn apply(&self, open: &mut Open) {
         for entry in open.entries.values_mut() {
@@ -261,7 +273,7 @@ impl Titles {
 
     fn context(&self, show: &Show) -> RankContext {
         RankContext {
-            quality: ranking::Quality::Auto,
+            quality: self.quality(),
             display_height: self.display_height,
             runtime: show.runtime(),
             throughput_mbps: None,
@@ -340,7 +352,7 @@ impl Titles {
         });
         open.entries.insert(id, entry);
         OpenTitle {
-            preparer: Preparer::new(session.clone(), self.prober.clone(), true),
+            preparer: Preparer::new(session.clone(), self.prober.clone(), self.tests_links()),
             session,
             runtime: context.runtime,
             context,
@@ -353,10 +365,13 @@ impl Titles {
         entry.context.quality = quality;
         // The last time it played, another quality may have been chosen.
         entry.session.set_context(entry.context.clone());
-        let preparer = entry
-            .preparer
-            .take()
-            .unwrap_or_else(|| Preparer::start(entry.session.clone(), self.prober.clone(), true));
+        let preparer = entry.preparer.take().unwrap_or_else(|| {
+            Preparer::start(
+                entry.session.clone(),
+                self.prober.clone(),
+                self.tests_links(),
+            )
+        });
         OpenTitle {
             session: entry.session.clone(),
             preparer,
@@ -429,7 +444,7 @@ impl Sessions {
                 quality,
                 from_start,
             } => {
-                let quality = quality.map_or(ranking::Quality::Auto, |quality| quality.0);
+                let quality = quality.map_or_else(|| self.titles.quality(), |quality| quality.0);
                 self.play(&session_id, quality, |engine, title| {
                     let start = if from_start { 0.0 } else { title.resume_at };
                     engine.play_best(title, start);
@@ -443,7 +458,7 @@ impl Sessions {
                 if playing.as_ref() == Some(&session_id) {
                     self.engine.switch_stream(&stream_id);
                 } else {
-                    self.play(&session_id, ranking::Quality::Auto, |engine, title| {
+                    self.play(&session_id, self.titles.quality(), |engine, title| {
                         let start = title.resume_at;
                         engine.play_stream(title, &stream_id, start);
                     })?;
@@ -532,8 +547,34 @@ impl Sessions {
         self.engine.set_filters(filters);
     }
 
+    /// What plays keeps its quality, languages and tests. Everything else applies at once.
+    pub fn apply_settings(&self, now: &Settings, before: Option<&Settings>) {
+        *lock(&self.titles.playback) = now.playback.clone();
+        let list = |languages: &[String]| {
+            (!languages.is_empty()).then(|| TrackPreference::Languages(languages.to_vec()))
+        };
+        let languages = &now.languages;
+        let subtitles = match languages.show_subtitles {
+            true => list(&languages.subtitles),
+            false => Some(TrackPreference::Off),
+        };
+        self.engine
+            .prefer(list(&languages.audio), subtitles.clone());
+        self.subtitles.prefer(subtitles);
+        self.engine.set_autoplay(now.playback.autoplay_next);
+        // Setting these again could disturb the picture.
+        let decoding = |settings: &Settings| settings.playback.hardware_decoding;
+        if before.map(decoding) != Some(decoding(now)) {
+            self.engine.set_hardware_decoding(decoding(now));
+        }
+        if before.map(|b| b.subtitle_style) != Some(now.subtitle_style) {
+            self.engine.set_subtitle_style(now.subtitle_style.into());
+        }
+        self.set_torrent_use(now.torrents.use_torrents.into());
+    }
+
     /// Applies to every open title at once, and to what plays.
-    pub fn set_torrent_use(&self, torrents: TorrentUse) {
+    fn set_torrent_use(&self, torrents: TorrentUse) {
         let mut open = lock(&self.titles.open);
         lock(&self.titles.filters).allow_torrents = torrents != TorrentUse::Off;
         *lock(&self.titles.plays) = plays(torrents);
@@ -576,10 +617,11 @@ impl Sessions {
         let context = self.titles.context(&show);
         let session = self.titles.session(&show, &video_id, context.clone());
         let prober = self.titles.prober.clone();
+        let tests_links = self.titles.tests_links();
         let entry = Entry {
             show,
             video_id,
-            preparer: Some(Preparer::start(session.clone(), prober, true)),
+            preparer: Some(Preparer::start(session.clone(), prober, tests_links)),
             session: session.clone(),
             context,
             page_open: true,

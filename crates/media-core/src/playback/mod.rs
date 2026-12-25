@@ -100,6 +100,10 @@ pub struct PlaybackSnapshot {
     pub subtitle_delay: f64,
     pub subtitle_scale: f64,
     pub tracks: Vec<Track>,
+    /// What the user picked in this title or an episode before it, instead of what
+    /// [`Engine::prefer`] says.
+    #[serde(skip)]
+    pub chosen_subtitles: Option<TrackPreference>,
     /// Every source that failed for this title, in order.
     pub failures: Vec<StreamFailure>,
     /// What [`Engine::try_next`] would play.
@@ -179,7 +183,8 @@ enum Command {
     SetMuted(bool),
     SetSpeed(f64),
     SelectTrack(TrackKind, Option<i64>),
-    SelectSubtitleFile(SubtitleFile),
+    /// And whether the user picked it.
+    SelectSubtitleFile(SubtitleFile, bool),
     SetSubtitleDelay(f64),
     SetSubtitleScale(f64),
     Prefer(ChosenTracks),
@@ -283,7 +288,13 @@ impl Engine {
     /// Shows this file. It stays when the source changes, but not for the next episode,
     /// which gets a track in the same language if it has one.
     pub fn select_subtitle_file(&self, file: SubtitleFile) {
-        self.send(Command::SelectSubtitleFile(file));
+        self.show_subtitle_file(file, true);
+    }
+
+    /// Like [`Engine::select_subtitle_file`]. Unless the user picked it, it says nothing
+    /// about the next episode.
+    pub fn show_subtitle_file(&self, file: SubtitleFile, picked: bool) {
+        self.send(Command::SelectSubtitleFile(file, picked));
     }
 
     /// Limited to a minute either way. Lasts for this video.

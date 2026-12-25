@@ -13,7 +13,6 @@ use std::{
 
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use media_core::{
-    database::Database,
     language::{code, same},
     model::{Subtitle, parse_subtitles},
     playback::{Engine, PlaybackPhase, PlaybackSnapshot, TrackPreference},
@@ -37,7 +36,7 @@ const ASK_FOR: Duration = Duration::from_secs(5);
 const FETCH_FOR: Duration = Duration::from_secs(10);
 const MAX_FILE: usize = 5 * 1024 * 1024;
 const MAX_OFFERS: usize = 300;
-/// How many of the remembered language are tried before giving up.
+/// How many of one language are tried before giving up.
 const MAX_OWN_TRIES: usize = 3;
 /// The user's own files are listed after everything else.
 const YOURS: usize = usize::MAX;
@@ -59,7 +58,6 @@ pub struct Subtitles {
     addons: Arc<Addons>,
     titles: Arc<Titles>,
     client: Client,
-    database: Database,
     folder: PathBuf,
     /// Weak, because the player must stop with the app and not with the last download.
     engine: Weak<Engine>,
@@ -84,8 +82,8 @@ struct State {
     wanted: Option<u64>,
     /// The user chose something, so nothing may be fetched unasked.
     hands_off: bool,
-    audio: Option<TrackPreference>,
-    subtitle: Option<TrackPreference>,
+    /// What the settings say about subtitles.
+    preferred: Option<TrackPreference>,
 }
 
 struct Offer {
@@ -160,35 +158,26 @@ impl Subtitles {
         addons: Arc<Addons>,
         titles: Arc<Titles>,
         client: Client,
-        database: Database,
         cache_dir: &Path,
         engine: &Arc<Engine>,
-    ) -> Result<Subtitles, AppError> {
+    ) -> Subtitles {
         let folder = cache_dir.join("subtitles");
         // Left over when the app could not close normally.
         let _ = fs::remove_dir_all(&folder);
-        let read = |name| -> Result<Option<TrackPreference>, AppError> {
-            Ok(database.setting(name)?.map(|text| match text.as_str() {
-                "off" => TrackPreference::Off,
-                _ => TrackPreference::language(text),
-            }))
-        };
-        let state = State {
-            audio: read("audio_language")?,
-            subtitle: read("subtitle_language")?,
-            ..State::default()
-        };
-        engine.prefer(state.audio.clone(), state.subtitle.clone());
-        Ok(Subtitles {
+        Subtitles {
             addons,
             titles,
             client,
-            database,
             folder,
             engine: Arc::downgrade(engine),
-            state: Mutex::new(state),
+            state: Mutex::default(),
             changed: Notify::new(),
-        })
+        }
+    }
+
+    /// For titles in which the user chose nothing.
+    pub fn prefer(&self, subtitles: Option<TrackPreference>) {
+        lock(&self.state).preferred = subtitles;
     }
 
     /// Must be called for every change of playback.
@@ -203,8 +192,7 @@ impl Subtitles {
                 session_id: now.session_id.clone(),
                 round: state.round + 1,
                 last_id: state.last_id,
-                audio: state.audio.take(),
-                subtitle: state.subtitle.take(),
+                preferred: state.preferred.take(),
                 ..State::default()
             };
         }
@@ -222,7 +210,7 @@ impl Subtitles {
                 self.new_source(&mut state, info);
             }
         }
-        self.fetch_remembered(&mut state, now);
+        self.fetch_wanted(&mut state, now);
     }
 
     fn new_source(self: &Arc<Self>, state: &mut State, info: SourceInfo) {
@@ -291,13 +279,7 @@ impl Subtitles {
     pub fn select_audio(&self, id: &str) -> Result<(), AppError> {
         let engine = self.engine()?;
         let number = in_video_id(id).ok_or_else(no_track)?;
-        let language = language_of(&engine, TrackKind::Audio, number);
         engine.select_track(TrackKind::Audio, Some(number));
-        if let Some(language) = language {
-            let mut state = lock(&self.state);
-            state.audio = Some(TrackPreference::language(language));
-            self.remember(&state)?;
-        }
         Ok(())
     }
 
@@ -305,28 +287,26 @@ impl Subtitles {
     pub fn select(self: &Arc<Self>, id: Option<&str>) -> Result<(), AppError> {
         let engine = self.engine()?;
         let mut state = lock(&self.state);
-        let choice = match id {
+        match id {
             None => {
                 engine.select_track(TrackKind::Subtitle, None);
                 state.wanted = None;
-                Some(TrackPreference::Off)
             }
             Some(id) if let Some(number) = in_video_id(id) => {
-                let language = language_of(&engine, TrackKind::Subtitle, number);
                 engine.select_track(TrackKind::Subtitle, Some(number));
                 state.wanted = None;
-                language.map(TrackPreference::language)
             }
             Some(id) => {
                 let number = id.strip_prefix(OFFER).and_then(|id| id.parse().ok());
                 let number: u64 = number.ok_or_else(no_track)?;
-                let offer = state.find(number).ok_or_else(no_track)?;
-                let language = offer.language.clone();
+                state.find(number).ok_or_else(no_track)?;
+                state.hands_off = true;
                 self.show(&mut state, number);
-                language.map(TrackPreference::language)
             }
-        };
-        self.chosen(&mut state, choice)
+        }
+        state.hands_off = true;
+        self.changed.notify_one();
+        Ok(())
     }
 
     /// Shows a file of the user's own. The interface sends its content, never its path.
@@ -356,68 +336,46 @@ impl Subtitles {
             rank: YOURS,
             source: "yours".to_owned(),
             label: clean(name, 200),
-            language: language.clone(),
+            language,
             url: None,
             file: Some(file),
             state: TrackState::Ready,
         });
-        self.show(&mut state, id);
-        self.chosen(&mut state, language.map(TrackPreference::language))
-    }
-
-    /// A choice without a known language says nothing about other videos.
-    fn chosen(&self, state: &mut State, choice: Option<TrackPreference>) -> Result<(), AppError> {
         state.hands_off = true;
+        self.show(&mut state, id);
         self.changed.notify_one();
-        if choice.is_some() {
-            state.subtitle = choice;
-            self.remember(state)?;
-        }
         Ok(())
     }
 
-    fn remember(&self, state: &State) -> Result<(), AppError> {
-        self.engine()?
-            .prefer(state.audio.clone(), state.subtitle.clone());
-        for (name, choice) in [
-            ("audio_language", &state.audio),
-            ("subtitle_language", &state.subtitle),
-        ] {
-            let text = match choice {
-                None => continue,
-                Some(TrackPreference::Off) => "off",
-                Some(TrackPreference::Languages(languages)) => &languages.join(","),
-            };
-            self.database.set_setting(name, text)?;
-        }
-        Ok(())
-    }
-
-    /// Fetches the first offer in the remembered language, unless the video has a track in
-    /// it or the user has already chosen something.
-    fn fetch_remembered(self: &Arc<Self>, state: &mut State, now: &PlaybackSnapshot) {
-        let Some(TrackPreference::Languages(languages)) = &state.subtitle else {
-            return;
-        };
-        let Some(language) = languages.first() else {
-            return;
-        };
+    /// Fetches subtitles in the first wanted language that the video or an offer has, unless
+    /// the user has already chosen something.
+    fn fetch_wanted(self: &Arc<Self>, state: &mut State, now: &PlaybackSnapshot) {
         if state.hands_off || state.wanted.is_some() || state.session_id != now.session_id {
             return;
         }
-        let inside = now.tracks.iter().any(|track| {
-            let own = track.language.as_deref();
-            track.kind == TrackKind::Subtitle && own.is_some_and(|own| same(own, language))
-        });
-        let fitting = || state.offers.iter().filter(|offer| offer.speaks(language));
-        let failed = fitting().filter(|offer| offer.state == TrackState::Failed);
-        if inside || fitting().any(|offer| offer.file.is_some()) || failed.count() >= MAX_OWN_TRIES
-        {
+        // Chosen in an episode before this one.
+        let chosen = now.chosen_subtitles.as_ref();
+        let Some(TrackPreference::Languages(languages)) = chosen.or(state.preferred.as_ref())
+        else {
             return;
-        }
-        let next = fitting().find(|offer| offer.state == TrackState::Ready);
-        if let Some(id) = next.map(|offer| offer.id) {
-            self.show(state, id);
+        };
+        for language in languages {
+            let inside = now.tracks.iter().any(|track| {
+                let own = track.language.as_deref();
+                track.kind == TrackKind::Subtitle && own.is_some_and(|own| same(own, language))
+            });
+            let fitting = || state.offers.iter().filter(|offer| offer.speaks(language));
+            if inside || fitting().any(|offer| offer.file.is_some()) {
+                return;
+            }
+            let failed = fitting().filter(|offer| offer.state == TrackState::Failed);
+            if failed.count() >= MAX_OWN_TRIES {
+                continue;
+            }
+            let next = fitting().find(|offer| offer.state == TrackState::Ready);
+            if let Some(id) = next.map(|offer| offer.id) {
+                return self.show(state, id);
+            }
         }
     }
 
@@ -428,7 +386,7 @@ impl Subtitles {
         if let Some(file) = offer.file() {
             state.wanted = None;
             if let Some(engine) = self.engine.upgrade() {
-                engine.select_subtitle_file(file);
+                engine.show_subtitle_file(file, state.hands_off);
             }
             return;
         }
@@ -488,14 +446,6 @@ fn no_track() -> AppError {
 
 fn in_video_id(id: &str) -> Option<i64> {
     id.strip_prefix(IN_VIDEO)?.parse().ok()
-}
-
-fn language_of(engine: &Engine, kind: TrackKind, id: i64) -> Option<String> {
-    let updates = engine.updates();
-    let now = updates.borrow();
-    let mut tracks = now.tracks.iter();
-    let track = tracks.find(|track| track.kind == kind && track.id == id)?;
-    code(track.language.as_deref()?)
 }
 
 /// Describes the tracks of one kind.

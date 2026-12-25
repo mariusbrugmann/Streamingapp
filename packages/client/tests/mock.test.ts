@@ -100,6 +100,22 @@ test("the mock plays, pauses, seeks, switches and fails like the engine", async 
   expect(player().phase).toBe("playing");
 });
 
+test("the mock goes by the playback settings", async () => {
+  const client = await start("home");
+  const { playback, ...others } = client.state().settings;
+  await client.updateSettings({ ...others, playback: { ...playback, quality: 720 } });
+  const sessionId = await playing(client);
+  const { quality, streamId } = client.state().player;
+  expect(quality).toBe(720);
+  const source = client.state().sessions[sessionId]!.streams.find((s) => s.streamId === streamId);
+  expect(source?.resolution).toBe(720);
+  const many = { ...others, playback, languages: {
+    ...others.languages, audio: Array.from({ length: 11 }, () => "eng"),
+  } };
+  const refused = client.updateSettings(many).catch((error: unknown) => error);
+  expect(await soon(refused)).toMatchObject({ code: "invalidValue" });
+});
+
 test("the mock installs only what was reviewed", async () => {
   const client = await start("addons-none");
   const text = "https://good.example/manifest.json";
@@ -132,8 +148,8 @@ test("the mock asks before the first torrent, like the engine", async () => {
   expect(player()).toMatchObject({ phase: "opening", torrentNotice: null, torrent: { peers: 0 } });
   await vi.advanceTimersByTimeAsync(3000);
   expect(player()).toMatchObject({ phase: "playing", streamId: id, torrent: { peers: 3 } });
-  const { torrents } = client.state().settings;
-  await client.updateSettings({ torrents: { ...torrents, useTorrents: "off" } });
+  const { torrents, ...others } = client.state().settings;
+  await client.updateSettings({ ...others, torrents: { ...torrents, useTorrents: "off" } });
   expect(player().phase).toBe("failed");
   expect(client.state().sessions[sessionId]!.hiddenCount).toBe(2);
 });

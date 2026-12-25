@@ -153,11 +153,14 @@ impl TorrentControl for FakeTorrents {
     }
 }
 
-/// Every link works at once.
-struct Working;
+/// Every link works at once. Notes which were tested.
+#[derive(Default)]
+struct Working(Arc<Mutex<Vec<String>>>);
 #[async_trait]
 impl Prober for Working {
     async fn probe(&self, url: &Url, _: &[(String, String)]) -> Result<ProbeOk, FailReason> {
+        let name = url.path().trim_start_matches("/SECRET/");
+        self.0.lock().unwrap().push(name.to_owned());
         Ok(ProbeOk {
             ms: 50,
             resolved: url.clone(),
@@ -173,6 +176,7 @@ pub struct Rig {
     pub torrents: Arc<FakeTorrents>,
     pub player_events: mpsc::UnboundedSender<PlayerEvent>,
     pub opened: Arc<Mutex<Vec<String>>>,
+    pub tested: Arc<Mutex<Vec<String>>>,
     events: Arc<Mutex<Vec<AppEvent>>>,
 }
 
@@ -187,6 +191,8 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
     let player = Arc::new(FakePlayer::default());
     let torrents = Arc::new(FakeTorrents::default());
     let opened = Arc::new(Mutex::new(Vec::new()));
+    let prober = Working::default();
+    let tested = prober.0.clone();
     let events = Arc::new(Mutex::new(Vec::new()));
     let services = Services {
         database: Database::open(&Path::new(dir.path()).join("app.db")).unwrap(),
@@ -194,7 +200,7 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
         player: player.clone(),
         player_events: player_events_out,
         torrents: torrents.clone(),
-        prober: Arc::new(Working),
+        prober: Arc::new(prober),
         open_in_browser: Arc::new({
             let opened = opened.clone();
             move |url: &Url| opened.lock().unwrap().push(url.to_string())
@@ -217,6 +223,7 @@ pub fn rig_in(dir: Arc<TempDir>) -> Rig {
         torrents,
         player_events,
         opened,
+        tested,
         events,
     }
 }
@@ -229,6 +236,18 @@ fn public(value: &impl Serialize) {
 }
 
 impl Rig {
+    /// Changes these parts of the settings, and keeps the others.
+    pub async fn set(&self, parts: Value) -> Result<Reply, AppError> {
+        let mut settings = serde_json::to_value(self.snapshot().await.settings).unwrap();
+        for (part, values) in parts.as_object().unwrap() {
+            for (name, value) in values.as_object().unwrap() {
+                settings[part][name] = value.clone();
+            }
+        }
+        self.send(json!({"type": "updateSettings", "settings": settings}))
+            .await
+    }
+
     pub async fn send(&self, command: Value) -> Result<Reply, AppError> {
         let command: Command = serde_json::from_value(command).unwrap();
         let result = self.app.dispatch(command).await;
