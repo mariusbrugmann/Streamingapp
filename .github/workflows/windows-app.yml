@@ -99,12 +99,6 @@ jobs:
       fail-fast: false
       matrix:
         part: [app, installer]
-        # For now, to catch what happens rarely.
-        again: [1, 2, 3, 4]
-        exclude:
-          - {part: installer, again: 2}
-          - {part: installer, again: 3}
-          - {part: installer, again: 4}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -133,7 +127,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshots-${{ matrix.part }}-${{ matrix.again }}
+          name: screenshots-${{ matrix.part }}
           path: screenshots
           if-no-files-found: ignore
       # For people to try.
@@ -142,7 +136,7 @@ jobs:
       - if: always() && matrix.part == 'app'
         uses: actions/upload-artifact@v4
         with:
-          name: streamingapp-${{ matrix.again }}
+          name: streamingapp
           path: build/setup
       # Not a part of the app: see item 33 of the checklist.
       - if: always() && matrix.part == 'app'
