@@ -121,6 +121,15 @@ async fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
+/// Puts a file where the folder is. A download that still runs can write in between.
+async fn replace_with_file(folder: &Path) {
+    eventually("the folder is still written to", || {
+        let _ = std::fs::remove_dir_all(folder);
+        std::fs::write(folder, "").is_ok()
+    })
+    .await;
+}
+
 async fn get(opened: &Opened, range: Option<&str>) -> Response {
     let mut request = reqwest::Client::new().get(opened.url());
     if let Some(range) = range {
@@ -679,8 +688,9 @@ async fn opening_again_in_time_keeps_the_data() {
     let setup = soon_deleted().await;
     let opened = setup.open().await;
     bytes(&opened, "bytes=0-1048575").await;
-    drop(opened);
+    // Before closing it, because this can take longer than the data is kept.
     setup.seeder.stop().await;
+    drop(opened);
     let opened = setup.open().await;
     sleep(Duration::from_millis(1500)).await;
     assert!(bytes(&opened, "bytes=0-1048575").await == FILM[..MB]);
@@ -714,8 +724,7 @@ async fn a_disk_that_cannot_be_written_has_a_reason() {
     let mut response = get(&opened, None).await;
     within(10, response.chunk()).await.unwrap();
     // From now on nothing can be written.
-    std::fs::remove_dir_all(setup.stored().join("1")).unwrap();
-    std::fs::write(setup.stored().join("1"), "").unwrap();
+    replace_with_file(&setup.stored().join("1")).await;
     let ended = async { while let Ok(Some(_)) = response.chunk().await {} };
     within(10, ended).await;
     drop(opened);
@@ -724,8 +733,7 @@ async fn a_disk_that_cannot_be_written_has_a_reason() {
     assert!(bytes(&opened, "bytes=0-99").await == FILM[..100]);
     drop(opened);
 
-    std::fs::remove_dir_all(setup.stored()).unwrap();
-    std::fs::write(setup.stored(), "").unwrap();
+    replace_with_file(&setup.stored()).await;
     sleep(Duration::from_millis(1500)).await;
     let result = within(10, setup.engine.open(&setup.request())).await;
     assert_eq!(result.err(), Some(FailReason::DiskFault));
