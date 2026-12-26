@@ -39,7 +39,8 @@ use crate::{
 const EXIT_LIMIT: Duration = Duration::from_millis(1500);
 /// When the installer of a new version has to be written and started, too.
 const INSTALL_LIMIT: Duration = Duration::from_secs(60);
-/// For telling addons that playing has stopped. The window is already gone then.
+/// For telling addons that playing has stopped, and for deleting what torrents stored. The window
+/// is already gone then. Stopping the player comes on top, and takes about half a second.
 const LAST_WORDS: Duration = Duration::from_millis(700);
 /// Enough for the page to draw after it has asked for its first data.
 const DRAWING: Duration = Duration::from_millis(100);

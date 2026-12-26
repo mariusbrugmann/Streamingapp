@@ -2,7 +2,10 @@
 
 mod common;
 
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 use common::{Addon, HASH, Rig, play::*, rig, rig_in};
 use media_app::api::{
@@ -259,6 +262,17 @@ async fn finishing_shuts_torrents_down() {
         calls(&r)[calls(&r).len() - 2..],
         ["shut down", "delete all"]
     );
+}
+
+/// After it, the player still needs time to stop, and all of that has to be over soon.
+#[tokio::test]
+async fn finishing_does_not_wait_longer_for_a_slow_disk() {
+    let r = rig();
+    r.torrents.disk_hangs.store(true, Ordering::SeqCst);
+    let began = Instant::now();
+    r.app.finish(Duration::from_millis(300)).await;
+    let took = began.elapsed().as_millis();
+    assert!((300..450).contains(&took), "{took}");
 }
 
 #[tokio::test]

@@ -122,9 +122,6 @@ pub trait TorrentControl: TorrentSource {
     async fn delete_all(&self);
 }
 
-/// Closing must not take long. The next start deletes the rest.
-const DELETE_FOR: Duration = Duration::from_secs(1);
-
 type Emit = Arc<dyn Fn(AppEvent) + Send + Sync>;
 
 /// Dropping it stops the player.
@@ -295,14 +292,14 @@ impl App {
         })
     }
 
-    /// Ends torrent traffic, saves the position and lets the last events out. To be called
-    /// before closing.
+    /// Ends torrent traffic, saves the position, deletes what torrents stored and lets the last
+    /// events out. To be called before closing. Takes no longer than `limit`.
     pub async fn finish(&self, limit: Duration) {
         self.updater.close();
         self.torrents.shut_down();
         self.sessions.save();
         // The next start deletes what is left.
-        let deleting = timeout(DELETE_FOR, self.torrents.delete_all());
+        let deleting = timeout(limit, self.torrents.delete_all());
         let _ = tokio::join!(deleting, self.activity.finish(limit));
     }
 

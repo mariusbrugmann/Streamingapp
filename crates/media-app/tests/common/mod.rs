@@ -116,6 +116,8 @@ pub struct FakeTorrents {
     pub calls: Mutex<Vec<String>>,
     pub routes: Mutex<Vec<TorrentRoute>>,
     pub proxy_fails: AtomicBool,
+    /// Deleting never ends.
+    pub disk_hangs: AtomicBool,
     pub status: watch::Sender<TorrentStatus>,
 }
 
@@ -189,6 +191,9 @@ impl TorrentControl for FakeTorrents {
     }
     async fn delete_all(&self) {
         self.calls.lock().unwrap().push("delete all".into());
+        if self.disk_hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
     }
 }
 
