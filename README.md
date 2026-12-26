@@ -17,7 +17,7 @@ A media player for Windows that finds films and series through addons you choose
 
 ## Install
 
-**No version has been released yet.** The first one will be under [Releases](https://github.com/mariusbrugmann/Streamingapp/releases).
+The newest version is under [Releases](https://github.com/mariusbrugmann/Streamingapp/releases/latest).
 
 1. Download the file that ends in `-setup.exe`. It needs a 64-bit Windows 10 or 11.
 2. Run it. It needs no administrator.

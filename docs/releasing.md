@@ -23,7 +23,9 @@ Do this before the first release, and do not change the key afterwards.
 
 On GitHub, open **Settings**, **Advanced Security**, and turn on **Private vulnerability reporting**. `SECURITY.md` sends people there.
 
-With the first release, also delete the sentence in `README.md` that says there is none yet.
+## The name
+
+The first release goes out as Streamingapp. The name people see can change later, but `identifier` in `tauri.conf.json` must stay as it is: it decides where the app keeps its data. A new `productName` also moves the installation, so test an update from the version before it.
 
 ## Each release
 

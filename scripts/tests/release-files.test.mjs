@@ -77,20 +77,19 @@ test("refuses a signature that installed apps would refuse", () => {
   expect(() => make("1.2.3")).toThrow(refused);
 });
 
-test("a release needs a name, a key, notes and the right tag", () => {
+test("a release needs a key, notes and the right tag", () => {
   const config = "apps/desktop/src-tauri/tauri.conf.json";
   const root = join(import.meta.dirname, "../..");
   for (const file of ["Cargo.toml", config]) cpSync(join(root, file), join(folder, file));
   const version = /\nversion = "([^"]+)"/.exec(readFileSync(join(root, "Cargo.toml"), "utf8"))[1];
   const ready = JSON.parse(readFileSync(join(root, config), "utf8"));
-  const write = (name, pubkey) => {
-    ready.productName = name;
+  const write = (pubkey) => {
     ready.plugins.updater.pubkey = pubkey;
     writeFileSync(join(folder, config), JSON.stringify(ready));
   };
-  write("Streamingapp", "REPLACE-WITH-THE-PUBLIC-KEY");
-  expect(obstacles(folder, "v99.0.0")).toHaveLength(4);
-  write("Example", "dW50cnVzdGVk");
+  write("REPLACE-WITH-THE-PUBLIC-KEY");
+  expect(obstacles(folder, "v99.0.0")).toHaveLength(3);
+  write("dW50cnVzdGVk");
   expect(obstacles(folder, `v${version}`)).toEqual([`docs/releases/${version}.md is missing.`]);
   mkdirSync(join(folder, "docs/releases"), { recursive: true });
   writeFileSync(join(folder, `docs/releases/${version}.md`), "First.");

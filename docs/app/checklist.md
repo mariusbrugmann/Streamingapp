@@ -52,7 +52,7 @@ Search, tests and updates:
 - [ ] 36. Play a title that has both a link and a torrent, and turn off your internet connection for a minute. The app says what happens, and once you are back online it goes on from the same place, from the same or another source.
 - [ ] 37. If you have a SOCKS5 proxy, set it up under **Settings**, **Torrents**. It says **It works**, and a torrent plays. With a wrong port, torrents do not play at all.
 - [ ] 38. Stop a torrent and wait ten seconds. The folder `%LOCALAPPDATA%\io.github.mariusbrugmann.streamingapp\cache\torrents` holds no large files.
-- [ ] 39. **Settings**, **Updates** shows the versions of the app, the player and the torrent engine. Until there is a first release with an update key, it says that this copy cannot update itself.
+- [ ] 39. **Settings**, **Updates** shows the versions of the app, the player and the torrent engine. **Check for updates** says that this is the newest version, or that no release was found while there is none.
 - [ ] 40. Once there are two releases: the older one offers the newer, downloads it while a film plays, and installs only after **Restart and install**. Your place in the film is kept.
 
 Comparing with Stremio (from the folder `start-compare`, on the same PC and connection):
