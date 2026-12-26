@@ -1,7 +1,7 @@
 // Starts the real app on Windows and works it the way a person would. For the smoke tests.
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
@@ -81,6 +81,7 @@ export class Driver {
     this.path = path;
     this.out = out;
     this.trace = join(out, "trace.txt");
+    this.playerLog = join(out, "trace.mpv.log");
     mkdirSync(out, { recursive: true });
   }
 
@@ -159,13 +160,25 @@ export class Driver {
     const ended = await Promise.race([child.ended.then(() => true), sleep(5000, false)]);
     if (!ended) {
       this.look("stuck");
+      this.keepLogs("stuck");
       throw new Error("The app did not close");
     }
-    console.log(`closed ${Date.now() - asked} ms after asking (${asked - started} ms to ask)`);
-    expect(Date.now() - asked).toBeLessThan(2000);
+    const took = Date.now() - asked;
+    const closing = readFileSync(this.trace, "utf8").trim().split("\n");
+    console.log(`closed ${took} ms after asking (${asked - started} ms to ask): `
+      + closing.slice(closing.findIndex((line) => line.endsWith("close requested"))).join(", "));
+    if (took > 400) this.keepLogs(`closing-${took}`);
+    expect(took).toBeLessThan(2000);
     expect(this.running()).toBe(0);
     expect(readFileSync(this.trace, "utf8")).not.toContain("took too long");
     await this.browser.close();
+  }
+
+  /** For looking at later. The next start writes over them. */
+  keepLogs(name) {
+    for (const path of [this.trace, this.playerLog]) {
+      if (existsSync(path)) copyFileSync(path, join(this.out, `${name}-${basename(path)}`));
+    }
   }
 
   /** With `goOn`, the steps after it do not depend on this one. */
@@ -182,6 +195,7 @@ export class Driver {
       if (!goOn) throw error;
       console.log(error);
       this.failures++;
+      this.keepLogs(`failed-${this.failures}`);
       this.look(`failed-${this.failures}`);
       this.kill();
       await this.child?.ended;

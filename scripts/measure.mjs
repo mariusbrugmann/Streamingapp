@@ -66,6 +66,7 @@ async function start(page, addon, n) {
   await button(page, "Play").click();
   await picture(page);
   const { loadSentMs, firstFrameMs } = await timing(page);
+  if (firstFrameMs > 1500) console.log(`film ${n} took ${firstFrameMs} ms at ${new Date().toISOString()}`);
   await page.keyboard.press("Escape");
   return { shown, handed: loadSentMs, picture: firstFrameMs };
 }

@@ -23,8 +23,8 @@ use crate::{
     Emit,
     addons::Addons,
     api::{
-        AppError, AppEvent, CatalogRow, ErrorCode, LoadStatus, Meta, MetaLink, MetaPreview,
-        Reply, Trailer, Video,
+        AppError, AppEvent, CatalogRow, ErrorCode, LoadStatus, Meta, MetaLink, MetaPreview, Reply,
+        Trailer, Video,
     },
     links,
     lists::{self, Lists},

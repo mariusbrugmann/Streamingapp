@@ -3,6 +3,7 @@
 use std::{
     fs::{self, OpenOptions},
     io::Write,
+    path::PathBuf,
     sync::{
         Arc, LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -55,6 +56,19 @@ fn trace(stage: &str) {
         // Only the test reads this.
         let _ = writeln!(file, "{elapsed} ms: {stage}");
     }
+}
+
+/// Beside the trace, what mpv says, for finding out why something took long.
+fn player_log() -> Vec<(String, String)> {
+    let Some(path) = std::env::var_os("STREAMINGAPP_TRACE") else {
+        return Vec::new();
+    };
+    let path = PathBuf::from(path).with_extension("mpv.log");
+    let option = |name: &str, value: String| (name.to_owned(), value);
+    vec![
+        option("log-file", path.display().to_string()),
+        option("msg-level", "all=v".to_owned()),
+    ]
 }
 
 struct Shell {
@@ -161,7 +175,7 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
     let config = PlayerConfig {
         // Windows handles fit in 32 bits, and mpv refuses negative values.
         window_handle: Some(i64::from(main as u32)),
-        ..PlayerConfig::default()
+        extra_options: player_log(),
     };
     let (events, player_events) = mpsc::unbounded_channel();
     let player = MpvPlayer::new(config, move |event| {
@@ -276,13 +290,16 @@ fn close(handle: AppHandle) {
             // First of all the sound. A command still at work can hold on to the app.
             tauri::async_runtime::block_on(async {
                 let _ = app.dispatch(Command::Stop).await;
+                trace("stopped");
                 app.finish(LAST_WORDS).await;
+                trace("finished");
             });
             drop(app);
             // The app lets go of the player a moment later, from its own tasks.
             while Arc::strong_count(&player) > 1 {
                 thread::sleep(Duration::from_millis(5));
             }
+            trace("app gone");
             drop(player);
             trace("player destroyed");
             if installs {
