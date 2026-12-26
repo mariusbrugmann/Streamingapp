@@ -75,7 +75,6 @@ export function obstacles(root, tag) {
       && `docs/releases/${version}.md is missing.`,
     config.plugins.updater.pubkey.startsWith("REPLACE")
       && "The public key for updates is missing: see docs/releasing.md.",
-    config.productName === "Streamingapp" && "The app still has its working title.",
   ].filter(Boolean);
 }
 
