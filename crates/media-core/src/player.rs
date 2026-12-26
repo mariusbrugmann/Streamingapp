@@ -161,6 +161,11 @@ pub enum PlayerEvent {
         load_id: u64,
         tracks: Vec<Track>,
     },
+    /// In the order of the file.
+    Chapters {
+        load_id: u64,
+        chapters: Vec<Chapter>,
+    },
     Volume {
         percent: u8,
     },
@@ -177,6 +182,14 @@ pub enum PlayerEvent {
         load_id: u64,
         reason: FailReason,
     },
+}
+
+/// A part of the video, from here to the next one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Chapter {
+    /// Empty if the file gives it none.
+    pub title: String,
+    pub seconds: f64,
 }
 
 /// A SOCKS5 server that all torrent traffic goes through.

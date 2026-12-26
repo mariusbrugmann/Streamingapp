@@ -11,7 +11,7 @@ use media_core::{
     library::Library,
     model::{Meta, StreamSource, Video},
     playback::{
-        Engine, OpenTitle, PlaybackPhase, PlaybackSnapshot, TitleOpener, TorrentUse,
+        Autoplay, Engine, OpenTitle, PlaybackPhase, PlaybackSnapshot, TitleOpener, TorrentUse,
         TrackPreference,
         choose::{first_video, previous_video, video_label},
     },
@@ -208,6 +208,7 @@ impl Titles {
         let previous = previous.map(|video| NextEpisode {
             video_id: video.id.clone(),
             label: clean(&video_label(video), 300),
+            offered: false,
             starts_in_ms: None,
         });
         (Some(entry.show.describe(&entry.video_id)), previous)
@@ -634,7 +635,13 @@ impl Sessions {
         self.engine
             .prefer(list(&languages.audio), subtitles.clone());
         self.subtitles.prefer(subtitles);
-        self.engine.set_autoplay(now.playback.autoplay_next);
+        self.engine.set_autoplay(
+            match (now.playback.autoplay_next, now.playback.next_during_credits) {
+                (false, _) => Autoplay::Never,
+                (true, false) => Autoplay::AtTheEnd,
+                (true, true) => Autoplay::DuringCredits,
+            },
+        );
         // Setting these again could disturb the picture.
         let decoding = |settings: &Settings| settings.playback.hardware_decoding;
         if before.map(decoding) != Some(decoding(now)) {

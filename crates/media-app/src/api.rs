@@ -805,6 +805,8 @@ pub struct PlaybackSettings {
     pub quality: Quality,
     /// Whether the next episode starts by itself.
     pub autoplay_next: bool,
+    /// Whether it does so during the credits. Otherwise only at the very end.
+    pub next_during_credits: bool,
     /// Whether the best link of an open title is tested before Play is pressed.
     pub test_links: bool,
     /// Whether the graphics card may decode video.
@@ -816,6 +818,7 @@ impl Default for PlaybackSettings {
         PlaybackSettings {
             quality: Quality(ranking::Quality::Auto),
             autoplay_next: true,
+            next_during_credits: true,
             test_links: true,
             hardware_decoding: true,
         }
@@ -1429,6 +1432,8 @@ impl From<&choose::QualityOption> for QualityOption {
 pub struct NextEpisode {
     pub video_id: String,
     pub label: String,
+    /// Whether the credits run, so that it is worth offering over the picture.
+    pub offered: bool,
     /// Set while the countdown runs.
     pub starts_in_ms: Option<u64>,
 }
@@ -1438,6 +1443,7 @@ impl From<&playback::NextEpisode> for NextEpisode {
         NextEpisode {
             video_id: next.video_id.clone(),
             label: crate::text::clean(&next.label, 300),
+            offered: next.offered,
             starts_in_ms: next.starts_in_ms,
         }
     }

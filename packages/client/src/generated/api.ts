@@ -235,6 +235,10 @@ export type MissingItem = { addonId: string, name: string, };
 
 export type NextEpisode = { videoId: string, label: string, 
 /**
+ * Whether the credits run, so that it is worth offering over the picture.
+ */
+offered: boolean, 
+/**
  * Set while the countdown runs.
  */
 startsInMs: number | null, };
@@ -257,6 +261,10 @@ quality: Quality,
  * Whether the next episode starts by itself.
  */
 autoplayNext: boolean, 
+/**
+ * Whether it does so during the credits. Otherwise only at the very end.
+ */
+nextDuringCredits: boolean, 
 /**
  * Whether the best link of an open title is tested before Play is pressed.
  */

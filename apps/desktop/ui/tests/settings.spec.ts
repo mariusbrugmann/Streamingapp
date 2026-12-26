@@ -16,11 +16,16 @@ test("every control shows what is saved and saves the whole settings once", asyn
   const playback = section(page, "Playback");
   await expect(playback.getByLabel("Usual quality")).toHaveValue("1080");
   await expect(playback.getByLabel("Play the next episode")).not.toBeChecked();
+  // It means nothing while the next episode never starts by itself.
+  await expect(playback.getByLabel("during the credits")).toHaveCount(0);
   await expect(playback.getByLabel("Test links")).toBeChecked();
   await expect(playback.getByLabel("Use the graphics card")).toBeChecked();
   await accessible(page);
   const before = {
-    playback: { quality: 1080, autoplayNext: false, testLinks: true, hardwareDecoding: true },
+    playback: {
+      quality: 1080, autoplayNext: false, nextDuringCredits: true, testLinks: true,
+      hardwareDecoding: true,
+    },
     languages: { audio: ["jpn", "eng"], showSubtitles: true, subtitles: ["eng", "deu", "fra"] },
     subtitleStyle: { yellow: true, boxed: false },
     torrents: { useTorrents: "ask", uploadLimitKb: 1000, diskLimitGb: 10 },
@@ -31,6 +36,8 @@ test("every control shows what is saved and saves the whole settings once", asyn
       (s) => (s.playback.quality = 720)],
     [() => playback.getByLabel("Play the next episode").check(),
       (s) => (s.playback.autoplayNext = true)],
+    [() => playback.getByLabel("during the credits").uncheck(),
+      (s) => (s.playback.nextDuringCredits = false)],
     [() => playback.getByLabel("Test links").uncheck(), (s) => (s.playback.testLinks = false)],
     [() => playback.getByLabel("Use the graphics card").uncheck(),
       (s) => (s.playback.hardwareDecoding = false)],
@@ -61,7 +68,8 @@ test("changes made at once are all kept", async ({ page }) => {
     }
   });
   await expect.poll(async () => (await saves(page)).at(-1)?.playback).toEqual({
-    quality: 1080, autoplayNext: true, testLinks: false, hardwareDecoding: false,
+    quality: 1080, autoplayNext: true, nextDuringCredits: true, testLinks: false,
+    hardwareDecoding: false,
   });
 });
 

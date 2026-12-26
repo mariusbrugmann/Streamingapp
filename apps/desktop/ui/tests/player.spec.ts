@@ -27,6 +27,7 @@ const states: Partial<Record<ScenarioName, Shown>> = {
   },
   "player-subtitles": { text: "S1 E1 · The Long Table", action: /^Subtitles/ },
   "player-next-soon": { text: [/Next episode in \d s/, next], action: "Play now" },
+  "player-next-offered": { text: ["Next episode", next], action: "Watch credits" },
   "player-ended": { text: "The end", action: "Back to the title" },
   "player-ended-next": { text: ["The end", next], action: "Play next episode" },
 };
@@ -220,8 +221,10 @@ test("menus work with the keyboard", async ({ page }) => {
 
 test("countdown can be cancelled or skipped", async ({ page }) => {
   await open(page, "player-next-soon");
-  await control(page, "Stay here").click();
-  await expect(page.getByText(/Next episode in/)).toHaveCount(0);
+  // The film goes on, so its keys must keep working.
+  await expect(control(page, "Play now")).not.toBeFocused();
+  await control(page, "Watch credits").click();
+  await expect(page.getByText(/Next episode/)).toHaveCount(0);
   await open(page, "home", "/");
   await open(page, "player-next-soon");
   await control(page, "Play now").click();

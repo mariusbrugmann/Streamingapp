@@ -194,6 +194,23 @@ fn tracks(events: &Events, wanted: impl Fn(&[Track]) -> bool) -> Vec<Track> {
     }
 }
 
+#[test]
+fn reports_chapters() {
+    let server = Server::start();
+    let (player, rx) = player();
+    player.load(&request(&server.url("/chapters.mkv"))).unwrap();
+    let has_some = |e: &PlayerEvent| matches!(e, PlayerEvent::Chapters { chapters, .. } if !chapters.is_empty());
+    let seen = rx.wait_for(has_some);
+    let Some(PlayerEvent::Chapters { chapters, .. }) = seen.last() else {
+        unreachable!("wait_for ends with the wanted event");
+    };
+    let about: Vec<_> = chapters
+        .iter()
+        .map(|c| (c.title.as_str(), c.seconds))
+        .collect();
+    assert_eq!(about, [("Story", 0.0), ("Credits", 2.0)]);
+}
+
 fn selected(tracks: &[Track], kind: TrackKind) -> Option<i64> {
     tracks
         .iter()

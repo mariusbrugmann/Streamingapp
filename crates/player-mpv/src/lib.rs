@@ -19,8 +19,8 @@ use std::{
 use libmpv2::{Format, Mpv};
 use libmpv2_sys as sys;
 use media_core::player::{
-    FailReason, LoadRequest, Player, PlayerError, PlayerEvent, SubtitleFile, SubtitleStyle, Track,
-    TrackKind,
+    Chapter, FailReason, LoadRequest, Player, PlayerError, PlayerEvent, SubtitleFile,
+    SubtitleStyle, Track, TrackKind,
 };
 use serde_json::Value;
 
@@ -124,6 +124,7 @@ impl MpvPlayer {
             ("speed", Format::Double),
             // As text, mpv writes this list as JSON.
             ("track-list", Format::String),
+            ("chapter-list", Format::String),
         ] {
             mpv.observe_property(name, format, 0).map_err(mpv_error)?;
         }
@@ -603,13 +604,32 @@ fn property_event(property: &sys::mpv_event_property, current: Option<u64>) -> O
         }
         sys::mpv_format_MPV_FORMAT_STRING => {
             let text = unsafe { CStr::from_ptr(*property.data.cast::<*const c_char>()) };
-            current.map(|load_id| PlayerEvent::Tracks {
-                load_id,
-                tracks: read_tracks(&text.to_string_lossy()),
+            let text = text.to_string_lossy();
+            current.map(|load_id| match name.to_bytes() {
+                b"chapter-list" => PlayerEvent::Chapters {
+                    load_id,
+                    chapters: read_chapters(&text),
+                },
+                _ => PlayerEvent::Tracks {
+                    load_id,
+                    tracks: read_tracks(&text),
+                },
             })
         }
         _ => None,
     }
+}
+
+fn read_chapters(json: &str) -> Vec<Chapter> {
+    let list: Vec<Value> = serde_json::from_str(json).unwrap_or_default();
+    list.iter()
+        .filter_map(|chapter| {
+            Some(Chapter {
+                title: chapter["title"].as_str().unwrap_or_default().to_owned(),
+                seconds: chapter["time"].as_f64()?,
+            })
+        })
+        .collect()
 }
 
 fn read_tracks(json: &str) -> Vec<Track> {

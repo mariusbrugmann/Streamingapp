@@ -95,6 +95,15 @@ function Playback() {
         on={playback.autoplayNext}
         change={(autoplayNext) => change({ autoplayNext })}
       />
+      {playback.autoplayNext && (
+        <Switch
+          label="Start it during the credits"
+          on={playback.nextDuringCredits}
+          change={(nextDuringCredits) => change({ nextDuringCredits })}
+        >
+          You have 10 seconds to stay. When off, it starts after the very end.
+        </Switch>
+      )}
       <Switch
         label="Test links and torrents before playing"
         on={playback.testLinks}

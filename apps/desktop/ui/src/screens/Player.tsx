@@ -198,10 +198,13 @@ function Middle({ heading, children }: { heading: string; children: ReactNode })
 
 function Countdown({ player: { next } }: { player: PlayerSnapshot }) {
   const client = useClient();
-  if (next?.startsInMs == null) return null;
+  if (!next || (next.startsInMs === null && !next.offered)) return null;
   return (
     <section className="countdown" aria-label="Next episode">
-      <h2>Next episode in {Math.ceil(next.startsInMs / 1000)} s</h2>
+      <h2>
+        {next.startsInMs === null ? "Next episode"
+          : `Next episode in ${Math.ceil(next.startsInMs / 1000)} s`}
+      </h2>
       <p>{next.label}</p>
       <div className="actions">
         <button
@@ -211,7 +214,9 @@ function Countdown({ player: { next } }: { player: PlayerSnapshot }) {
         >
           Play now
         </button>
-        <button type="button" onClick={() => void attempt(client.cancelNext())}>Stay here</button>
+        <button type="button" onClick={() => void attempt(client.cancelNext())}>
+          {next.offered ? "Watch credits" : "Stay here"}
+        </button>
       </div>
     </section>
   );
