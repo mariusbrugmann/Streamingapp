@@ -137,6 +137,12 @@ export async function comparisonAgrees(page, program, out) {
     }
     compare.stdin.write("\n\n");
     await new Promise((done) => compare.once("exit", done));
+    const outside = said.filter((line) => / of 30: /.test(line)).map((line) => Number(/: (\d+)/.exec(line)?.[1]));
+    outside.forEach((ms, n) => {
+      if (ms > 1000) {
+        console.log(`film ${n + 1}: seen after ${ms}, app ${own[n]}, click late ${late[n]}, let through ${opened[n]}, drawn ${drew[n]}`);
+      }
+    });
     console.log(`the app says: ${own.join(" ")}`);
     const text = readFileSync(join(program, "../comparison.txt"), "utf8");
     console.log(text);
@@ -152,6 +158,10 @@ export async function comparisonAgrees(page, program, out) {
     expect(seen - within(own, 50)).toBeLessThan(300);
   } catch (error) {
     console.log(said.join("\n"));
+    const player = readFileSync(join(out, "trace.mpv.log"), "utf8").split("\n")
+      .filter((line) => !/libplacebo|\]\[t\]/.test(line));
+    const last = player.findLastIndex((line) => line.includes("Run command: loadfile"));
+    console.log(player.slice(Math.max(0, last - 60), last + 200).map((line) => `MPV ${line.slice(0, 200)}`).join("\n"));
     const seen = await page.evaluate(() => window.playTimes).catch(() => null);
     const start = await timing(page).catch(() => null);
     console.log(`the last start: ${JSON.stringify({ seen, start, clicked: clicks.at(-1) })}`);
