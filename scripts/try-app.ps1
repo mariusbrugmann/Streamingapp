@@ -4,9 +4,14 @@
 param([Parameter(Mandatory)] [string] $Build, [Parameter(Mandatory)] [ValidateSet('installer', 'app', 'real-torrent')] [string] $Part)
 $ErrorActionPreference = 'Stop'
 
-if ($Part -ne 'real-torrent' -and -not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-    choco install ffmpeg -y --no-progress | Out-Null
+# Its download can hang, and Chocolatey itself waits 45 minutes for it.
+for ($try = 1; $Part -ne 'real-torrent' -and -not (Get-Command ffmpeg -ErrorAction SilentlyContinue); $try++) {
+    if ($try -gt 3) { throw 'ffmpeg could not be installed' }
+    Write-Output "Installing ffmpeg, attempt $try, $(Get-Date -Format T)"
+    $installing = Start-Process choco 'install ffmpeg -y --no-progress --force --limit-output' -NoNewWindow -PassThru
+    if (-not $installing.WaitForExit(180000)) { taskkill /F /T /PID $installing.Id }
 }
+Write-Output "Starting the test, $(Get-Date -Format T)"
 # Run as an administrator, as here, the web view ignores the variable the tests set.
 foreach ($root in 'HKLM:', 'HKCU:') {
     $key = "$root\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
