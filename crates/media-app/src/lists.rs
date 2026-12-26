@@ -143,8 +143,14 @@ impl Lists {
 
     /// What a list says about a title, and the addon it is from.
     pub fn find(&self, kind: &str, id: &str) -> Option<(String, model::MetaPreview)> {
-        let enabled = self.addons.enabled().ok()?;
-        self.index.find(kind, id, &ids(&enabled)).ok()?
+        self.finder()(kind, id)
+    }
+
+    /// The same for many titles, asking only once which addons there are.
+    pub fn finder(&self) -> impl Fn(&str, &str) -> Option<(String, model::MetaPreview)> {
+        let enabled = self.addons.enabled().unwrap_or_default();
+        let ids = ids(&enabled);
+        move |kind, id| self.index.find(kind, id, &ids).ok()?
     }
 
     pub fn now(&self) -> u64 {

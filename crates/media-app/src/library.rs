@@ -14,7 +14,7 @@ use crate::{
     Emit,
     activity::{Activity, LibraryAction},
     api::{AppError, AppEvent, LibraryItem, Reply, TitleState, WatchItem, WatchState},
-    browse::{Browser, preview},
+    browse::{Browser, Picture, preview},
     era::Era,
     recorder::now_ms,
     text::clean,
@@ -74,8 +74,9 @@ impl Shelf {
             .collect();
         next.sort_by_key(|(_, next)| std::cmp::Reverse(next.at));
         next.truncate(MOST_TO_CONTINUE);
+        let pictures = self.browser.list_pictures();
         let next = next.into_iter().map(|(title, next)| WatchItem {
-            meta: self.describe(title),
+            meta: describe(title, &pictures),
             video_id: next.video_id,
             label: next.label.map(|label| clean(&label, 300)),
             watch: next.watch.as_ref().map(state),
@@ -83,7 +84,7 @@ impl Shelf {
         let continue_watching = next.collect();
         let library = titles
             .into_iter()
-            .filter_map(|title| self.item(title, &today));
+            .filter_map(|title| item(title, &today, &pictures));
         Ok((library.collect(), continue_watching))
     }
 
@@ -221,59 +222,6 @@ impl Shelf {
         Ok(())
     }
 
-    /// `None` for titles that are only watched, not in the library.
-    fn item(&self, mut title: SavedTitle, today: &str) -> Option<LibraryItem> {
-        let added_at = title.added_at?;
-        // Only matters for what to continue.
-        title.hidden_at = None;
-        let progress = progress(&title, today);
-        let videos = &title.info.videos;
-        let (next_video_id, next_label, watch) = match up_next(&title, today) {
-            Some(next) => (Some(next.video_id), next.label, next.watch),
-            None if title.watch.is_empty() => {
-                let first = video_to_open(videos, &[], today);
-                let label = first.filter(|_| videos.len() > 1).map(video_label);
-                let id = first.map_or(&title.info.id, |video| &video.id);
-                (Some(id.clone()), label, None)
-            }
-            None => (None, None, None),
-        };
-        Some(LibraryItem {
-            meta: self.describe(&title),
-            added_at,
-            watched_at: title.watch.iter().map(|w| w.updated_at).max(),
-            progress: progress.into(),
-            next_video_id,
-            next_label: next_label.map(|label| clean(&label, 300)),
-            watch: watch.as_ref().map(state),
-        })
-    }
-
-    /// With the picture from a list, in case it has none or that one is gone.
-    fn describe(&self, title: &SavedTitle) -> crate::api::MetaPreview {
-        let info = &title.info;
-        let mut shown = preview(&MetaPreview {
-            id: info.id.clone(),
-            kind: info.kind.clone(),
-            name: info.name.clone(),
-            poster: info.poster.clone(),
-            poster_shape: info.poster_shape,
-            release_info: info.release_info.clone(),
-            imdb_rating: None,
-            genres: Vec::new(),
-            description: None,
-        });
-        if let Some((poster, shape)) = self.browser.list_picture(&info.kind, &info.id) {
-            if shown.poster.is_none() {
-                shown.poster = Some(poster);
-                shown.poster_shape = shape.into();
-            } else if shown.poster.as_ref() != Some(&poster) {
-                shown.other_poster = Some(poster);
-            }
-        }
-        shown
-    }
-
     /// What to save about a title that is not saved yet.
     async fn unknown(
         &self,
@@ -288,6 +236,66 @@ impl Shelf {
         let meta = details.as_ref().map(|details| &*details.meta);
         Ok(Some(title_info(kind, id, name, meta)))
     }
+}
+
+/// `None` for titles that are only watched, not in the library.
+fn item(
+    mut title: SavedTitle,
+    today: &str,
+    pictures: impl Fn(&str, &str) -> Option<Picture>,
+) -> Option<LibraryItem> {
+    let added_at = title.added_at?;
+    // Only matters for what to continue.
+    title.hidden_at = None;
+    let progress = progress(&title, today);
+    let videos = &title.info.videos;
+    let (next_video_id, next_label, watch) = match up_next(&title, today) {
+        Some(next) => (Some(next.video_id), next.label, next.watch),
+        None if title.watch.is_empty() => {
+            let first = video_to_open(videos, &[], today);
+            let label = first.filter(|_| videos.len() > 1).map(video_label);
+            let id = first.map_or(&title.info.id, |video| &video.id);
+            (Some(id.clone()), label, None)
+        }
+        None => (None, None, None),
+    };
+    Some(LibraryItem {
+        meta: describe(&title, pictures),
+        added_at,
+        watched_at: title.watch.iter().map(|w| w.updated_at).max(),
+        progress: progress.into(),
+        next_video_id,
+        next_label: next_label.map(|label| clean(&label, 300)),
+        watch: watch.as_ref().map(state),
+    })
+}
+
+/// With the picture from a list, in case it has none or that one is gone.
+fn describe(
+    title: &SavedTitle,
+    pictures: impl Fn(&str, &str) -> Option<Picture>,
+) -> crate::api::MetaPreview {
+    let info = &title.info;
+    let mut shown = preview(&MetaPreview {
+        id: info.id.clone(),
+        kind: info.kind.clone(),
+        name: info.name.clone(),
+        poster: info.poster.clone(),
+        poster_shape: info.poster_shape,
+        release_info: info.release_info.clone(),
+        imdb_rating: None,
+        genres: Vec::new(),
+        description: None,
+    });
+    if let Some((poster, shape)) = pictures(&info.kind, &info.id) {
+        if shown.poster.is_none() {
+            shown.poster = Some(poster);
+            shown.poster_shape = shape.into();
+        } else if shown.poster.as_ref() != Some(&poster) {
+            shown.other_poster = Some(poster);
+        }
+    }
+    shown
 }
 
 fn state(state: &library::WatchState) -> WatchState {

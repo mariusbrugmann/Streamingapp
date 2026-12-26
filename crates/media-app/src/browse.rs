@@ -246,9 +246,10 @@ impl Browser {
         }
     }
 
-    /// The picture that a list has for this title.
-    pub fn list_picture(&self, kind: &str, id: &str) -> Option<Picture> {
-        self.fetcher.list_picture(kind, id)
+    /// Finds the picture that a list has for a title.
+    pub fn list_pictures(&self) -> impl Fn(&str, &str) -> Option<Picture> {
+        let find = self.fetcher.lists.finder();
+        move |kind, id| picture(find(kind, id)?.1)
     }
 
     /// Another profile may have other addons to ask about it.
@@ -422,7 +423,7 @@ impl Source {
 
 type Key = (String, Request);
 /// Its address and shape.
-type Picture = (String, model::PosterShape);
+pub type Picture = (String, model::PosterShape);
 
 /// Asks addons for catalogs and details and remembers the answers.
 struct Fetcher {
@@ -487,13 +488,10 @@ impl Fetcher {
         Ok(body)
     }
 
-    fn list_picture(&self, kind: &str, id: &str) -> Option<Picture> {
-        picture(self.lists.find(kind, id)?.1)
-    }
-
     /// The picture under which an open title was shown before.
     fn picture(&self, kind: &str, id: &str) -> Option<Picture> {
-        self.list_picture(kind, id).or_else(|| {
+        let listed = self.lists.find(kind, id);
+        listed.and_then(|(_, item)| picture(item)).or_else(|| {
             let kept = lock(&self.kept);
             let shown = kept.iter().filter(|((_, r), _)| r.resource == "catalog");
             shown
