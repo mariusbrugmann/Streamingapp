@@ -716,14 +716,19 @@ try {
     await close();
   }, { goOn: true });
 
-  await step("says which parts it has, and that this copy cannot update", async () => {
+  await step("says which parts it has, and asks GitHub for updates", async () => {
     page = await launch();
     await settingsPage(page);
     const updates = page.getByRole("region", { name: "Updates" });
-    await ready(updates.getByRole("status")).toHaveText("This copy of the app cannot update itself.");
+    // It looks by itself at the start. When that found nothing, the button has the other name.
+    const check = button(updates, /^(Check for updates|Try again)$/);
+    await ready(check).toBeEnabled();
+    await check.click();
+    // GitHub answers what is true that day. The installer test tries every step of an update.
+    await ready(updates.getByRole("status")).toHaveText(
+      /^(This is the newest version\.|No release was found\.|Version \S+ is available)/);
     await ready(updates.getByText("9.1.0", { exact: true })).toBeVisible();
     await ready(updates.getByText(/^mpv/)).toBeVisible();
-    await expect(updates.getByRole("button")).toHaveCount(0);
     await updates.scrollIntoViewIfNeeded();
     look("updates");
     await close();
