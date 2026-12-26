@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 use crate::{
-    database::Database,
+    database::{Database, Held},
     input::{AddonInput, AddonUrl, Snippet},
     manifest::Manifest,
     ranking::Filters,
@@ -452,8 +452,7 @@ impl Registry {
         Ok(addons)
     }
 
-    #[track_caller]
-    fn db(&self) -> crate::database::Held<'_> {
+    fn db(&self) -> Held<'_> {
         self.db.lock()
     }
 

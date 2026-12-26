@@ -81,7 +81,6 @@ export class Driver {
     this.path = path;
     this.out = out;
     this.trace = join(out, "trace.txt");
-    this.playerLog = join(out, "trace.mpv.log");
     mkdirSync(out, { recursive: true });
   }
 
@@ -160,25 +159,22 @@ export class Driver {
     const ended = await Promise.race([child.ended.then(() => true), sleep(5000, false)]);
     if (!ended) {
       this.look("stuck");
-      this.keepLogs("stuck");
+      this.printTrace();
       throw new Error("The app did not close");
     }
     const took = Date.now() - asked;
     const closing = readFileSync(this.trace, "utf8").trim().split("\n");
     console.log(`closed ${took} ms after asking (${asked - started} ms to ask): `
       + closing.slice(closing.findIndex((line) => line.endsWith("close requested"))).join(", "));
-    if (took > 400) this.keepLogs(`closing-${took}`);
     expect(took).toBeLessThan(2000);
     expect(this.running()).toBe(0);
     expect(readFileSync(this.trace, "utf8")).not.toContain("took too long");
     await this.browser.close();
   }
 
-  /** For looking at later. The next start writes over them. */
-  keepLogs(name) {
-    for (const path of [this.trace, this.playerLog]) {
-      if (existsSync(path)) copyFileSync(path, join(this.out, `${name}-${basename(path)}`));
-    }
+  /** For looking at later. The next start writes over it. */
+  keepTrace(name) {
+    if (existsSync(this.trace)) copyFileSync(this.trace, join(this.out, `${name}-trace.txt`));
   }
 
   /** With `goOn`, the steps after it do not depend on this one. */
@@ -195,7 +191,7 @@ export class Driver {
       if (!goOn) throw error;
       console.log(error);
       this.failures++;
-      this.keepLogs(`failed-${this.failures}`);
+      this.keepTrace(`failed-${this.failures}`);
       this.look(`failed-${this.failures}`);
       this.kill();
       await this.child?.ended;

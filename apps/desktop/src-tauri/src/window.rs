@@ -3,7 +3,6 @@
 use std::{
     fs::{self, OpenOptions},
     io::Write,
-    path::PathBuf,
     sync::{
         Arc, LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -57,19 +56,6 @@ fn trace(stage: &str) {
         // Only the test reads this.
         let _ = writeln!(file, "{elapsed} ms: {stage}");
     }
-}
-
-/// Beside the trace, what mpv says, for finding out why something took long.
-fn player_log() -> Vec<(String, String)> {
-    let Some(path) = std::env::var_os("STREAMINGAPP_TRACE") else {
-        return Vec::new();
-    };
-    let path = PathBuf::from(path).with_extension("mpv.log");
-    let option = |name: &str, value: String| (name.to_owned(), value);
-    vec![
-        option("log-file", path.display().to_string()),
-        option("msg-level", "all=v".to_owned()),
-    ]
 }
 
 struct Shell {
@@ -176,7 +162,7 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
     let config = PlayerConfig {
         // Windows handles fit in 32 bits, and mpv refuses negative values.
         window_handle: Some(i64::from(main as u32)),
-        extra_options: player_log(),
+        ..PlayerConfig::default()
     };
     let (events, player_events) = mpsc::unbounded_channel();
     let player = MpvPlayer::new(config, move |event| {

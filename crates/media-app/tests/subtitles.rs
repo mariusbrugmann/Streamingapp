@@ -640,8 +640,7 @@ async fn no_address_leaks() {
         !names.contains("SECRET") && !names.contains("private"),
         "{names}"
     );
-    let data = std::fs::read(r.dir.path().join("app.db")).unwrap();
-    assert!(!String::from_utf8_lossy(&data).contains("SECRET"));
+    assert!(!r.saved().contains("SECRET"));
 }
 
 #[tokio::test]

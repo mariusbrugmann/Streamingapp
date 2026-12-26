@@ -825,8 +825,6 @@ try {
       page = await launch();
       await comparisonAgrees(page, compare, out);
       await close();
-      app.keepLogs("comparison");
-      app.printTrace();
     }, { goOn: true, minutes: 6 });
   }
 

@@ -370,6 +370,15 @@ fn public(value: &impl Serialize) {
 }
 
 impl Rig {
+    /// All that is saved, with the files that SQLite puts beside the database.
+    pub fn saved(&self) -> String {
+        let names = ["app.db", "app.db-wal", "app.db-journal"];
+        let files = names.map(|name| std::fs::read(self.dir.path().join(name)));
+        let data = files.into_iter().flatten().flatten().collect::<Vec<u8>>();
+        assert!(!data.is_empty());
+        String::from_utf8_lossy(&data).into_owned()
+    }
+
     /// Changes these parts of the settings, and keeps the others.
     pub async fn set(&self, parts: Value) -> Result<Reply, AppError> {
         let mut settings = serde_json::to_value(self.snapshot().await.settings).unwrap();

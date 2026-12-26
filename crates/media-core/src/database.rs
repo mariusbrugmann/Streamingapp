@@ -1,8 +1,14 @@
 //! The app's one SQLite file.
 
 use std::{
+    ops::{Deref, DerefMut},
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        mpsc::{Receiver, SyncSender, sync_channel},
+    },
+    thread,
+    time::Duration,
 };
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
@@ -126,9 +132,76 @@ pub enum DatabaseError {
     Sqlite(#[from] rusqlite::Error),
 }
 
+/// Several changes in a row are written through together.
+const SETTLE: Duration = Duration::from_millis(500);
+/// How often moving them is tried while something is in the way.
+const TRIES: usize = 20;
+
 /// Copies share one connection.
+///
+/// A change is first written to a second file, without waiting until it is on the disk, because
+/// that can take seconds, and everybody else would wait too. A thread of its own then moves the
+/// changes into the database. A power cut can lose the last second, but damages nothing.
 #[derive(Clone)]
-pub struct Database(Arc<Mutex<Connection>>);
+pub struct Database(Arc<Shared>);
+
+struct Shared {
+    connection: Mutex<Connection>,
+    changed: SyncSender<()>,
+}
+
+/// The connection, for as long as this exists.
+pub(crate) struct Held<'a> {
+    connection: MutexGuard<'a, Connection>,
+    changes: u64,
+    changed: &'a SyncSender<()>,
+}
+
+impl Deref for Held<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+impl DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.connection
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if self.connection.total_changes() != self.changes {
+            // When one is waiting already, that one is enough.
+            let _ = self.changed.try_send(());
+        }
+    }
+}
+
+/// Moves changes into the database until it is closed.
+fn write_through(db: &Connection, changed: &Receiver<()>) {
+    // Says whether everything was moved.
+    let fold = |how: &str| {
+        let sql = format!("PRAGMA wal_checkpoint({how})");
+        db.query_row(&sql, [], |row| {
+            Ok(row.get::<_, i64>(0)? == 0 && row.get::<_, i64>(1)? == row.get::<_, i64>(2)?)
+        })
+        .unwrap_or(false)
+    };
+    while changed.recv().is_ok() {
+        // Not forever: on a full disk it cannot work, and the next change tries again.
+        for _ in 0..TRIES {
+            thread::sleep(SETTLE);
+            let _ = changed.try_recv();
+            // The first waits for the disk and holds nobody up. The second has nothing left to
+            // move, and empties the file, in which deleted things could still be read.
+            if fold("PASSIVE") && fold("TRUNCATE") {
+                break;
+            }
+        }
+    }
+}
 
 impl Database {
     pub fn open(path: &Path) -> Result<Database, DatabaseError> {
@@ -151,7 +224,25 @@ impl Database {
             tx.pragma_update(None, "user_version", VERSIONS.len() as u32)?;
         }
         tx.commit()?;
-        Ok(Database(Arc::new(Mutex::new(db))))
+        let (changed, changes) = sync_channel(1);
+        // Not possible on some network drives. Then every change waits for the disk, as usual.
+        let mode = db.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        });
+        if mode.is_ok_and(|mode| mode == "wal") {
+            let writer = Connection::open(path)?;
+            // It tries again later instead of waiting.
+            writer.busy_timeout(Duration::ZERO)?;
+            thread::spawn(move || write_through(&writer, &changes));
+            db.pragma_update(None, "synchronous", "NORMAL")?;
+            db.pragma_update(None, "wal_autocheckpoint", 0)?;
+            // Something can be left from the last time.
+            let _ = changed.try_send(());
+        }
+        Ok(Database(Arc::new(Shared {
+            connection: Mutex::new(db),
+            changed,
+        })))
     }
 
     pub fn setting(&self, name: &str) -> Result<Option<String>, DatabaseError> {
@@ -201,6 +292,8 @@ impl Database {
         tx.commit()?;
         // Only makes the file smaller. What was deleted is already overwritten.
         let _ = db.execute_batch("VACUUM");
+        // The file with the latest changes still holds what was there.
+        let _ = db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
         Ok(())
     }
 
@@ -210,71 +303,100 @@ impl Database {
         Ok(db.query_row("SELECT date('now', 'localtime')", [], |row| row.get(0))?)
     }
 
-    #[track_caller]
     pub(crate) fn lock(&self) -> Held<'_> {
-        let asked = std::time::Instant::now();
         // A panic elsewhere cannot leave the connection half-changed: SQLite rolls back.
-        let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let connection = self.0.connection.lock();
+        let connection = connection.unwrap_or_else(PoisonError::into_inner);
         Held {
-            guard,
-            waited: asked.elapsed(),
-            since: std::time::Instant::now(),
-            by: std::panic::Location::caller(),
-        }
-    }
-}
-
-/// Temporary: says who held the database for long.
-pub(crate) struct Held<'a> {
-    guard: MutexGuard<'a, Connection>,
-    waited: std::time::Duration,
-    since: std::time::Instant,
-    by: &'static std::panic::Location<'static>,
-}
-
-impl std::ops::Deref for Held<'_> {
-    type Target = Connection;
-    fn deref(&self) -> &Connection {
-        &self.guard
-    }
-}
-
-impl std::ops::DerefMut for Held<'_> {
-    fn deref_mut(&mut self) -> &mut Connection {
-        &mut self.guard
-    }
-}
-
-impl Drop for Held<'_> {
-    fn drop(&mut self) {
-        use std::io::Write;
-        let held = self.since.elapsed();
-        if (held + self.waited).as_millis() > 100
-            && let Some(path) = std::env::var_os("STREAMINGAPP_TRACE")
-            && let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path)
-        {
-            let at = std::time::SystemTime::UNIX_EPOCH
-                .elapsed()
-                .unwrap_or_default();
-            let _ = writeln!(
-                file,
-                "DATABASE at {} waited {} held {} by {}",
-                at.as_millis(),
-                self.waited.as_millis(),
-                held.as_millis(),
-                self.by
-            );
+            changes: connection.total_changes(),
+            connection,
+            changed: &self.0.changed,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
 
     use tempfile::TempDir;
 
     use super::*;
+
+    /// All that is on the disk, with the files that SQLite puts beside the database.
+    fn on_disk(dir: &TempDir) -> Vec<u8> {
+        let files = std::fs::read_dir(dir.path()).unwrap().flatten();
+        files
+            .flat_map(|file| std::fs::read(file.path()).unwrap_or_default())
+            .collect()
+    }
+
+    fn holds(data: &[u8], text: &str) -> bool {
+        data.windows(text.len()).any(|part| part == text.as_bytes())
+    }
+
+    /// Waiting for the disk took seconds on some PCs, and whoever wanted to read waited too.
+    #[test]
+    fn saving_does_not_wait_for_the_disk() {
+        let dir = TempDir::new().unwrap();
+        let db = Database::open(&dir.path().join("app.db")).unwrap();
+        let is = |name: &str| -> String {
+            db.lock()
+                .query_row(
+                    &format!("SELECT CAST({name} AS TEXT) FROM pragma_{name}"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        // Its own file for changes, not written through, and never folded in by who saves.
+        assert_eq!(is("journal_mode"), "wal");
+        assert_eq!(is("synchronous"), "1");
+        let folding: i64 = db
+            .lock()
+            .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(folding, 0);
+    }
+
+    #[test]
+    fn changes_reach_the_file_soon_by_themselves() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("app.db");
+        let db = Database::open(&path).unwrap();
+        db.set_setting("note", "a word to find").unwrap();
+        let began = Instant::now();
+        let waits = || {
+            std::fs::metadata(path.with_extension("db-wal"))
+                .unwrap()
+                .len()
+                > 0
+        };
+        while waits() || !holds(&std::fs::read(&path).unwrap(), "a word to find") {
+            assert!(began.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Again, also while somebody holds the connection.
+        db.set_setting("note", "another one").unwrap();
+        let _held = db.lock();
+        while waits() {
+            assert!(began.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn nothing_deleted_is_left_in_any_file() {
+        let dir = TempDir::new().unwrap();
+        let db = Database::open(&dir.path().join("app.db")).unwrap();
+        db.set_setting("note", "a private word").unwrap();
+        assert!(holds(&on_disk(&dir), "a private word"));
+        db.reset().unwrap();
+        assert!(!holds(&on_disk(&dir), "a private word"));
+    }
 
     #[test]
     fn upgrades_version_1_keeping_data() {
@@ -355,16 +477,15 @@ mod tests {
     #[test]
     fn deleted_data_is_overwritten() {
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("app.db");
-        let db = Database::open(&path).unwrap();
+        let db = Database::open(&dir.path().join("app.db")).unwrap();
         db.set_setting("a", "PRIVATE-TEXT").unwrap();
-        let holds = || {
-            let data = std::fs::read(&path).unwrap();
-            data.windows(12).any(|part| part == b"PRIVATE-TEXT")
-        };
-        assert!(holds());
+        assert!(holds(&on_disk(&dir), "PRIVATE-TEXT"));
         db.lock().execute("DELETE FROM settings", []).unwrap();
-        assert!(!holds());
+        let began = Instant::now();
+        while holds(&on_disk(&dir), "PRIVATE-TEXT") {
+            assert!(began.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

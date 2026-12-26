@@ -149,10 +149,7 @@ async fn deleting_everything_leaves_a_fresh_app() {
         r.ok(command).await;
     }
     let old = begin(&r, "movie", "m").await;
-    let data = || {
-        let data = fs::read(r.dir.path().join("app.db")).unwrap();
-        String::from_utf8_lossy(&data).into_owned()
-    };
+    let data = || r.saved();
     assert!(data().contains("PRIVATE-title") && data().contains("PRIVATE-profile"));
     r.take_events();
 

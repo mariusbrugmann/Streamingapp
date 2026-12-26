@@ -82,6 +82,8 @@ export async function meetsTargets(page, addon) {
   say("Play to first picture", all("picture"));
 
   // Were the link two seconds away, it has to say so. Otherwise it measures nothing.
+  // The torrent would be nearer, and play instead.
+  addon.timedTorrents = false;
   addon.latency = 2000;
   const slow = await start(page, addon, STARTS);
   addon.latency = 100;
@@ -111,7 +113,7 @@ export async function comparisonAgrees(page, program, out) {
     await installAddon(page, link().trim(), "Start times");
     compare.stdin.write("This app\n1.0\n");
 
-    const [own, opened, drew, late, at] = [[], [], [], [], []];
+    const [own, opened, drew, late] = [[], [], [], []];
     const counted = () => said.filter((line) => / of 30: /.test(line)).length;
     for (let n = 1; n <= 30; n++) {
       await goTo(page, `/title/movie/start${String(n).padStart(2, "0")}`);
@@ -129,11 +131,10 @@ export async function comparisonAgrees(page, program, out) {
       await picture(page);
       await ready.poll(counted).toBe(n);
       own.push((await timing(page)).firstFrameMs);
-      const { up, at: upAt, open, drawn } = await page.evaluate(() => window.playTimes);
+      const { up, at, open, drawn } = await page.evaluate(() => window.playTimes);
       opened.push(Math.round(open - up));
       drew.push(Math.round(drawn - up));
-      late.push(upAt - Number(clicks.at(-1)));
-      at.push(upAt);
+      late.push(at - Number(clicks.at(-1)));
       await page.keyboard.press("Escape");
     }
     compare.stdin.write("\n\n");
@@ -141,7 +142,7 @@ export async function comparisonAgrees(page, program, out) {
     const outside = said.filter((line) => / of 30: /.test(line)).map((line) => Number(/: (\d+)/.exec(line)?.[1]));
     outside.forEach((ms, n) => {
       if (ms > 1000) {
-        console.log(`film ${n + 1}: seen after ${ms}, app ${own[n]}, click late ${late[n]}, let through ${opened[n]}, drawn ${drew[n]}, up at ${at[n]}`);
+        console.log(`film ${n + 1}: seen after ${ms}, app ${own[n]}, click late ${late[n]}, let through ${opened[n]}, drawn ${drew[n]}`);
       }
     });
     console.log(`the app says: ${own.join(" ")}`);
@@ -159,10 +160,6 @@ export async function comparisonAgrees(page, program, out) {
     expect(seen - within(own, 50)).toBeLessThan(300);
   } catch (error) {
     console.log(said.join("\n"));
-    const player = readFileSync(join(out, "trace.mpv.log"), "utf8").split("\n")
-      .filter((line) => !/libplacebo|\]\[t\]/.test(line));
-    const last = player.findLastIndex((line) => line.includes("Run command: loadfile"));
-    console.log(player.slice(Math.max(0, last - 60), last + 200).map((line) => `MPV ${line.slice(0, 200)}`).join("\n"));
     const seen = await page.evaluate(() => window.playTimes).catch(() => null);
     const start = await timing(page).catch(() => null);
     console.log(`the last start: ${JSON.stringify({ seen, start, clicked: clicks.at(-1) })}`);

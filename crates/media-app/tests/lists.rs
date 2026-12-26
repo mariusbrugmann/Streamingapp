@@ -489,8 +489,7 @@ async fn addon_search_results_are_not_saved() {
         (result.state, result.items),
         (ListsState::Ready, Vec::new())
     );
-    let data = std::fs::read(r.dir.path().join("app.db")).unwrap();
-    assert!(!String::from_utf8_lossy(&data).contains("PRIVATEWORD"));
+    assert!(!r.saved().contains("PRIVATEWORD"));
 }
 
 #[tokio::test]
