@@ -137,6 +137,7 @@ export async function comparisonAgrees(page, program, out) {
     }
     compare.stdin.write("\n\n");
     await new Promise((done) => compare.once("exit", done));
+    console.log(`the app says: ${own.join(" ")}`);
     const text = readFileSync(join(program, "../comparison.txt"), "utf8");
     console.log(text);
     mkdirSync(out, { recursive: true });

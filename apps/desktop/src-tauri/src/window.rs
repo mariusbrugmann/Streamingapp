@@ -39,8 +39,8 @@ use crate::{
 const EXIT_LIMIT: Duration = Duration::from_millis(1500);
 /// When the installer of a new version has to be written and started, too.
 const INSTALL_LIMIT: Duration = Duration::from_secs(60);
-/// For telling addons that playing has stopped, and for deleting what torrents stored. The window
-/// is already gone then. Stopping the player comes on top, and takes about half a second.
+/// For stopping what plays, telling addons so, and deleting what torrents stored. The window is
+/// already gone then. Taking the player down comes on top, which can take half a second.
 const LAST_WORDS: Duration = Duration::from_millis(700);
 /// Enough for the page to draw after it has asked for its first data.
 const DRAWING: Duration = Duration::from_millis(100);
@@ -277,6 +277,7 @@ fn close(handle: AppHandle) {
         let _ = window.hide();
     }
     thread::spawn(move || {
+        let began = Instant::now();
         let shell: State<Shell> = handle.state();
         // On its own line, so that commands arriving now are refused instead of waiting.
         let running = lock(&shell.running).take();
@@ -292,7 +293,7 @@ fn close(handle: AppHandle) {
             tauri::async_runtime::block_on(async {
                 let _ = app.dispatch(Command::Stop).await;
                 trace("stopped");
-                app.finish(LAST_WORDS).await;
+                app.finish(LAST_WORDS.saturating_sub(began.elapsed())).await;
                 trace("finished");
             });
             drop(app);
