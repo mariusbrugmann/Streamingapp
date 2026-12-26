@@ -92,7 +92,7 @@ App-wide: active profile, offline notice, update bar (not in the player), dialog
 | All returned nothing | No sources found |
 | All failed | Reason per addon; retry |
 
-**Each source that is a link or torrent has one of six states**, tested in the same way. The app tests up to two links and two torrents by itself, and **Test** asks for any other.
+**Each source that is a link or torrent has one of six states**, tested in the same way. The app tests up to 12 links and 6 torrents by itself, and **Test** asks for any other.
 
 | `status` | Meaning | Test |
 |---|---|---|

@@ -1,9 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { SIZES, accessible, control, fits, hasVisibleFocus, open, sent, shows } from "./help.ts";
 
-const NOTICE = "To see which torrents work, the app connects to other people as soon as you open a "
-  + "title, even before you press Play. They can see your IP address. During such a test and "
-  + "while you watch, parts of the video are also uploaded to them. Some networks and countries "
+const NOTICE = "To see which torrents work, the app tests several of them as soon as you open a "
+  + "title, even before you press Play. It connects to other people, who can see your IP address. "
+  + "During such a test and while you watch, parts of the video are also uploaded to them. Some networks and countries "
   + "restrict this. You are responsible for what you play.";
 
 const notice = (page: Page) => page.getByRole("dialog", { name: "Torrents work differently" });

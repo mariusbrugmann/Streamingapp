@@ -279,7 +279,7 @@ async fn accepting_saves_the_notice_version() {
     answer(&r, true).await;
     let database = Database::open(&r.dir.path().join("app.db")).unwrap();
     let saved = database.setting("settings").unwrap().unwrap();
-    assert!(saved.contains(r#""acceptedNotice":2"#), "{saved}");
+    assert!(saved.contains(r#""acceptedNotice":3"#), "{saved}");
 }
 
 #[tokio::test]

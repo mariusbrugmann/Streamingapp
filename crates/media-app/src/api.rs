@@ -807,7 +807,7 @@ pub struct PlaybackSettings {
     pub autoplay_next: bool,
     /// Whether it does so during the credits. Otherwise only at the very end.
     pub next_during_credits: bool,
-    /// Whether the best link of an open title is tested before Play is pressed.
+    /// Whether the best sources of an open title are tested before Play is pressed.
     pub test_links: bool,
     /// Whether the graphics card may decode video.
     pub hardware_decoding: bool,
@@ -1518,6 +1518,16 @@ pub enum PosterShape {
     Landscape,
 }
 
+impl From<media_core::model::PosterShape> for PosterShape {
+    fn from(shape: media_core::model::PosterShape) -> PosterShape {
+        match shape {
+            media_core::model::PosterShape::Poster => PosterShape::Poster,
+            media_core::model::PosterShape::Square => PosterShape::Square,
+            media_core::model::PosterShape::Landscape => PosterShape::Landscape,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "api.ts")]
@@ -1526,6 +1536,8 @@ pub struct MetaPreview {
     pub kind: String,
     pub name: String,
     pub poster: Option<String>,
+    /// In case the first one does not load.
+    pub other_poster: Option<String>,
     pub poster_shape: PosterShape,
     pub release_info: Option<String>,
     pub imdb_rating: Option<String>,

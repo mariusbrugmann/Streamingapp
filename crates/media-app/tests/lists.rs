@@ -656,3 +656,76 @@ async fn deleting_all_data_empties_it() {
         (ListsState::Empty, Vec::new())
     );
 }
+
+fn without_picture(id: &str) -> Value {
+    json!({"meta": {"id": id, "type": "movie", "name": "Film"}})
+}
+
+async fn save(r: &Rig, id: &str) {
+    let command = json!({"type": "setInLibrary", "metaKind": "movie", "metaId": id,
+        "name": "Film", "inLibrary": true});
+    r.ok(command).await;
+}
+
+/// The picture of each saved title, and the other one.
+async fn pictures(r: &Rig) -> Vec<(Option<String>, Option<String>)> {
+    let saved = r.snapshot().await.library.into_iter();
+    saved
+        .map(|item| (item.meta.poster, item.meta.other_poster))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_saved_title_gets_the_picture_from_a_list() {
+    let r = quick();
+    let one = addon("One", json!([catalog("top", &[])]), pages(1)).await;
+    one.reply("/meta/movie/top5.json", without_picture("top5"))
+        .await;
+    // Saved before any list was read.
+    let later = Arc::new(TempDir::new().unwrap());
+    let r2 = rig_in(later.clone());
+    r2.install(&one.address()).await;
+    save(&r2, "top5").await;
+    assert_eq!(pictures(&r2).await, [(None, None)]);
+    drop(r2);
+    let r2 = quick_in(later);
+    finds(&r2, "number5", &["top5"]).await;
+    let list = Some("https://img.example/p.jpg".to_owned());
+    assert_eq!(pictures(&r2).await, [(list.clone(), None)]);
+
+    // Its own comes first, and the other is there in case that one is gone.
+    let own = json!({"meta": {"id": "top6", "type": "movie", "name": "Film",
+        "poster": "https://img.example/own.jpg"}});
+    one.reply("/meta/movie/top6.json", own).await;
+    r.install(&one.address()).await;
+    finds(&r, "number6", &["top6"]).await;
+    save(&r, "top6").await;
+    let own = Some("https://img.example/own.jpg".to_owned());
+    assert_eq!(pictures(&r).await, [(own, list)]);
+}
+
+#[tokio::test]
+async fn a_title_from_a_search_keeps_its_picture() {
+    let r = quick();
+    let one = addon("One", json!([search_only()]), pages(1)).await;
+    one.reply("/meta/movie/x.json", without_picture("x")).await;
+    let found = json!({"metas": [film("x", "Film")]});
+    one.reply("/catalog/movie/find/search=film.json", found)
+        .await;
+    r.install(&one.address()).await;
+    r.ok(json!({"type": "search", "requestId": "s", "text": "film"}))
+        .await;
+    r.event(|event| {
+        matches!(event, AppEvent::SearchGroupChanged { group, .. } if !group.items.is_empty())
+            .then_some(())
+    })
+    .await;
+    let command = json!({"type": "getMeta", "kind": "movie", "id": "x"});
+    let Reply::Meta { meta } = r.ok(command).await else {
+        panic!()
+    };
+    let picture = Some("https://img.example/p.jpg".to_owned());
+    assert_eq!(meta.preview.poster, picture);
+    save(&r, "x").await;
+    assert_eq!(pictures(&r).await, [(picture, None)]);
+}

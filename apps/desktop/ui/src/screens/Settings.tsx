@@ -109,8 +109,8 @@ function Playback() {
         on={playback.testLinks}
         change={(testLinks) => change({ testLinks })}
       >
-        Makes playing start faster and skips broken sources. The best links and torrents are
-        contacted as soon as a title is open.
+        Finds the source that starts fastest and skips broken ones. Up to 12 links and 6 torrents
+        are contacted as soon as a title is open.
       </Switch>
       <Switch
         label="Use the graphics card to decode video"

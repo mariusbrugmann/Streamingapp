@@ -243,6 +243,16 @@ const all = {
     about: "Nothing watched yet, so that filter finds nothing", route: "/library",
     saved: () => [saved(title(3)), saved(title(6))],
   },
+  "library-pictures": {
+    about: "Pictures from the web, which may not load", route: "/library",
+    saved: () => [
+      saved({ ...title(3), poster: "https://img.example/slow.svg" }),
+      saved({
+        ...title(6), poster: "https://img.example/gone.svg",
+        otherPoster: "https://img.example/list.svg",
+      }),
+    ],
+  },
   "library-addon-gone": {
     about: "The addon that supplied a saved title was removed", route: "/library",
     saved: SAVED, addons: [], catalogs: [], plans: [], asked: [], meta: "gone",

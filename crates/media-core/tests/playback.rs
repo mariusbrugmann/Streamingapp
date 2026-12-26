@@ -461,7 +461,17 @@ async fn torrent_gets_20_s() {
 #[tokio::test(start_paused = true)]
 async fn next_candidate_is_probed_at_3_s() {
     let r = rig();
-    r.play(&["1080p a", "1080p b", "1080p c"]).await;
+    // The other two are not tested before, because they are not ready.
+    let link = |name, path| json!({"name": name, "url": format!("https://c.example/{path}")});
+    let reply = json!({"streams": [
+        link("1080p", "1080p-a"),
+        link("[RD download] 1080p", "1080p-b"),
+        link("[RD download] 1080p", "1080p-c"),
+    ]});
+    let title = r.title(vec![addon("p", Tier::Primary, &fake(0, Ok(reply)))]);
+    settle().await;
+    r.engine().play_best(title, 0.0);
+    settle().await;
     let first = r.loaded()[0].clone();
     wait_ms(2990).await;
     let before = r.prober.calls().len();
@@ -919,11 +929,13 @@ async fn chosen_source_lost_twice_is_offered() {
     r.at(100.0).await;
     r.fail().await;
     assert_eq!(r.loaded(), ["720p-b", "720p-b"]);
+    // It was tested meanwhile, so the addon's own link gets a chance too.
     r.fail().await;
-    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Failed, 2));
+    r.fail().await;
+    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Failed, 3));
     r.engine().try_next();
     settle().await;
-    assert_eq!(r.loaded()[2], "1080p-a");
+    assert_eq!(r.loaded()[3], "1080p-a");
     assert_eq!(r.last_start(), 100.0);
 }
 
@@ -943,6 +955,12 @@ async fn paused_playback_stays_paused_after_reload() {
 async fn quality_switch_keeps_old_until_tested() {
     let r = rig();
     r.prober.answer("720p-b", 700, Err(FailReason::Refused));
+    let ok = ProbeOk {
+        ms: 700,
+        resolved: "https://cdn.example/720p-c".parse().unwrap(),
+        keeps_headers: true,
+    };
+    r.prober.answer("720p-c", 700, Ok(ok));
     r.playing(&["1080p", "720p b", "720p c"], 600.0).await;
     let old = r.now().stream_id;
     r.engine().set_quality(Quality::Fixed(720));
@@ -964,14 +982,15 @@ async fn quality_switch_keeps_old_until_tested() {
 #[tokio::test(start_paused = true)]
 async fn failed_quality_switch_keeps_playing() {
     let r = rig();
-    for n in 1..=5 {
+    // Twelve are tested by themselves, which leaves six.
+    let mut names = vec!["1080p".to_owned()];
+    for n in 1..=17 {
         r.prober.fail(&format!("720p-{n}"));
+        names.push(format!("720p {n}"));
     }
-    r.playing(
-        &["1080p", "720p 1", "720p 2", "720p 3", "720p 4", "720p 5"],
-        600.0,
-    )
-    .await;
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    r.playing(&names, 600.0).await;
+    wait_ms(1000).await;
     let tests = r.prober.calls().len();
     r.engine().set_quality(Quality::Fixed(720));
     wait_ms(1000).await;
@@ -1022,6 +1041,7 @@ async fn quality_choice_waits_for_skipped_addons() {
 #[tokio::test(start_paused = true)]
 async fn choosing_twice_uses_the_last_choice() {
     let r = rig();
+    r.prober.answer("720p", 5000, Err(FailReason::TimedOut));
     r.playing(&["1080p", "720p", "480p"], 600.0).await;
     r.engine().set_quality(Quality::Fixed(720));
     wait_ms(50).await;
@@ -1618,8 +1638,10 @@ async fn a_replaced_source_can_be_used_again() {
     r.engine().switch_stream(&id);
     wait_ms(200).await;
     r.first_frame().await;
-    r.fail().await;
-    r.fail().await;
+    // Again, and then the addon's own link instead of the tested address.
+    for _ in 0..3 {
+        r.fail().await;
+    }
     assert_eq!(r.now().phase, Phase::Failed);
     r.engine().try_next();
     settle().await;
@@ -1681,10 +1703,10 @@ async fn sources_can_be_tried_again_after_an_outage() {
     for by_quality in [false, true] {
         let r = rig();
         r.playing(&["1080p", "720p"], 600.0).await;
-        for _ in 0..3 {
+        for _ in 0..4 {
             r.fail().await;
         }
-        assert_eq!((r.now().phase, r.loaded().len()), (Phase::Failed, 3));
+        assert_eq!((r.now().phase, r.loaded().len()), (Phase::Failed, 4));
         assert_eq!(r.now().failures.len(), 2);
         assert!(r.now().offered_stream_id.is_some());
         if by_quality {
@@ -2851,7 +2873,7 @@ async fn its_links_were_tested_before_the_credits() {
     assert!(opener.prober.calls().is_empty());
     r.at(2900.0).await;
     wait_ms(1000).await;
-    assert_eq!(opener.prober.calls(), ["next-g"]);
+    assert_eq!(opener.prober.calls()[0], "next-g");
 }
 
 #[tokio::test(start_paused = true)]

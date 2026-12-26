@@ -1,7 +1,46 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { MetaPreview } from "@app/client";
 import { paths } from "../router.ts";
 import { rememberPreview } from "../state.ts";
+
+/** When to try again after no address worked, in ms. */
+const AGAIN_AFTER = [2000, 10_000, 60_000];
+
+/** The first of these that loads. Until one does, the name stands in for it. */
+function Picture({ addresses, name }: { addresses: string[]; name: string }) {
+  const [failures, setFailures] = useState(0);
+  const [waiting, setWaiting] = useState(false);
+  const address = addresses[failures % addresses.length];
+
+  useEffect(() => {
+    if (!waiting) return;
+    const again = () => setWaiting(false);
+    const delay = AGAIN_AFTER[failures / addresses.length - 1];
+    const timer = delay === undefined ? undefined : setTimeout(again, delay);
+    addEventListener("online", again);
+    return () => {
+      clearTimeout(timer);
+      removeEventListener("online", again);
+    };
+  }, [waiting, failures, addresses.length]);
+
+  if (!address || waiting) return <span className="stand-in" aria-hidden="true">{name}</span>;
+  return (
+    <img
+      // Another element for each try, because the same address would not be asked again.
+      key={failures}
+      src={address}
+      alt=""
+      loading="lazy"
+      draggable={false}
+      referrerPolicy="no-referrer"
+      onError={() => {
+        setFailures(failures + 1);
+        setWaiting((failures + 1) % addresses.length === 0);
+      }}
+    />
+  );
+}
 
 export function Poster({ item, focusId, reachable, onFocus, children }: {
   item: MetaPreview;
@@ -13,7 +52,7 @@ export function Poster({ item, focusId, reachable, onFocus, children }: {
   /** Shown below the name, instead of the year. */
   children?: ReactNode;
 }) {
-  const [broken, setBroken] = useState(false);
+  const addresses = [item.poster, item.otherPoster].filter((address) => address !== null);
   return (
     <a
       className={`poster ${item.posterShape}`}
@@ -24,18 +63,7 @@ export function Poster({ item, focusId, reachable, onFocus, children }: {
       onClick={() => rememberPreview(item)}
     >
       <span className="art">
-        {item.poster && !broken ? (
-          <img
-            src={item.poster}
-            alt=""
-            loading="lazy"
-            draggable={false}
-            referrerPolicy="no-referrer"
-            onError={() => setBroken(true)}
-          />
-        ) : (
-          <span className="stand-in" aria-hidden="true">{item.name}</span>
-        )}
+        <Picture key={addresses.join(" ")} addresses={addresses} name={item.name} />
       </span>
       <span className="name">{item.name}</span>
       {children ?? (item.releaseInfo && <span className="dim">{item.releaseInfo}</span>)}

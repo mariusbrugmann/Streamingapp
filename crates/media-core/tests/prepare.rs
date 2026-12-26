@@ -79,7 +79,7 @@ async fn waits_400_ms_then_probes_leader() {
     wait_ms(399).await;
     assert!(t.prober.calls().is_empty());
     wait_ms(10).await;
-    assert_eq!(t.prober.calls(), ["1080p"]);
+    assert_eq!(t.prober.calls(), ["1080p", "720p"], "the best first");
     assert_eq!(now(&t.session).streams[0].candidate.probe, Probe::Running);
     wait_ms(100).await;
     assert_eq!(
@@ -97,20 +97,89 @@ async fn late_leader_is_probed_when_it_arrives() {
     assert_eq!(t.prober.calls(), ["1080p"]);
 }
 
+fn equal_links(count: usize) -> Vec<String> {
+    (0..count).map(|n| format!("1080p-{n:02}")).collect()
+}
+
+fn order(session: &StreamSession) -> Vec<String> {
+    let streams = now(session).streams;
+    let names = streams.iter().map(|r| r.candidate.stream.name.clone());
+    names.collect::<Option<_>>().unwrap()
+}
+
 #[tokio::test(start_paused = true)]
-async fn at_most_two_leader_probes() {
+async fn tests_twelve_links_four_at_a_time() {
+    let links = equal_links(15);
+    let names: Vec<_> = links.iter().map(String::as_str).collect();
+    let t = title(10, &names);
+    wait_ms(100).await;
+    let mut links = order(&t.session);
+    wait_ms(315).await;
+    assert_eq!(t.prober.calls(), links[..4]);
+    wait_ms(100).await;
+    assert_eq!(t.prober.calls().len(), 8);
+    wait_ms(10_000).await;
+    let mut calls = t.prober.calls();
+    calls.sort();
+    links.truncate(12);
+    links.sort();
+    assert_eq!(calls, links);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_link_does_not_hold_up_the_others() {
     let prober = FakeProber::default();
-    for path in ["1080p", "720p", "480p"] {
-        prober.fail(path);
-    }
-    let addons = vec![addon(
-        "p",
-        Tier::Primary,
-        &fake(10, streams(&["480p", "720p", "1080p"])),
-    )];
+    prober.answer("1080p-00", 2000, Err(FailReason::TimedOut));
+    let links = equal_links(6);
+    let names: Vec<_> = links.iter().map(String::as_str).collect();
+    let addons = vec![addon("p", Tier::Primary, &fake(10, streams(&names)))];
     let t = title_with(addons, prober, true);
+    wait_ms(650).await;
+    assert_eq!(t.prober.calls().len(), 6);
+    assert_ne!(picked_name(&t.session), "1080p-00");
+}
+
+/// Asking for one could start a download on somebody's account.
+#[tokio::test(start_paused = true)]
+async fn links_that_are_not_ready_are_not_tested() {
+    let reply = json!({"streams": [
+        {"name": "[RD download] 1080p", "url": "https://cdn.example/download"},
+        {"name": "[RD+] 1080p", "url": "https://cdn.example/ready"},
+    ]});
+    let addons = vec![addon("p", Tier::Primary, &fake(10, Ok(reply)))];
+    let t = title_with(addons, FakeProber::default(), true);
     wait_ms(5000).await;
-    assert_eq!(t.prober.calls(), ["1080p", "720p"]);
+    assert_eq!(t.prober.calls(), ["ready"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_is_asked_too_often_is_left_alone() {
+    let prober = FakeProber::default();
+    let links = equal_links(8);
+    for link in &links {
+        prober.answer(link, 100, Err(FailReason::HttpStatus(429)));
+    }
+    let elsewhere = json!({"name": "480p", "url": "https://other.example/elsewhere"});
+    let mut all: Vec<_> = links
+        .iter()
+        .map(|name| json!({"name": name, "url": format!("https://cdn.example/{name}")}))
+        .collect();
+    all.push(elsewhere);
+    let reply = json!({ "streams": all });
+    let addons = vec![addon("p", Tier::Primary, &fake(10, Ok(reply)))];
+    let t = title_with(addons, prober, true);
+    wait_ms(100).await;
+    let mut wanted = order(&t.session);
+    wanted.truncate(4);
+    wanted.push("elsewhere".into());
+    wait_ms(5000).await;
+    assert_eq!(t.prober.calls(), wanted);
+    let known = now(&t.session);
+    let mut streams = known.streams.iter().map(|r| &r.candidate);
+    assert!(
+        streams.all(|c| c.probe != Probe::Failed),
+        "being busy is no fault of the link"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -423,7 +492,7 @@ impl Swarmed {
 }
 
 #[tokio::test(start_paused = true)]
-async fn tests_two_torrents_once_all_addons_answered() {
+async fn tests_torrents_two_at_a_time_once_all_addons_answered() {
     let addons = vec![
         addon(
             "p",
@@ -445,7 +514,42 @@ async fn tests_two_torrents_once_all_addons_answered() {
     assert_eq!(t.found("t1").0, Probe::Running);
     wait_ms(5000).await;
     assert_eq!(t.found("t1"), (Probe::Ok { ms: 600 }, Some(7)));
-    assert_eq!(t.found("t3").0, Probe::None);
+    assert_eq!(t.swarm.asked(), [1, 2, 3, 4, 5]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn tests_six_torrents_and_keeps_the_best_two() {
+    let names = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
+    let swarm = Swarm::default();
+    swarm.plan(2, 900, None);
+    let t = swarmed(one(&names), swarm, true);
+    wait_ms(1100).await;
+    assert_eq!(t.swarm.asked(), [1, 2, 3]);
+    wait_ms(20_000).await;
+    assert_eq!(t.swarm.asked(), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(t.found("t6").0, Probe::Ok { ms: 600 });
+    assert_eq!(t.swarm.closed(), 4);
+    // The first is one of those kept.
+    let _best = t.open("t1").await.unwrap();
+    assert_eq!(t.swarm.asked().len(), 6);
+}
+
+/// It would take away from what plays.
+#[tokio::test(start_paused = true)]
+async fn no_torrent_is_tested_once_something_plays() {
+    let names = ["t1", "t2", "t3", "t4", "1080p"];
+    let t = swarmed(one(&names), Swarm::default(), true);
+    wait_ms(500).await;
+    assert_eq!(t.swarm.asked(), [1, 2]);
+    let link = id_of(&t.title.session, "1080p");
+    assert!(t.title.preparer.address(&link).is_some());
+    wait_ms(20_000).await;
+    assert_eq!(t.swarm.asked(), [1, 2]);
+
+    let t = swarmed(one(&names), Swarm::default(), true);
+    wait_ms(500).await;
+    let _playing = t.open("t1").await.unwrap();
+    wait_ms(20_000).await;
     assert_eq!(t.swarm.asked(), [1, 2]);
 }
 
@@ -465,7 +569,7 @@ async fn waits_1500_ms_for_slow_addons() {
     wait_ms(20).await;
     assert_eq!(t.swarm.asked(), [4]);
     wait_ms(2000).await;
-    assert_eq!(t.swarm.asked(), [4, 1], "two in all");
+    assert_eq!(t.swarm.asked(), [4, 1, 2]);
 }
 
 #[tokio::test(start_paused = true)]

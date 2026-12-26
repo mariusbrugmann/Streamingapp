@@ -218,7 +218,11 @@ fromList: boolean,
 /**
  * With `from_list`: an addon that may have details could not be asked now.
  */
-incomplete: boolean, id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
+incomplete: boolean, id: string, kind: string, name: string, poster: string | null, 
+/**
+ * In case the first one does not load.
+ */
+otherPoster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
 
 /**
  * Without its address, which can contain the full address of an addon.
@@ -229,7 +233,11 @@ export type MetaLink = { name: string, category: string,
  */
 destination: string | null, };
 
-export type MetaPreview = { id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
+export type MetaPreview = { id: string, kind: string, name: string, poster: string | null, 
+/**
+ * In case the first one does not load.
+ */
+otherPoster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
 
 export type MissingItem = { addonId: string, name: string, };
 
@@ -266,7 +274,7 @@ autoplayNext: boolean,
  */
 nextDuringCredits: boolean, 
 /**
- * Whether the best link of an open title is tested before Play is pressed.
+ * Whether the best sources of an open title are tested before Play is pressed.
  */
 testLinks: boolean, 
 /**

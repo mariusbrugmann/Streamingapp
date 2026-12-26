@@ -250,3 +250,30 @@ test("a title whose addon is gone can be removed", async ({ page }) => {
   await page.getByRole("link", { name: "Library", exact: true }).click();
   await expect(posters(page)).toHaveCount(6);
 });
+
+test("a picture that does not load is tried again, or another one is shown", async ({ page }) => {
+  const asked: string[] = [];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="30"/>`;
+  let isUp = false;
+  await page.route("https://img.example/**", (route) => {
+    const name = new URL(route.request().url()).pathname.slice(1);
+    asked.push(name);
+    return name === "list.svg" || (name === "slow.svg" && isUp)
+      ? route.fulfill({ contentType: "image/svg+xml", body: svg }) : route.abort();
+  });
+  await page.clock.install();
+  await open(page, "library-pictures");
+  const loaded = () => page.evaluate(() =>
+    [...document.querySelectorAll<HTMLImageElement>(".poster img")]
+      .filter((image) => image.naturalWidth > 0).map((image) => image.src.split("/").at(-1)).sort());
+  await expect.poll(loaded).toEqual(["list.svg"]);
+  const tries = () => asked.filter((name) => name === "slow.svg").length;
+  expect(tries()).toBe(1);
+  await page.clock.fastForward(2100);
+  await expect.poll(tries).toBe(2);
+  isUp = true;
+  // Sooner than the next try.
+  await page.evaluate(() => void dispatchEvent(new Event("online")));
+  await expect.poll(loaded).toEqual(["list.svg", "slow.svg"]);
+  expect(tries()).toBe(3);
+});

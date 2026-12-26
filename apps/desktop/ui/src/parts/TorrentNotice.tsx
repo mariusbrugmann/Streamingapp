@@ -17,10 +17,10 @@ export function TorrentNotice({ cancel, answered }: {
   return (
     <Dialog title="Torrents work differently" close={cancel}>
       <p>
-        To see which torrents work, the app connects to other people as soon as you open a title,
-        even before you press Play. They can see your IP address. During such
-        a test and while you watch, parts of the video are also uploaded to them. Some networks and
-        countries restrict this. You are responsible for what you play.
+        To see which torrents work, the app tests several of them as soon as you open a title, even
+        before you press Play. It connects to other people, who can see your IP address. During
+        such a test and while you watch, parts of the video are also uploaded to them. Some networks
+        and countries restrict this. You are responsible for what you play.
       </p>
       <div className="actions">
         <button type="button" onClick={() => void answer(true)}>Use torrents</button>
