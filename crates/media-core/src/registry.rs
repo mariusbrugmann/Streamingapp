@@ -6,10 +6,7 @@ mod profiles;
 pub(crate) use profiles::LONGEST_NAME;
 pub use profiles::{AddonChoices, MissingAddon, NewProfile, Profile};
 
-use std::{
-    sync::{Arc, MutexGuard},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -455,7 +452,8 @@ impl Registry {
         Ok(addons)
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    #[track_caller]
+    fn db(&self) -> crate::database::Held<'_> {
         self.db.lock()
     }
 

@@ -111,7 +111,7 @@ export async function comparisonAgrees(page, program, out) {
     await installAddon(page, link().trim(), "Start times");
     compare.stdin.write("This app\n1.0\n");
 
-    const [own, opened, drew, late] = [[], [], [], []];
+    const [own, opened, drew, late, at] = [[], [], [], [], []];
     const counted = () => said.filter((line) => / of 30: /.test(line)).length;
     for (let n = 1; n <= 30; n++) {
       await goTo(page, `/title/movie/start${String(n).padStart(2, "0")}`);
@@ -129,10 +129,11 @@ export async function comparisonAgrees(page, program, out) {
       await picture(page);
       await ready.poll(counted).toBe(n);
       own.push((await timing(page)).firstFrameMs);
-      const { up, at, open, drawn } = await page.evaluate(() => window.playTimes);
+      const { up, at: upAt, open, drawn } = await page.evaluate(() => window.playTimes);
       opened.push(Math.round(open - up));
       drew.push(Math.round(drawn - up));
-      late.push(at - Number(clicks.at(-1)));
+      late.push(upAt - Number(clicks.at(-1)));
+      at.push(upAt);
       await page.keyboard.press("Escape");
     }
     compare.stdin.write("\n\n");
@@ -140,7 +141,7 @@ export async function comparisonAgrees(page, program, out) {
     const outside = said.filter((line) => / of 30: /.test(line)).map((line) => Number(/: (\d+)/.exec(line)?.[1]));
     outside.forEach((ms, n) => {
       if (ms > 1000) {
-        console.log(`film ${n + 1}: seen after ${ms}, app ${own[n]}, click late ${late[n]}, let through ${opened[n]}, drawn ${drew[n]}`);
+        console.log(`film ${n + 1}: seen after ${ms}, app ${own[n]}, click late ${late[n]}, let through ${opened[n]}, drawn ${drew[n]}, up at ${at[n]}`);
       }
     });
     console.log(`the app says: ${own.join(" ")}`);

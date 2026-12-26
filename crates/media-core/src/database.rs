@@ -210,9 +210,61 @@ impl Database {
         Ok(db.query_row("SELECT date('now', 'localtime')", [], |row| row.get(0))?)
     }
 
-    pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
+    #[track_caller]
+    pub(crate) fn lock(&self) -> Held<'_> {
+        let asked = std::time::Instant::now();
         // A panic elsewhere cannot leave the connection half-changed: SQLite rolls back.
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Held {
+            guard,
+            waited: asked.elapsed(),
+            since: std::time::Instant::now(),
+            by: std::panic::Location::caller(),
+        }
+    }
+}
+
+/// Temporary: says who held the database for long.
+pub(crate) struct Held<'a> {
+    guard: MutexGuard<'a, Connection>,
+    waited: std::time::Duration,
+    since: std::time::Instant,
+    by: &'static std::panic::Location<'static>,
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.guard
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let held = self.since.elapsed();
+        if (held + self.waited).as_millis() > 100
+            && let Some(path) = std::env::var_os("STREAMINGAPP_TRACE")
+            && let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path)
+        {
+            let at = std::time::SystemTime::UNIX_EPOCH
+                .elapsed()
+                .unwrap_or_default();
+            let _ = writeln!(
+                file,
+                "DATABASE at {} waited {} held {} by {}",
+                at.as_millis(),
+                self.waited.as_millis(),
+                held.as_millis(),
+                self.by
+            );
+        }
     }
 }
 
