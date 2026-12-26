@@ -4,6 +4,7 @@
 //! limits can never act on different versions of it.
 
 pub mod choose;
+pub mod credits;
 mod worker;
 
 use std::{sync::Arc, time::Duration};
@@ -46,8 +47,18 @@ pub trait TitleOpener: Send + Sync {
 pub struct NextEpisode {
     pub video_id: String,
     pub label: String,
+    /// Whether the credits run, so that it is worth offering over the picture.
+    pub offered: bool,
     /// Set while the countdown runs.
     pub starts_in_ms: Option<u64>,
+}
+
+/// When the next episode starts by itself, the least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Autoplay {
+    Never,
+    AtTheEnd,
+    DuringCredits,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -188,7 +199,7 @@ enum Command {
     SetSubtitleDelay(f64),
     SetSubtitleScale(f64),
     Prefer(ChosenTracks),
-    SetAutoplay(bool),
+    SetAutoplay(Autoplay),
     SetHardwareDecoding(bool),
     SetSubtitleStyle(SubtitleStyle),
     SetQuality(Quality),
@@ -315,10 +326,10 @@ impl Engine {
         self.send(Command::Prefer(ChosenTracks { audio, subtitle }));
     }
 
-    /// Whether the next episode starts by itself, which it does until this is called.
-    /// Turning it off stops a countdown; turning it on starts none.
-    pub fn set_autoplay(&self, on: bool) {
-        self.send(Command::SetAutoplay(on));
+    /// When the next episode starts by itself: during the credits, until this is called.
+    /// Asking for less stops a countdown; asking for more starts none.
+    pub fn set_autoplay(&self, autoplay: Autoplay) {
+        self.send(Command::SetAutoplay(autoplay));
     }
 
     pub fn set_hardware_decoding(&self, on: bool) {

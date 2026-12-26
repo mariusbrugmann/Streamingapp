@@ -66,6 +66,7 @@ async function start(page, addon, n) {
   await button(page, "Play").click();
   await picture(page);
   const { loadSentMs, firstFrameMs } = await timing(page);
+  if (firstFrameMs > 1500) console.log(`film ${n} took ${firstFrameMs} ms at ${new Date().toISOString()}`);
   await page.keyboard.press("Escape");
   return { shown, handed: loadSentMs, picture: firstFrameMs };
 }
@@ -81,6 +82,8 @@ export async function meetsTargets(page, addon) {
   say("Play to first picture", all("picture"));
 
   // Were the link two seconds away, it has to say so. Otherwise it measures nothing.
+  // The torrent would be nearer, and play instead.
+  addon.timedTorrents = false;
   addon.latency = 2000;
   const slow = await start(page, addon, STARTS);
   addon.latency = 100;
@@ -136,6 +139,13 @@ export async function comparisonAgrees(page, program, out) {
     }
     compare.stdin.write("\n\n");
     await new Promise((done) => compare.once("exit", done));
+    const outside = said.filter((line) => / of 30: /.test(line)).map((line) => Number(/: (\d+)/.exec(line)?.[1]));
+    outside.forEach((ms, n) => {
+      if (ms > 1000) {
+        console.log(`film ${n + 1}: seen after ${ms}, app ${own[n]}, click late ${late[n]}, let through ${opened[n]}, drawn ${drew[n]}`);
+      }
+    });
+    console.log(`the app says: ${own.join(" ")}`);
     const text = readFileSync(join(program, "../comparison.txt"), "utf8");
     console.log(text);
     mkdirSync(out, { recursive: true });

@@ -28,7 +28,7 @@ pub struct Reporter {
 }
 
 impl Reporter {
-    /// Sends every change until the engine is gone.
+    /// Sends every change until the engine is gone. Nothing here may use the database.
     pub fn start(
         engine: &Engine,
         titles: Arc<Titles>,
@@ -44,6 +44,14 @@ impl Reporter {
             subtitles: subtitles.clone(),
             revision: Mutex::default(),
         });
+        // On its own: what it saves can wait for the disk, and the picture must not.
+        let (mut played, videos) = (engine.updates(), titles.clone());
+        tokio::spawn(async move {
+            while played.changed().await.is_ok() {
+                let now = played.borrow_and_update().clone();
+                recorder.follow(&now, |id| videos.watching(id));
+            }
+        });
         let this = reporter.clone();
         tokio::spawn(async move {
             loop {
@@ -53,7 +61,6 @@ impl Reporter {
                 }
                 let now = updates.borrow_and_update().clone();
                 titles.follow(now.session_id.as_deref());
-                recorder.follow(&now, |id| titles.watching(id));
                 subtitles.follow(&now);
                 journal.follow(&now, |stream| titles.describe_source(&now, stream));
                 this.with_next(|player| emit(AppEvent::PlayerChanged { player }));

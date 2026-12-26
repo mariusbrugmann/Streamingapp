@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "addon-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "media-core",
@@ -1133,7 +1133,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "media-app",
@@ -3145,13 +3145,14 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "media-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
  "media-core",
  "regex",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -3164,7 +3165,7 @@ dependencies = [
 
 [[package]]
 name = "media-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "getrandom 0.4.4",
@@ -3893,7 +3894,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "player-mpv"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "libc",
@@ -4947,7 +4948,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "start-compare"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "windows 0.101.0",
@@ -5710,7 +5711,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "torrent-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5997,7 +5998,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "video-proof"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "media-core",
  "player-mpv",

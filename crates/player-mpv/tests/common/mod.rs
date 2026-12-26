@@ -89,6 +89,36 @@ fn clip_with_tracks() -> &'static [u8] {
     })
 }
 
+/// The same picture with a story and credits.
+fn clip_with_chapters() -> &'static [u8] {
+    static CLIP: OnceLock<Vec<u8>> = OnceLock::new();
+    CLIP.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let chapters = dir.path().join("chapters.txt");
+        let chapter = |from: u32, to: u32, title: &str| {
+            format!("[CHAPTER]\nTIMEBASE=1/1000\nSTART={from}\nEND={to}\ntitle={title}\n")
+        };
+        let text = [
+            ";FFMETADATA1\n".to_owned(),
+            chapter(0, 2000, "Story"),
+            chapter(2000, 3000, "Credits"),
+        ];
+        fs::write(&chapters, text.concat()).unwrap();
+        let path = dir.path().join("clip.mkv");
+        let status = Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc=duration=3:size=320x180:rate=25")
+            .arg("-i")
+            .arg(&chapters)
+            .args(["-map_metadata", "1"])
+            .arg(&path)
+            .status()
+            .expect("ffmpeg must be installed");
+        assert!(status.success());
+        fs::read(path).unwrap()
+    })
+}
+
 pub type Requests = Arc<Mutex<Vec<Vec<String>>>>;
 
 pub struct Server {
@@ -151,7 +181,7 @@ fn answer(mut stream: TcpStream, seen: &Requests) -> std::io::Result<()> {
     }
     seen.lock().unwrap().push(headers);
     match path.as_str() {
-        "/clip.mkv" | "/tracks.mkv" => {}
+        "/clip.mkv" | "/tracks.mkv" | "/chapters.mkv" => {}
         "/forbidden" => {
             return stream.write_all(
                 b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -171,6 +201,7 @@ fn answer(mut stream: TcpStream, seen: &Requests) -> std::io::Result<()> {
     }
     let body = match path.as_str() {
         "/tracks.mkv" => clip_with_tracks(),
+        "/chapters.mkv" => clip_with_chapters(),
         _ => clip(),
     };
     let from = start.unwrap_or(0).min(body.len());

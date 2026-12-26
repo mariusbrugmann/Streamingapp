@@ -17,11 +17,16 @@ use media_core::{
     model::{Subtitle, parse_subtitles},
     playback::{Engine, PlaybackPhase, PlaybackSnapshot, TrackPreference},
     player::{SubtitleFile, TrackKind},
+    registry::InstalledAddon,
     subtitle_file::recognise,
     transport::Request,
 };
 use reqwest::Client;
-use tokio::{sync::Notify, task::JoinSet, time::timeout};
+use tokio::{
+    sync::Notify,
+    task::{JoinSet, spawn_blocking},
+    time::timeout,
+};
 use url::Url;
 
 use crate::{
@@ -229,27 +234,42 @@ impl Subtitles {
         state.round += 1;
         state.requests = JoinSet::new();
         let round = state.round;
-        let mut addons = self.addons.enabled().unwrap_or_default();
-        addons.retain(|addon| {
-            let manifest = &addon.manifest;
-            manifest.handles("subtitles", &info.kind, &info.video_id)
-        });
-        for (rank, addon) in (1..).zip(addons) {
-            let this = self.clone();
-            let transport = self.addons.transport(&addon.input);
-            let mut request = Request::new("subtitles", &info.kind, &info.video_id);
-            request.extra = info.extra.clone();
-            state.requests.spawn(async move {
-                let reply = timeout(ASK_FOR, transport.get(&request)).await;
-                // An addon without an answer is simply not listed.
-                let Ok(Ok(reply)) = reply else { return };
-                let found = parse_subtitles(&reply.body).unwrap_or_default();
-                let mut state = lock(&this.state);
-                if state.round == round {
-                    state.add(found, rank, &clean(&addon.manifest.name, 200));
-                    this.changed.notify_one();
-                }
+        let this = self.clone();
+        state.requests.spawn(async move {
+            // The database can be busy, and whoever describes playback waits for `state`.
+            let addons = this.addons.clone();
+            let enabled = spawn_blocking(move || addons.enabled()).await;
+            let mut addons = enabled.ok().and_then(Result::ok).unwrap_or_default();
+            addons.retain(|addon| {
+                let manifest = &addon.manifest;
+                manifest.handles("subtitles", &info.kind, &info.video_id)
             });
+            let mut asking = JoinSet::new();
+            for (rank, addon) in (1..).zip(addons) {
+                let mut request = Request::new("subtitles", &info.kind, &info.video_id);
+                request.extra = info.extra.clone();
+                asking.spawn(this.clone().ask(addon, request, rank, round));
+            }
+            while asking.join_next().await.is_some() {}
+        });
+    }
+
+    async fn ask(
+        self: Arc<Self>,
+        addon: InstalledAddon,
+        request: Request,
+        rank: usize,
+        round: u64,
+    ) {
+        let transport = self.addons.transport(&addon.input);
+        let reply = timeout(ASK_FOR, transport.get(&request)).await;
+        // An addon without an answer is simply not listed.
+        let Ok(Ok(reply)) = reply else { return };
+        let found = parse_subtitles(&reply.body).unwrap_or_default();
+        let mut state = lock(&self.state);
+        if state.round == round {
+            state.add(found, rank, &clean(&addon.manifest.name, 200));
+            self.changed.notify_one();
         }
     }
 

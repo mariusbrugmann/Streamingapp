@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{Addon, manifest, play::*, rig, rig_in};
 use media_app::api::{
@@ -451,6 +451,32 @@ async fn another_title_replaces_the_first() {
     r.say(PlayerEvent::FirstFrame { load_id: 1 });
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(r.snapshot().await.player.phase, PlayerPhase::Opening);
+}
+
+/// How fast it started is saved right then. On a slow disk that took seconds, and the page did not
+/// show the picture until it was done.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_picture_does_not_wait_for_the_disk() {
+    let r = rig();
+    let _library = library(&r).await;
+    let film = open(&r, "movie", "m", None).await.session_id;
+    complete(&r, &film).await;
+    r.play(&film).await;
+    // Whatever is saved now has to wait.
+    let disk = rusqlite::Connection::open(r.dir.path().join("app.db")).unwrap();
+    disk.execute_batch("BEGIN IMMEDIATE").unwrap();
+    r.take_events();
+    r.say(PlayerEvent::Opened { load_id: 1 });
+    r.say(PlayerEvent::FirstFrame { load_id: 1 });
+    let began = Instant::now();
+    r.event(|event| match event {
+        AppEvent::PlayerChanged { player } => (player.phase == PlayerPhase::Playing).then_some(()),
+        _ => None,
+    })
+    .await;
+    let took = began.elapsed();
+    disk.execute_batch("ROLLBACK").unwrap();
+    assert!(took < Duration::from_secs(1), "{took:?}");
 }
 
 #[tokio::test]

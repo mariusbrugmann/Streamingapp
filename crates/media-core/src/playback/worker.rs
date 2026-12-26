@@ -10,19 +10,20 @@ use tokio::{
 use url::Url;
 
 use super::{
-    ChosenTracks, Command, NextEpisode, OpenTitle, PlaybackPhase, PlaybackSnapshot, Series,
-    StreamFailure, TorrentNotice, TorrentUse, TrackPreference,
+    Autoplay, ChosenTracks, Command, NextEpisode, OpenTitle, PlaybackPhase, PlaybackSnapshot,
+    Series, StreamFailure, TorrentNotice, TorrentUse, TrackPreference,
     choose::{
         acceptable, has_player, next_candidate, next_video, quality_options, startable, video_label,
     },
+    credits::credits_at,
 };
 use crate::{
     history::{self, StartHistory, StartRecord, StartTiming},
     language::same,
     model::{StreamSource, Video},
     player::{
-        FailReason, LoadRequest, OpenTorrent, Player, PlayerEvent, SubtitleFile, TorrentActivity,
-        TorrentSource, Track, TrackKind,
+        Chapter, FailReason, LoadRequest, OpenTorrent, Player, PlayerEvent, SubtitleFile,
+        TorrentActivity, TorrentSource, Track, TrackKind,
     },
     prepare::torrent_request,
     ranking::{Candidate, Filters, Follow, Quality, RankContext, Ranked},
@@ -50,7 +51,8 @@ const RECOVERED_AFTER: Duration = Duration::from_secs(60);
 const SAME_PLACE: f64 = 10.0;
 const MAX_SWITCH_TESTS: usize = 4;
 const LOAD_NEXT_BEFORE_END: f64 = 300.0;
-const TEST_NEXT_BEFORE_END: f64 = 60.0;
+/// Seconds before the credits.
+const TEST_NEXT_BEFORE: f64 = 60.0;
 const COUNTDOWN: Duration = Duration::from_secs(10);
 const COUNTDOWN_STEP: Duration = Duration::from_secs(1);
 const NOT_LISTED: &str = "That source is no longer listed.";
@@ -77,7 +79,7 @@ pub(super) fn spawn(
         subtitle_delay: 0.0,
         subtitle_scale: 1.0,
         preferred: ChosenTracks::default(),
-        autoplay: true,
+        autoplay: Autoplay::DuringCredits,
         revision: 0,
     };
     let (updates_in, updates) = watch::channel(worker.snapshot());
@@ -99,8 +101,7 @@ struct Worker {
     subtitle_scale: f64,
     /// For titles in which the user picked nothing.
     preferred: ChosenTracks,
-    /// Whether the next episode starts by itself.
-    autoplay: bool,
+    autoplay: Autoplay,
     revision: u64,
 }
 
@@ -147,6 +148,7 @@ struct Current {
     notice: Option<String>,
     series: Option<Series>,
     next: Option<Next>,
+    chapters: Vec<Chapter>,
     tracks: Vec<Track>,
     chosen_tracks: ChosenTracks,
     /// Picked by the user, and shown instead of a track of the video.
@@ -182,6 +184,10 @@ struct Next {
     video: Video,
     /// Its sources, once this episode is nearly over.
     title: Option<OpenTitle>,
+    /// Whether the credits run.
+    in_credits: bool,
+    /// The user wants to see them.
+    refused: bool,
     countdown: Option<Countdown>,
 }
 
@@ -189,6 +195,24 @@ struct Countdown {
     play_at: Instant,
     /// When to tell the interface about the time left.
     step_at: Instant,
+    /// The time left, while it does not run.
+    held: Option<Duration>,
+}
+
+impl Countdown {
+    fn new(left: Duration) -> Countdown {
+        let now = Instant::now();
+        Countdown {
+            play_at: now + left,
+            step_at: now + COUNTDOWN_STEP,
+            held: None,
+        }
+    }
+
+    fn left(&self) -> Duration {
+        let running = self.play_at.saturating_duration_since(Instant::now());
+        self.held.unwrap_or(running)
+    }
 }
 
 struct Switch {
@@ -289,6 +313,7 @@ impl Worker {
         let mut publish_at = None;
         loop {
             self.watch_waiting();
+            self.hold_countdown();
             let deadline = self.current.as_ref().and_then(Current::deadline);
             let sample_at = self.current.as_ref().and_then(|c| c.sample_at);
             let (tasks, sources) = match &mut self.current {
@@ -381,9 +406,10 @@ impl Worker {
                 self.preferred = preferred;
                 return Publish::No;
             }
-            Command::SetAutoplay(on) => {
-                self.autoplay = on;
-                if on {
+            Command::SetAutoplay(autoplay) => {
+                let less = autoplay < self.autoplay;
+                self.autoplay = autoplay;
+                if !less {
                     return Publish::No;
                 }
                 self.cancel_next();
@@ -616,6 +642,7 @@ impl Worker {
             notice: None,
             series: None,
             next: None,
+            chapters: Vec::new(),
             tracks: Vec::new(),
             chosen_tracks: ChosenTracks::default(),
             subtitle_file: None,
@@ -752,6 +779,7 @@ impl Worker {
     fn cancel_next(&mut self) {
         if let Some(next) = self.current.as_mut().and_then(|c| c.next.as_mut()) {
             next.countdown = None;
+            next.refused = next.in_credits;
         }
     }
 
@@ -1061,7 +1089,10 @@ impl Worker {
             PlayerEvent::Position { seconds, .. } => {
                 current.position = seconds;
                 current.get_next_ready();
-                Publish::Soon
+                match current.meet_credits(self.autoplay) {
+                    true => Publish::Now,
+                    false => Publish::Soon,
+                }
             }
             PlayerEvent::Duration { seconds, .. } => {
                 current.duration = Some(seconds);
@@ -1118,9 +1149,13 @@ impl Worker {
                 }
                 Publish::Now
             }
+            PlayerEvent::Chapters { chapters, .. } => {
+                current.chapters = chapters;
+                Publish::No
+            }
             PlayerEvent::Ended { .. } if current.ends_here() => {
                 current.switch = None;
-                current.end(self.autoplay);
+                current.end(self.autoplay >= Autoplay::AtTheEnd);
                 Publish::Now
             }
             PlayerEvent::Ended { .. } if matches!(current.stage, Stage::Starting { .. }) => {
@@ -1139,7 +1174,7 @@ impl Worker {
             }
             PlayerEvent::Ended { .. } => {
                 current.switch = None;
-                current.end(self.autoplay);
+                current.end(self.autoplay >= Autoplay::AtTheEnd);
                 Publish::Now
             }
             PlayerEvent::Failed { reason, .. } if matches!(current.stage, Stage::Playing) => {
@@ -1596,13 +1631,37 @@ impl Worker {
         }
     }
 
+    /// During the credits it runs only while they do.
+    fn hold_countdown(&mut self) {
+        let paused = self.paused;
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        let runs = match current.stage {
+            Stage::Ended => true,
+            Stage::Playing => {
+                let waits = current.buffering || current.seeking || current.switch.is_some();
+                !paused && !waits
+            }
+            _ => false,
+        };
+        if let Some(countdown) = current.next.as_mut().and_then(|n| n.countdown.as_mut()) {
+            match countdown.held {
+                None if !runs => countdown.held = Some(countdown.left()),
+                Some(left) if runs => *countdown = Countdown::new(left),
+                _ => {}
+            }
+        }
+    }
+
     fn time_up(&mut self) -> Publish {
         let now = Instant::now();
         let torrents = self.plays_torrents();
         let Some(current) = &mut self.current else {
             return Publish::No;
         };
-        if let Some(countdown) = current.next.as_mut().and_then(|n| n.countdown.as_mut()) {
+        let countdown = current.next.as_mut().and_then(|n| n.countdown.as_mut());
+        if let Some(countdown) = countdown.filter(|c| c.held.is_none() && c.step_at <= now) {
             if countdown.play_at <= now {
                 return self.play_next();
             }
@@ -1698,10 +1757,13 @@ impl Worker {
                 .map(|next| NextEpisode {
                     video_id: next.video.id.clone(),
                     label: video_label(&next.video),
-                    starts_in_ms: next.countdown.as_ref().map(|countdown| {
-                        let left = countdown.play_at.duration_since(Instant::now());
-                        millis(left.as_secs_f64())
-                    }),
+                    offered: next.in_credits
+                        && !next.refused
+                        && current.is_some_and(|c| matches!(c.stage, Stage::Playing)),
+                    starts_in_ms: next
+                        .countdown
+                        .as_ref()
+                        .map(|countdown| millis(countdown.left().as_secs_f64())),
                 }),
         }
     }
@@ -1722,16 +1784,19 @@ impl Current {
                 give_up_at,
                 prepare_next_at,
             } => Some(prepare_next_at.map_or(give_up_at, |at| at.min(give_up_at))),
-            Stage::Ended => {
-                let countdown = self.next.as_ref()?.countdown.as_ref()?;
-                Some(countdown.step_at.min(countdown.play_at))
-            }
-            Stage::Playing => [self.lost_at, self.show_seek_at]
+            Stage::Ended => self.next_step(),
+            Stage::Playing => [self.lost_at, self.show_seek_at, self.next_step()]
                 .into_iter()
                 .flatten()
                 .min(),
             Stage::Failed => None,
         }
+    }
+
+    /// When the countdown needs attention, if it runs.
+    fn next_step(&self) -> Option<Instant> {
+        let countdown = self.next.as_ref()?.countdown.as_ref()?;
+        countdown.held.is_none().then_some(countdown.step_at)
     }
 
     fn load_id(&self) -> Option<u64> {
@@ -1743,6 +1808,8 @@ impl Current {
         self.next = next_video(&series.videos, &current_id, &series.today).map(|video| Next {
             video: video.clone(),
             title: None,
+            in_credits: false,
+            refused: false,
             countdown: None,
         });
         self.series = Some(series);
@@ -1756,9 +1823,36 @@ impl Current {
         if left <= LOAD_NEXT_BEFORE_END {
             self.open_next();
         }
-        if left <= TEST_NEXT_BEFORE_END {
+        if self
+            .credits_at()
+            .is_some_and(|at| self.position >= at - TEST_NEXT_BEFORE)
+        {
+            self.open_next();
             self.test_next();
         }
+    }
+
+    fn credits_at(&self) -> Option<f64> {
+        let duration = self.duration.filter(|all| *all >= PLACEHOLDER_UNDER)?;
+        Some(credits_at(duration, &self.chapters))
+    }
+
+    /// Offers the next episode once the credits begin. Returns whether that changed.
+    fn meet_credits(&mut self, autoplay: Autoplay) -> bool {
+        let in_credits = self.credits_at().is_some_and(|at| self.position >= at);
+        let Some(next) = &mut self.next else {
+            return false;
+        };
+        if next.in_credits == in_credits {
+            return false;
+        }
+        next.in_credits = in_credits;
+        if !in_credits {
+            next.countdown = None;
+        } else if autoplay == Autoplay::DuringCredits && !next.refused {
+            self.start_countdown();
+        }
+        true
     }
 
     fn open_next(&mut self) {
@@ -1814,11 +1908,8 @@ impl Current {
         self.open_next();
         self.test_next();
         if let Some(next) = &mut self.next {
-            let now = Instant::now();
-            next.countdown = Some(Countdown {
-                play_at: now + COUNTDOWN,
-                step_at: now + COUNTDOWN_STEP,
-            });
+            next.countdown
+                .get_or_insert_with(|| Countdown::new(COUNTDOWN));
         }
     }
 
@@ -1907,6 +1998,7 @@ fn load_id(event: &PlayerEvent) -> Option<u64> {
         | PlayerEvent::BufferingPercent { load_id, .. }
         | PlayerEvent::Buffered { load_id, .. }
         | PlayerEvent::Tracks { load_id, .. }
+        | PlayerEvent::Chapters { load_id, .. }
         | PlayerEvent::Ended { load_id }
         | PlayerEvent::Failed { load_id, .. } => Some(*load_id),
         PlayerEvent::Paused { .. }

@@ -14,12 +14,12 @@ use media_core::{
     history::StartHistory,
     model::Video,
     playback::{
-        Engine, OpenTitle, PlaybackPhase as Phase, PlaybackSnapshot, TitleOpener, TorrentNotice,
-        TorrentUse, TrackPreference,
+        Autoplay, Engine, OpenTitle, PlaybackPhase as Phase, PlaybackSnapshot, TitleOpener,
+        TorrentNotice, TorrentUse, TrackPreference,
         choose::{first_video, next_video, previous_video},
     },
     player::{
-        FailReason, LoadRequest, OpenTorrent, Player, PlayerError, PlayerEvent as Event,
+        Chapter, FailReason, LoadRequest, OpenTorrent, Player, PlayerError, PlayerEvent as Event,
         SubtitleFile, SubtitleStyle, TorrentActivity, TorrentRequest, TorrentSource, Track,
         TrackKind,
     },
@@ -461,7 +461,17 @@ async fn torrent_gets_20_s() {
 #[tokio::test(start_paused = true)]
 async fn next_candidate_is_probed_at_3_s() {
     let r = rig();
-    r.play(&["1080p a", "1080p b", "1080p c"]).await;
+    // The other two are not tested before, because they are not ready.
+    let link = |name, path| json!({"name": name, "url": format!("https://c.example/{path}")});
+    let reply = json!({"streams": [
+        link("1080p", "1080p-a"),
+        link("[RD download] 1080p", "1080p-b"),
+        link("[RD download] 1080p", "1080p-c"),
+    ]});
+    let title = r.title(vec![addon("p", Tier::Primary, &fake(0, Ok(reply)))]);
+    settle().await;
+    r.engine().play_best(title, 0.0);
+    settle().await;
     let first = r.loaded()[0].clone();
     wait_ms(2990).await;
     let before = r.prober.calls().len();
@@ -919,11 +929,13 @@ async fn chosen_source_lost_twice_is_offered() {
     r.at(100.0).await;
     r.fail().await;
     assert_eq!(r.loaded(), ["720p-b", "720p-b"]);
+    // It was tested meanwhile, so the addon's own link gets a chance too.
     r.fail().await;
-    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Failed, 2));
+    r.fail().await;
+    assert_eq!((r.now().phase, r.loaded().len()), (Phase::Failed, 3));
     r.engine().try_next();
     settle().await;
-    assert_eq!(r.loaded()[2], "1080p-a");
+    assert_eq!(r.loaded()[3], "1080p-a");
     assert_eq!(r.last_start(), 100.0);
 }
 
@@ -943,6 +955,12 @@ async fn paused_playback_stays_paused_after_reload() {
 async fn quality_switch_keeps_old_until_tested() {
     let r = rig();
     r.prober.answer("720p-b", 700, Err(FailReason::Refused));
+    let ok = ProbeOk {
+        ms: 700,
+        resolved: "https://cdn.example/720p-c".parse().unwrap(),
+        keeps_headers: true,
+    };
+    r.prober.answer("720p-c", 700, Ok(ok));
     r.playing(&["1080p", "720p b", "720p c"], 600.0).await;
     let old = r.now().stream_id;
     r.engine().set_quality(Quality::Fixed(720));
@@ -964,14 +982,15 @@ async fn quality_switch_keeps_old_until_tested() {
 #[tokio::test(start_paused = true)]
 async fn failed_quality_switch_keeps_playing() {
     let r = rig();
-    for n in 1..=5 {
+    // Twelve are tested by themselves, which leaves six.
+    let mut names = vec!["1080p".to_owned()];
+    for n in 1..=17 {
         r.prober.fail(&format!("720p-{n}"));
+        names.push(format!("720p {n}"));
     }
-    r.playing(
-        &["1080p", "720p 1", "720p 2", "720p 3", "720p 4", "720p 5"],
-        600.0,
-    )
-    .await;
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    r.playing(&names, 600.0).await;
+    wait_ms(1000).await;
     let tests = r.prober.calls().len();
     r.engine().set_quality(Quality::Fixed(720));
     wait_ms(1000).await;
@@ -1022,6 +1041,7 @@ async fn quality_choice_waits_for_skipped_addons() {
 #[tokio::test(start_paused = true)]
 async fn choosing_twice_uses_the_last_choice() {
     let r = rig();
+    r.prober.answer("720p", 5000, Err(FailReason::TimedOut));
     r.playing(&["1080p", "720p", "480p"], 600.0).await;
     r.engine().set_quality(Quality::Fixed(720));
     wait_ms(50).await;
@@ -1293,7 +1313,10 @@ impl Rig {
         ];
         self.engine()
             .set_series(videos, opener.clone(), "2026-12-24");
-        self.engine().set_autoplay(autoplay);
+        self.engine().set_autoplay(match autoplay {
+            true => Autoplay::AtTheEnd,
+            false => Autoplay::Never,
+        });
         settle().await;
         self.first_frame().await;
         self.duration(seconds_long).await;
@@ -1305,6 +1328,10 @@ impl Rig {
         self.send(Event::Ended { load_id });
         settle().await;
         self.wait_out_reopening().await;
+    }
+
+    fn offers_next(&self) -> bool {
+        self.now().next.is_some_and(|next| next.offered)
     }
 
     fn countdown(&self) -> Option<u64> {
@@ -1343,18 +1370,6 @@ async fn prepares_with_five_minutes_left() {
     let follow = context.follow.unwrap();
     assert_eq!(follow.binge_group.as_deref(), Some("g"));
     assert_eq!(follow.install_ids, ["p"]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn probes_with_one_minute_left() {
-    let r = rig();
-    let opener = r.episode(3000.0, true).await;
-    r.at(2900.0).await;
-    wait_ms(2000).await;
-    assert!(opener.prober.calls().is_empty());
-    r.at(2940.0).await;
-    wait_ms(1000).await;
-    assert_eq!(opener.prober.calls(), ["next-g"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1623,8 +1638,10 @@ async fn a_replaced_source_can_be_used_again() {
     r.engine().switch_stream(&id);
     wait_ms(200).await;
     r.first_frame().await;
-    r.fail().await;
-    r.fail().await;
+    // Again, and then the addon's own link instead of the tested address.
+    for _ in 0..3 {
+        r.fail().await;
+    }
     assert_eq!(r.now().phase, Phase::Failed);
     r.engine().try_next();
     settle().await;
@@ -1686,10 +1703,10 @@ async fn sources_can_be_tried_again_after_an_outage() {
     for by_quality in [false, true] {
         let r = rig();
         r.playing(&["1080p", "720p"], 600.0).await;
-        for _ in 0..3 {
+        for _ in 0..4 {
             r.fail().await;
         }
-        assert_eq!((r.now().phase, r.loaded().len()), (Phase::Failed, 3));
+        assert_eq!((r.now().phase, r.loaded().len()), (Phase::Failed, 4));
         assert_eq!(r.now().failures.len(), 2);
         assert!(r.now().offered_stream_id.is_some());
         if by_quality {
@@ -2126,11 +2143,11 @@ async fn turning_autoplay_off_stops_a_countdown() {
     r.at(2999.0).await;
     r.end().await;
     assert!(r.countdown().is_some());
-    r.engine().set_autoplay(false);
+    r.engine().set_autoplay(Autoplay::Never);
     settle().await;
     assert!(r.now().next.is_some() && r.countdown().is_none());
     // This end is over, so turning it on again starts nothing.
-    r.engine().set_autoplay(true);
+    r.engine().set_autoplay(Autoplay::AtTheEnd);
     wait_ms(30_000).await;
     assert_eq!((r.now().phase, r.loaded().len()), (Phase::Ended, 1));
 }
@@ -2813,4 +2830,168 @@ async fn waiting_that_ends_in_time_changes_nothing() {
         wait_ms(1000).await;
     }
     assert_eq!((r.now().phase, r.loaded().len()), (Phase::Playing, 1));
+}
+
+/// An episode of 50 minutes whose credits begin at 2850 s, and what comes next.
+async fn episode_with_credits(r: &Rig, autoplay: Autoplay) {
+    r.episode(3000.0, true).await;
+    r.engine().set_autoplay(autoplay);
+    r.send(Event::Chapters {
+        load_id: 1,
+        chapters: [("Story", 0.0), ("Credits", 2850.0)]
+            .map(|(title, seconds)| Chapter {
+                title: title.into(),
+                seconds,
+            })
+            .to_vec(),
+    });
+    r.at(2849.0).await;
+    assert!(!r.offers_next() && r.countdown().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_episode_starts_during_the_credits() {
+    let r = rig();
+    episode_with_credits(&r, Autoplay::DuringCredits).await;
+    r.at(2850.0).await;
+    assert!(r.offers_next());
+    assert!((9900..=10_000).contains(&r.countdown().unwrap()));
+    assert_eq!(r.now().phase, Phase::Playing);
+    wait_ms(9000).await;
+    assert_eq!(r.loaded().len(), 1);
+    wait_ms(1100).await;
+    assert_eq!(r.loaded(), ["first", "next-g"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn its_links_were_tested_before_the_credits() {
+    let r = rig();
+    let opener = r.episode(3000.0, true).await;
+    r.engine().set_autoplay(Autoplay::DuringCredits);
+    r.at(2899.0).await;
+    wait_ms(1000).await;
+    assert!(opener.prober.calls().is_empty());
+    r.at(2900.0).await;
+    wait_ms(1000).await;
+    assert_eq!(opener.prober.calls()[0], "next-g");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_break_stops_the_count() {
+    let r = rig();
+    episode_with_credits(&r, Autoplay::DuringCredits).await;
+    r.at(2850.0).await;
+    wait_ms(4000).await;
+    let load_id = 1;
+    r.engine().set_paused(true);
+    wait_ms(60_000).await;
+    let left = 5900..=6000;
+    assert!(
+        left.contains(&r.countdown().unwrap()),
+        "{:?}",
+        r.countdown()
+    );
+    r.engine().set_paused(false);
+    for buffering in [true, false] {
+        r.send(Event::Buffering { load_id, buffering });
+        wait_ms(if buffering { 8000 } else { 0 }).await;
+    }
+    assert!(
+        left.contains(&r.countdown().unwrap()),
+        "{:?}",
+        r.countdown()
+    );
+    assert_eq!(r.loaded().len(), 1);
+    wait_ms(6100).await;
+    assert_eq!(r.loaded().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn going_back_takes_the_offer_away() {
+    let r = rig();
+    episode_with_credits(&r, Autoplay::DuringCredits).await;
+    r.at(2860.0).await;
+    r.at(2000.0).await;
+    assert!(!r.offers_next() && r.countdown().is_none());
+    wait_ms(20_000).await;
+    assert_eq!(r.loaded().len(), 1);
+    r.at(2860.0).await;
+    assert!(r.offers_next());
+    assert!((9900..=10_000).contains(&r.countdown().unwrap()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_credits_can_be_watched() {
+    let r = rig();
+    episode_with_credits(&r, Autoplay::DuringCredits).await;
+    r.at(2850.0).await;
+    r.engine().cancel_next();
+    wait_ms(20_000).await;
+    r.at(2900.0).await;
+    assert!(!r.offers_next() && r.countdown().is_none());
+    assert_eq!(r.loaded().len(), 1);
+    r.at(2999.0).await;
+    r.end().await;
+    assert!(r.countdown().is_some(), "as after every other end");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_offer_alone_starts_nothing() {
+    for autoplay in [Autoplay::AtTheEnd, Autoplay::Never] {
+        let r = rig();
+        episode_with_credits(&r, autoplay).await;
+        r.at(2850.0).await;
+        assert!(r.offers_next() && r.countdown().is_none());
+        wait_ms(20_000).await;
+        r.at(2999.0).await;
+        assert_eq!(r.loaded().len(), 1);
+        r.end().await;
+        assert!(!r.offers_next(), "the page of the end has its own button");
+        assert_eq!(r.countdown().is_some(), autoplay == Autoplay::AtTheEnd);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_end_does_not_start_the_count_anew() {
+    let r = rig();
+    episode_with_credits(&r, Autoplay::DuringCredits).await;
+    r.at(2995.0).await;
+    wait_ms(4000).await;
+    r.at(2999.0).await;
+    r.end().await;
+    let left = r.countdown().unwrap();
+    assert!(left <= 6000, "{left}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_source_does_not_end_the_episode() {
+    let r = rig();
+    episode_with_credits(&r, Autoplay::DuringCredits).await;
+    r.at(2850.0).await;
+    wait_ms(8000).await;
+    r.send(Event::Failed {
+        load_id: 1,
+        reason: FailReason::ConnectionLost,
+    });
+    wait_ms(5000).await;
+    assert_eq!(r.loaded(), ["first", "first"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_film_offers_nothing() {
+    let r = rig();
+    r.playing(&["1080p a"], 5.0).await;
+    r.duration(6000.0).await;
+    r.at(5990.0).await;
+    assert!(!r.offers_next());
+}
+
+/// Some addons show one while a file is missing.
+#[tokio::test(start_paused = true)]
+async fn a_short_clip_has_no_credits() {
+    let r = rig();
+    r.episode(175.0, true).await;
+    r.engine().set_autoplay(Autoplay::DuringCredits);
+    r.at(170.0).await;
+    assert!(!r.offers_next() && r.countdown().is_none());
 }

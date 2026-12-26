@@ -14,7 +14,7 @@ use crate::{
     Emit,
     activity::{Activity, LibraryAction},
     api::{AppError, AppEvent, LibraryItem, Reply, TitleState, WatchItem, WatchState},
-    browse::{Browser, preview},
+    browse::{Browser, Picture, preview},
     era::Era,
     recorder::now_ms,
     text::clean,
@@ -74,14 +74,17 @@ impl Shelf {
             .collect();
         next.sort_by_key(|(_, next)| std::cmp::Reverse(next.at));
         next.truncate(MOST_TO_CONTINUE);
+        let pictures = self.browser.list_pictures();
         let next = next.into_iter().map(|(title, next)| WatchItem {
-            meta: describe(title),
+            meta: describe(title, &pictures),
             video_id: next.video_id,
             label: next.label.map(|label| clean(&label, 300)),
             watch: next.watch.as_ref().map(state),
         });
         let continue_watching = next.collect();
-        let library = titles.into_iter().filter_map(|title| item(title, &today));
+        let library = titles
+            .into_iter()
+            .filter_map(|title| item(title, &today, &pictures));
         Ok((library.collect(), continue_watching))
     }
 
@@ -236,7 +239,11 @@ impl Shelf {
 }
 
 /// `None` for titles that are only watched, not in the library.
-fn item(mut title: SavedTitle, today: &str) -> Option<LibraryItem> {
+fn item(
+    mut title: SavedTitle,
+    today: &str,
+    pictures: impl Fn(&str, &str) -> Option<Picture>,
+) -> Option<LibraryItem> {
     let added_at = title.added_at?;
     // Only matters for what to continue.
     title.hidden_at = None;
@@ -253,7 +260,7 @@ fn item(mut title: SavedTitle, today: &str) -> Option<LibraryItem> {
         None => (None, None, None),
     };
     Some(LibraryItem {
-        meta: describe(&title),
+        meta: describe(&title, pictures),
         added_at,
         watched_at: title.watch.iter().map(|w| w.updated_at).max(),
         progress: progress.into(),
@@ -263,9 +270,13 @@ fn item(mut title: SavedTitle, today: &str) -> Option<LibraryItem> {
     })
 }
 
-fn describe(title: &SavedTitle) -> crate::api::MetaPreview {
+/// With the picture from a list, in case it has none or that one is gone.
+fn describe(
+    title: &SavedTitle,
+    pictures: impl Fn(&str, &str) -> Option<Picture>,
+) -> crate::api::MetaPreview {
     let info = &title.info;
-    preview(&MetaPreview {
+    let mut shown = preview(&MetaPreview {
         id: info.id.clone(),
         kind: info.kind.clone(),
         name: info.name.clone(),
@@ -275,7 +286,16 @@ fn describe(title: &SavedTitle) -> crate::api::MetaPreview {
         imdb_rating: None,
         genres: Vec::new(),
         description: None,
-    })
+    });
+    if let Some((poster, shape)) = pictures(&info.kind, &info.id) {
+        if shown.poster.is_none() {
+            shown.poster = Some(poster);
+            shown.poster_shape = shape.into();
+        } else if shown.poster.as_ref() != Some(&poster) {
+            shown.other_poster = Some(poster);
+        }
+    }
+    shown
 }
 
 fn state(state: &library::WatchState) -> WatchState {

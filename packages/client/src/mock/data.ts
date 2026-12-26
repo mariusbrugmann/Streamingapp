@@ -38,6 +38,7 @@ export function title(number: number, shape: PosterShape = "poster"): MetaPrevie
     kind: "movie",
     name,
     poster: art(name, number, SIZES[shape]),
+    otherPoster: null,
     posterShape: shape,
     releaseInfo: String(1984 + ((number * 7) % 42)),
     imdbRating: (5.1 + ((number * 13) % 40) / 10).toFixed(1),

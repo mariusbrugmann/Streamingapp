@@ -218,7 +218,11 @@ fromList: boolean,
 /**
  * With `from_list`: an addon that may have details could not be asked now.
  */
-incomplete: boolean, id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
+incomplete: boolean, id: string, kind: string, name: string, poster: string | null, 
+/**
+ * In case the first one does not load.
+ */
+otherPoster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
 
 /**
  * Without its address, which can contain the full address of an addon.
@@ -229,11 +233,19 @@ export type MetaLink = { name: string, category: string,
  */
 destination: string | null, };
 
-export type MetaPreview = { id: string, kind: string, name: string, poster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
+export type MetaPreview = { id: string, kind: string, name: string, poster: string | null, 
+/**
+ * In case the first one does not load.
+ */
+otherPoster: string | null, posterShape: PosterShape, releaseInfo: string | null, imdbRating: string | null, genres: Array<string>, description: string | null, };
 
 export type MissingItem = { addonId: string, name: string, };
 
 export type NextEpisode = { videoId: string, label: string, 
+/**
+ * Whether the credits run, so that it is worth offering over the picture.
+ */
+offered: boolean, 
 /**
  * Set while the countdown runs.
  */
@@ -258,7 +270,11 @@ quality: Quality,
  */
 autoplayNext: boolean, 
 /**
- * Whether the best link of an open title is tested before Play is pressed.
+ * Whether it does so during the credits. Otherwise only at the very end.
+ */
+nextDuringCredits: boolean, 
+/**
+ * Whether the best sources of an open title are tested before Play is pressed.
  */
 testLinks: boolean, 
 /**

@@ -4,7 +4,10 @@ use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -26,11 +29,15 @@ use crate::{
 /// Titles left sooner than this cause no request.
 const SETTLE: Duration = Duration::from_millis(400);
 const REUSE_FOR: Duration = Duration::from_secs(120);
-/// For links and for torrents.
-const MAX_LEADER_TESTS: usize = 2;
-/// Two torrents are chosen from more sources than one link: a wrong choice costs more.
+/// How many sources are tested unasked, and how many of them at once.
+const LINKS: (usize, usize) = (12, 4);
+const TORRENTS: (usize, usize) = (6, 2);
+/// Tested torrents that wait for Play. Each keeps talking to others.
+const MOST_READY: usize = 2;
+/// A wrong choice costs more with torrents.
 const WAIT_FOR_ADDONS: Duration = Duration::from_millis(1500);
 const TORRENT_LIMIT: Duration = Duration::from_secs(4);
+const TOO_MANY_REQUESTS: u16 = 429;
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 type TestResult = Result<(), FailReason>;
@@ -52,7 +59,7 @@ pub struct Preparer {
 }
 
 impl Preparer {
-    /// Starts testing the title's best link by itself. Must be called inside a Tokio runtime.
+    /// Starts testing the title's best sources by itself. Must be called inside a Tokio runtime.
     pub fn start(session: Arc<StreamSession>, prober: Arc<dyn Prober>, enabled: bool) -> Preparer {
         let mut preparer = Preparer::new(session, prober, enabled);
         preparer.begin();
@@ -68,6 +75,8 @@ impl Preparer {
             enabled,
             tests: Mutex::default(),
             tasks: Mutex::default(),
+            busy: Mutex::default(),
+            plays: AtomicBool::new(false),
         });
         Preparer {
             shared,
@@ -112,6 +121,7 @@ impl Preparer {
         request: TorrentRequest,
         torrents: Arc<dyn TorrentSource>,
     ) -> impl Future<Output = Opened> + Send + use<> {
+        self.shared.plays.store(true, Ordering::Relaxed);
         let test = match self.shared.tests().entry(stream_id.to_owned()) {
             Entry::Occupied(entry) if matches!(entry.get(), Test::Torrent { .. }) => {
                 Some(entry.remove())
@@ -145,8 +155,9 @@ impl Preparer {
         }
     }
 
-    /// `None` unless the source is a direct link.
+    /// For the player. `None` unless the source is a direct link.
     pub fn address(&self, stream_id: &str) -> Option<Prepared> {
+        self.shared.plays.store(true, Ordering::Relaxed);
         let candidate = self.shared.find(stream_id)?;
         let StreamSource::Direct { url, headers } = candidate.stream.source else {
             return None;
@@ -275,6 +286,10 @@ struct Shared {
     enabled: bool,
     tests: Mutex<HashMap<String, Test>>,
     tasks: Mutex<JoinSet<()>>,
+    /// Servers that asked for fewer requests.
+    busy: Mutex<HashSet<String>>,
+    /// Whether a source of this title was handed to the player.
+    plays: AtomicBool,
 }
 
 impl Shared {
@@ -284,6 +299,29 @@ impl Shared {
 
     fn tasks(&self) -> MutexGuard<'_, JoinSet<()>> {
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn busy(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.busy.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets go of tested torrents beyond the best ones.
+    fn keep_the_best(&self) {
+        let ranked: Vec<String> = {
+            let updates = self.session.updates();
+            let now = updates.borrow();
+            let ids = now.streams.iter().map(|r| r.candidate.stream_id.clone());
+            ids.collect()
+        };
+        let mut tests = self.tests();
+        let is_ready = |id: &&String| {
+            matches!(tests.get(*id), Some(Test::Torrent { result, .. })
+                if result.borrow().is_some())
+        };
+        let others: Vec<_> = ranked.iter().filter(is_ready).skip(MOST_READY).collect();
+        for id in others {
+            tests.remove(id);
+        }
     }
 
     fn find(&self, stream_id: &str) -> Option<Candidate> {
@@ -361,7 +399,8 @@ impl Shared {
             (StreamSource::Direct { url, headers }, ..) => {
                 tests.insert(stream_id.to_owned(), Test::Running(running.clone()));
                 self.session.set_probe(stream_id, Probe::Running, None);
-                let test = test_link(self.clone(), stream_id.to_owned(), url, headers, done);
+                let id = stream_id.to_owned();
+                let test = test_link(self.clone(), id, url, headers, by_hand, done);
                 self.tasks().spawn(test);
             }
             (_, Some(request), Some(torrents)) => {
@@ -395,22 +434,53 @@ impl Shared {
         self.enabled && candidate.allow_probe
     }
 
-    /// The next source of one kind to test unasked: the best link, unless it was tested, or the
-    /// best torrent that was not.
-    fn leader(&self, torrents: bool, tested: &HashSet<String>) -> Option<String> {
+    /// The best source of one kind to test unasked that was not tested yet.
+    fn next(&self, torrents: bool, tested: &HashSet<String>) -> Option<String> {
+        let busy = self.busy().clone();
+        let is_wanted = |c: &Candidate| match &c.stream.source {
+            // Asking for one that is not ready could start a download on somebody's account.
+            StreamSource::Direct { url, .. } => {
+                !torrents
+                    && c.facts.cached != Some(false)
+                    && !url.host_str().is_some_and(|host| busy.contains(host))
+            }
+            StreamSource::Torrent { .. } => torrents,
+            _ => false,
+        };
         let (candidate, _) = self.look(|r| {
             let c = &r.candidate;
-            let is_wanted = match c.stream.source {
-                StreamSource::Direct { .. } => !torrents,
-                StreamSource::Torrent { .. } => {
-                    torrents && self.may_test(c) && !tested.contains(&c.stream_id)
-                }
-                _ => false,
-            };
-            is_wanted && r.is_candidate()
+            r.is_candidate() && is_wanted(c) && self.may_test(c) && !tested.contains(&c.stream_id)
         })?;
-        let id = &candidate.stream_id;
-        (self.may_test(&candidate) && !tested.contains(id)).then(|| id.clone())
+        Some(candidate.stream_id)
+    }
+
+    /// Tests the best sources of one kind, a few at a time, as long as new ones turn up.
+    async fn test_best(self: &Arc<Self>, torrents: bool) {
+        let (most, at_once) = if torrents { TORRENTS } else { LINKS };
+        let mut updates = self.session.updates();
+        let mut tested = HashSet::new();
+        let mut running = JoinSet::new();
+        loop {
+            updates.borrow_and_update();
+            while running.len() < at_once
+                && tested.len() < most
+                // Another torrent would take away from what plays.
+                && !(torrents && self.plays.load(Ordering::Relaxed))
+                && let Some(next) = self.next(torrents, &tested)
+            {
+                running.spawn(self.test(&next, false));
+                tested.insert(next);
+            }
+            if running.is_empty() && tested.len() == most {
+                return;
+            }
+            tokio::select! {
+                Some(_) = running.join_next() => {}
+                changed = updates.changed() => if changed.is_err() {
+                    return;
+                },
+            }
+        }
     }
 }
 
@@ -419,12 +489,21 @@ async fn test_link(
     stream_id: String,
     url: Url,
     headers: Vec<(String, String)>,
+    by_hand: bool,
     done: watch::Sender<Option<TestResult>>,
 ) {
     let result = shared.prober.probe(&url, &headers).await;
     let probe = match &result {
         Ok(ok) => Probe::Ok { ms: ok.ms },
         Err(FailReason::TimedOut) => Probe::NoAnswer,
+        // This says nothing about the link.
+        Err(FailReason::HttpStatus(TOO_MANY_REQUESTS)) => {
+            shared.busy().extend(url.host_str().map(str::to_owned));
+            match by_hand {
+                true => Probe::NoAnswer,
+                false => Probe::None,
+            }
+        }
         Err(_) => Probe::Failed,
     };
     shared.session.set_probe(&stream_id, probe, None);
@@ -490,6 +569,7 @@ async fn test_torrent(
     let Ok(torrent) = opened else {
         return;
     };
+    shared.keep_the_best();
     tokio::select! {
         biased;
         hand_over = &mut claimed => {
@@ -524,20 +604,9 @@ pub(crate) fn torrent_request(candidate: &Candidate) -> Option<TorrentRequest> {
     })
 }
 
-/// The second link is tested only when it took the first one's place.
 async fn test_links(shared: Arc<Shared>) {
     sleep(SETTLE).await;
-    let mut updates = shared.session.updates();
-    let mut tested = HashSet::new();
-    while tested.len() < MAX_LEADER_TESTS {
-        updates.borrow_and_update();
-        if let Some(leader) = shared.leader(false, &tested) {
-            let _ = shared.test(&leader, false).await;
-            tested.insert(leader);
-        } else if updates.changed().await.is_err() {
-            return;
-        }
-    }
+    shared.test_best(false).await;
 }
 
 async fn test_torrents(shared: Arc<Shared>) {
@@ -551,15 +620,5 @@ async fn test_torrents(shared: Arc<Shared>) {
         addons.all(|addon| addon.status != AddonStatus::Waiting)
     });
     let _ = timeout(WAIT_FOR_ADDONS, answered).await;
-    let mut tested = HashSet::new();
-    while tested.len() < MAX_LEADER_TESTS {
-        updates.borrow_and_update();
-        if let Some(leader) = shared.leader(true, &tested) {
-            // Not waited for, so that both run at the same time.
-            drop(shared.test(&leader, false));
-            tested.insert(leader);
-        } else if updates.changed().await.is_err() {
-            return;
-        }
-    }
+    shared.test_best(true).await;
 }

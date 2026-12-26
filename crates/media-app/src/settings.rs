@@ -13,7 +13,7 @@ const NAME: &str = "settings";
 const MOST_LANGUAGES: usize = 10;
 /// Counts up when torrents do something that the user was not told before. An answer to an
 /// earlier notice is asked for again.
-const NOTICE: u64 = 2;
+const NOTICE: u64 = 3;
 
 /// A part that is unreadable counts as never set, so that nobody shares torrents by
 /// accident. The other parts are kept.

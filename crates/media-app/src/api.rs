@@ -805,7 +805,9 @@ pub struct PlaybackSettings {
     pub quality: Quality,
     /// Whether the next episode starts by itself.
     pub autoplay_next: bool,
-    /// Whether the best link of an open title is tested before Play is pressed.
+    /// Whether it does so during the credits. Otherwise only at the very end.
+    pub next_during_credits: bool,
+    /// Whether the best sources of an open title are tested before Play is pressed.
     pub test_links: bool,
     /// Whether the graphics card may decode video.
     pub hardware_decoding: bool,
@@ -816,6 +818,7 @@ impl Default for PlaybackSettings {
         PlaybackSettings {
             quality: Quality(ranking::Quality::Auto),
             autoplay_next: true,
+            next_during_credits: true,
             test_links: true,
             hardware_decoding: true,
         }
@@ -1429,6 +1432,8 @@ impl From<&choose::QualityOption> for QualityOption {
 pub struct NextEpisode {
     pub video_id: String,
     pub label: String,
+    /// Whether the credits run, so that it is worth offering over the picture.
+    pub offered: bool,
     /// Set while the countdown runs.
     pub starts_in_ms: Option<u64>,
 }
@@ -1438,6 +1443,7 @@ impl From<&playback::NextEpisode> for NextEpisode {
         NextEpisode {
             video_id: next.video_id.clone(),
             label: crate::text::clean(&next.label, 300),
+            offered: next.offered,
             starts_in_ms: next.starts_in_ms,
         }
     }
@@ -1512,6 +1518,16 @@ pub enum PosterShape {
     Landscape,
 }
 
+impl From<media_core::model::PosterShape> for PosterShape {
+    fn from(shape: media_core::model::PosterShape) -> PosterShape {
+        match shape {
+            media_core::model::PosterShape::Poster => PosterShape::Poster,
+            media_core::model::PosterShape::Square => PosterShape::Square,
+            media_core::model::PosterShape::Landscape => PosterShape::Landscape,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "api.ts")]
@@ -1520,6 +1536,8 @@ pub struct MetaPreview {
     pub kind: String,
     pub name: String,
     pub poster: Option<String>,
+    /// In case the first one does not load.
+    pub other_poster: Option<String>,
     pub poster_shape: PosterShape,
     pub release_info: Option<String>,
     pub imdb_rating: Option<String>,

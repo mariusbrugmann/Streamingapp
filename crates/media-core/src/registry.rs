@@ -6,10 +6,7 @@ mod profiles;
 pub(crate) use profiles::LONGEST_NAME;
 pub use profiles::{AddonChoices, MissingAddon, NewProfile, Profile};
 
-use std::{
-    sync::{Arc, MutexGuard},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -17,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 use crate::{
-    database::Database,
+    database::{Database, Held},
     input::{AddonInput, AddonUrl, Snippet},
     manifest::Manifest,
     ranking::Filters,
@@ -455,7 +452,7 @@ impl Registry {
         Ok(addons)
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    fn db(&self) -> Held<'_> {
         self.db.lock()
     }
 

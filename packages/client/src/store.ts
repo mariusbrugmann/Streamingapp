@@ -55,7 +55,10 @@ export const noFilters: Filters = {
 };
 
 export const newSettings: Settings = {
-  playback: { quality: "auto", autoplayNext: true, testLinks: true, hardwareDecoding: true },
+  playback: {
+    quality: "auto", autoplayNext: true, nextDuringCredits: true, testLinks: true,
+    hardwareDecoding: true,
+  },
   languages: { audio: [], showSubtitles: true, subtitles: [] },
   subtitleStyle: { yellow: false, boxed: false },
   torrents: { useTorrents: "ask", uploadLimitKb: 1000, diskLimitGb: 10 },

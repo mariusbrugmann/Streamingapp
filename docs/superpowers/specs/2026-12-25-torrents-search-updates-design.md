@@ -31,7 +31,7 @@ The owner wants to open the app, find any title, and press Play without wonderin
 
 ### Test before Play
 - Runs only when torrents are **on**, so after the user accepted the notice, and link tests are on for the app and that addon. The notice and Settings say that opening a title then already shows the user's IP address to others. People who accepted the old notice are asked once more, because it promised less. **[call]**
-- After a title was open for 400 ms, the app tests up to two direct links, as now, and up to two torrents, best first. Everything else says "Not tested". Each source has a **Test** button. **[call]**
+- After a title was open for 400 ms, the app tests up to two direct links, as now, and up to two torrents, best first (since 0.1.1: [12 and 6](2026-12-26-version-0.1.1-design.md)). Everything else says "Not tested". Each source has a **Test** button. **[call]**
 - A torrent test finds others who have it, reads the list of files, and fetches the first piece of the chosen file. It ends after 4 s or when the page is left. It reports people found, whether the file list came, and the time to the first piece.
 - Play takes over a running or finished test, so the work is not done twice. An unused one is deleted when the page is left, or after 2 minutes.
 - Sending to others cannot be ruled out entirely during a test; the upload limit applies.

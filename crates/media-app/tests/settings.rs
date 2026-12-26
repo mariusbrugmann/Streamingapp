@@ -29,7 +29,7 @@ async fn play_uses_the_default_quality() {
     let id = open(&r, "movie", "m", None).await.session_id;
     let tested = |s: &StreamSessionView| s.streams.iter().any(|s| s.status == SourceStatus::Fast);
     session(&r, &id, tested).await;
-    assert_eq!(*r.tested.lock().unwrap(), ["720p"]);
+    assert_eq!(r.tested.lock().unwrap()[0], "720p");
     r.play(&id).await;
     assert_eq!(loaded(&r), ["720p"]);
     // A choice for this title is stronger.
@@ -186,7 +186,7 @@ async fn settings_of_stage_6_are_kept() {
 
 #[tokio::test]
 async fn one_unreadable_part_does_not_lose_the_others() {
-    let good = r#""torrents":{"useTorrents":"on","acceptedNotice":2,"uploadLimitKb":500,
+    let good = r#""torrents":{"useTorrents":"on","acceptedNotice":3,"uploadLimitKb":500,
         "diskLimitGb":20}"#;
     for bad in [r#"{"audio":7}"#, r#"{"subtitles":["xx1"]}"#, "null"] {
         let r = left_behind(&[("settings", &format!(r#"{{"languages":{bad},{good}}}"#))]);
@@ -194,6 +194,10 @@ async fn one_unreadable_part_does_not_lose_the_others() {
         assert_eq!(now.torrents.use_torrents, TorrentUse::On, "{bad}");
         assert_eq!(now.languages, Settings::default().languages);
     }
+    // That notice promised fewer tests.
+    let old = r#"{"torrents":{"useTorrents":"on","acceptedNotice":2}}"#;
+    let now = settings(&left_behind(&[("settings", old)])).await;
+    assert_eq!(now.torrents.use_torrents, TorrentUse::Ask);
     let bad = r#"{"torrents":{"useTorrents":"on"},"playback":{"quality":720,"new":1}}"#;
     let now = settings(&left_behind(&[("settings", bad)])).await;
     assert_eq!(now.torrents.use_torrents, TorrentUse::Ask);

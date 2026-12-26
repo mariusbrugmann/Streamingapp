@@ -243,6 +243,16 @@ const all = {
     about: "Nothing watched yet, so that filter finds nothing", route: "/library",
     saved: () => [saved(title(3)), saved(title(6))],
   },
+  "library-pictures": {
+    about: "Pictures from the web, which may not load", route: "/library",
+    saved: () => [
+      saved({ ...title(3), poster: "https://img.example/slow.svg" }),
+      saved({
+        ...title(6), poster: "https://img.example/gone.svg",
+        otherPoster: "https://img.example/list.svg",
+      }),
+    ],
+  },
   "library-addon-gone": {
     about: "The addon that supplied a saved title was removed", route: "/library",
     saved: SAVED, addons: [], catalogs: [], plans: [], asked: [], meta: "gone",
@@ -495,7 +505,14 @@ const all = {
     about: "The next episode is about to start", route: "/player", phase: "playing",
     player: {
       positionMs: 6_700_000,
-      next: { videoId: "e1-2", label: "S1 E2 · Weather Permitting", startsInMs: 8000 },
+      next: { videoId: "e1-2", label: "S1 E2 · Weather Permitting", offered: true, startsInMs: 8000 },
+    },
+  },
+  "player-next-offered": {
+    about: "The credits, when nothing starts by itself", route: "/player", phase: "playing",
+    player: {
+      positionMs: 6_700_000,
+      next: { videoId: "e1-2", label: "S1 E2 · Weather Permitting", offered: true, startsInMs: null },
     },
   },
   "player-asked": {
@@ -519,7 +536,9 @@ const all = {
   "player-ended": { about: "The end", route: "/player", phase: "ended" },
   "player-ended-next": {
     about: "The end, with another episode", route: "/player", phase: "ended",
-    player: { next: { videoId: "e1-2", label: "S1 E2 · Weather Permitting", startsInMs: null } },
+    player: {
+      next: { videoId: "e1-2", label: "S1 E2 · Weather Permitting", offered: false, startsInMs: null },
+    },
   },
 
   "link-received": {
@@ -534,7 +553,10 @@ const all = {
   settings: {
     about: "Everything the app decides", route: "/settings",
     settings: {
-      playback: { quality: 1080, autoplayNext: false, testLinks: true, hardwareDecoding: true },
+      playback: {
+        quality: 1080, autoplayNext: false, nextDuringCredits: true, testLinks: true,
+        hardwareDecoding: true,
+      },
       languages: { audio: ["jpn", "eng"], showSubtitles: true, subtitles: ["eng", "deu", "fra"] },
       subtitleStyle: { yellow: true, boxed: false },
     },

@@ -473,7 +473,7 @@ export function mockTransport(name: ScenarioName): Transport {
     const episode = (at: number) => {
       const video = meta.videos[at];
       return video?.season === 1
-        ? { videoId: video.id, label: label(at) ?? "", startsInMs: null } : null;
+        ? { videoId: video.id, label: label(at) ?? "", offered: false, startsInMs: null } : null;
     };
     return {
       sessionId,
@@ -1020,7 +1020,7 @@ export function mockTransport(name: ScenarioName): Transport {
         void playEpisode(-1);
         return done;
       case "cancelNext":
-        if (player.next) setPlayer({ next: { ...player.next, startsInMs: null } });
+        if (player.next) setPlayer({ next: { ...player.next, offered: false, startsInMs: null } });
         return done;
       case "setPaused": {
         const { paused } = command;

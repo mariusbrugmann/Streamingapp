@@ -23,8 +23,8 @@ use crate::{
     Emit,
     addons::Addons,
     api::{
-        AppError, AppEvent, CatalogRow, ErrorCode, LoadStatus, Meta, MetaLink, MetaPreview,
-        PosterShape, Reply, Trailer, Video,
+        AppError, AppEvent, CatalogRow, ErrorCode, LoadStatus, Meta, MetaLink, MetaPreview, Reply,
+        Trailer, Video,
     },
     links,
     lists::{self, Lists},
@@ -246,6 +246,12 @@ impl Browser {
         }
     }
 
+    /// Finds the picture that a list has for a title.
+    pub fn list_pictures(&self) -> impl Fn(&str, &str) -> Option<Picture> {
+        let find = self.fetcher.lists.finder();
+        move |kind, id| picture(find(kind, id)?.1)
+    }
+
     /// Another profile may have other addons to ask about it.
     fn asked(&self, kind: &str, id: &str) -> Result<Asked, AppError> {
         let profile = self.fetcher.addons.registry.active_profile()?;
@@ -263,7 +269,14 @@ impl Browser {
         for addon in candidates {
             let found = self.fetcher.get(&addon, &request).await;
             match found.and_then(|body| parse_meta(&body)) {
-                Ok(Some(meta)) => {
+                Ok(Some(mut meta)) => {
+                    let shown = &mut meta.preview;
+                    if shown.poster.as_deref().and_then(image).is_none()
+                        && let Some((poster, shape)) = self.fetcher.picture(kind, id)
+                    {
+                        shown.poster = Some(poster);
+                        shown.poster_shape = shape;
+                    }
                     return Ok(Details {
                         meta: Arc::new(meta),
                         install_id: addon.install_id,
@@ -409,6 +422,8 @@ impl Source {
 }
 
 type Key = (String, Request);
+/// Its address and shape.
+pub type Picture = (String, model::PosterShape);
 
 /// Asks addons for catalogs and details and remembers the answers.
 struct Fetcher {
@@ -473,12 +488,30 @@ impl Fetcher {
         Ok(body)
     }
 
+    /// The picture under which an open title was shown before.
+    fn picture(&self, kind: &str, id: &str) -> Option<Picture> {
+        let listed = self.lists.find(kind, id);
+        listed.and_then(|(_, item)| picture(item)).or_else(|| {
+            let kept = lock(&self.kept);
+            let shown = kept.iter().filter(|((_, r), _)| r.resource == "catalog");
+            shown
+                .flat_map(|(_, (_, body))| parse_catalog(body).unwrap_or_default())
+                .filter(|item| item.kind == kind && item.id == id)
+                .find_map(picture)
+        })
+    }
+
     fn kept(&self, addon: &InstalledAddon, request: &Request) -> Option<Arc<Value>> {
         let key = (addon.install_id.clone(), request.clone());
         let kept = lock(&self.kept);
         let (until, body) = kept.get(&key)?;
         (Instant::now() < *until).then(|| body.clone())
     }
+}
+
+fn picture(item: model::MetaPreview) -> Option<Picture> {
+    let address = item.poster.as_deref().and_then(image)?;
+    Some((address, item.poster_shape))
 }
 
 /// Each title once, however often the addon lists it. One whose type cannot be shown is
@@ -497,11 +530,8 @@ pub fn preview(item: &model::MetaPreview) -> MetaPreview {
         kind: item.kind.clone(),
         name: clean(&item.name, 300),
         poster: item.poster.as_deref().and_then(image),
-        poster_shape: match item.poster_shape {
-            model::PosterShape::Poster => PosterShape::Poster,
-            model::PosterShape::Square => PosterShape::Square,
-            model::PosterShape::Landscape => PosterShape::Landscape,
-        },
+        other_poster: None,
+        poster_shape: item.poster_shape.into(),
         release_info: short(&item.release_info),
         imdb_rating: short(&item.imdb_rating),
         genres: list(&item.genres),

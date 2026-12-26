@@ -95,13 +95,22 @@ function Playback() {
         on={playback.autoplayNext}
         change={(autoplayNext) => change({ autoplayNext })}
       />
+      {playback.autoplayNext && (
+        <Switch
+          label="Start it during the credits"
+          on={playback.nextDuringCredits}
+          change={(nextDuringCredits) => change({ nextDuringCredits })}
+        >
+          You have 10 seconds to stay. When off, it starts after the very end.
+        </Switch>
+      )}
       <Switch
         label="Test links and torrents before playing"
         on={playback.testLinks}
         change={(testLinks) => change({ testLinks })}
       >
-        Makes playing start faster and skips broken sources. The best links and torrents are
-        contacted as soon as a title is open.
+        Finds the source that starts fastest and skips broken ones. Up to 12 links and 6 torrents
+        are contacted as soon as a title is open.
       </Switch>
       <Switch
         label="Use the graphics card to decode video"
