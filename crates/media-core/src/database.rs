@@ -224,6 +224,9 @@ impl Database {
             tx.pragma_update(None, "user_version", VERSIONS.len() as u32)?;
         }
         tx.commit()?;
+        // A transaction that reads before it writes is refused when changes were moved between.
+        // So each takes its turn to write at its start, and waits for it when necessary.
+        db.set_transaction_behavior(TransactionBehavior::Immediate);
         let (changed, changes) = sync_channel(1);
         // Not possible on some network drives. Then every change waits for the disk, as usual.
         let mode = db.query_row("PRAGMA journal_mode = WAL", [], |row| {
@@ -386,6 +389,33 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(10));
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Whoever had read something was refused at once when the changes were moved before it wrote.
+    #[test]
+    fn a_change_that_reads_first_is_never_refused() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("app.db");
+        let db = Database::open(&path).unwrap();
+        db.set_setting("n", "0").unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.busy_timeout(Duration::ZERO).unwrap();
+        let fold = |how: &str| {
+            let sql = format!("PRAGMA wal_checkpoint({how})");
+            other.query_row(&sql, [], |_| Ok(())).unwrap();
+        };
+        fold("PASSIVE");
+        let mut held = db.lock();
+        let tx = held.transaction().unwrap();
+        let count = |tx: &Connection| -> i64 {
+            tx.query_row("SELECT count(*) FROM settings", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert!(count(&tx) > 0);
+        fold("TRUNCATE");
+        tx.execute("DELETE FROM settings", []).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(count(&held), 0);
     }
 
     #[test]
