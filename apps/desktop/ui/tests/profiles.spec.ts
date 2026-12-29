@@ -227,6 +227,18 @@ test("a title asks the addons of the new profile", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Source filters for Kids" })).toBeVisible();
 });
 
+test("the top bar fits the smallest window in a wide font too", async ({ page }) => {
+  await page.setViewportSize(SIZES[0]!);
+  await open(page, "profiles-many");
+  await expect(card(page, "Default")).toBeVisible();
+  await page.evaluate(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('* { font-family: "DejaVu Sans", Verdana !important; }');
+    document.adoptedStyleSheets = [sheet];
+  });
+  await fits(page);
+});
+
 test("the profiles fit every window", async ({ page }) => {
   for (const size of SIZES) {
     await page.setViewportSize(size);

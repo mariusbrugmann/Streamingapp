@@ -95,8 +95,19 @@ test("someone fills the empty app", async ({ page }) => {
 test("the app goes on after a dead source", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: "A film with a dead source" }).click();
-  await app(page).getByRole("button", { name: "Play", exact: true }).click();
-  await expect(app(page).getByRole("heading", { name: "Trying another source" })).toBeVisible();
+  const play = app(page).getByRole("button", { name: "Play", exact: true });
+  // It says so only for a moment, which a look now and then can miss.
+  const body = await app(page).locator("body").elementHandle();
+  await expect(play).toBeVisible();
+  const seen = await body!.evaluateHandle((inside) => {
+    const state = { done: false };
+    new MutationObserver(() => {
+      state.done ||= inside.textContent!.includes("Trying another source");
+    }).observe(inside, { subtree: true, childList: true, characterData: true });
+    return state;
+  });
+  await play.click();
+  await expect.poll(() => seen.evaluate((state) => state.done)).toBe(true);
   await expect(app(page).getByRole("button", { name: "Pause" })).toBeAttached();
 });
 
