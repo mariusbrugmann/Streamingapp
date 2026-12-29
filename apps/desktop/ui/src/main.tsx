@@ -2,8 +2,11 @@ import { createRoot } from "react-dom/client";
 import { createClient, type Command } from "@app/client";
 import { App } from "./app.tsx";
 import { ClientContext } from "./state.ts";
+import { setAccent } from "./theme.ts";
 import "./style.css";
 
+// The window says it before the page loads, so that no other colour is seen first.
+setAccent((window as { accentColour?: unknown }).accentColour);
 const root = createRoot(document.getElementById("root")!);
 
 if (import.meta.env.DEV || import.meta.env.MODE === "mock") {
@@ -15,7 +18,7 @@ if (import.meta.env.DEV || import.meta.env.MODE === "mock") {
   const transport = mockTransport(name);
   // Lets tests see what the interface asked for.
   const sentCommands: Command[] = [];
-  Object.assign(window, { sentCommands });
+  Object.assign(window, { sentCommands, setAccent });
   const send = (command: Command) => {
     sentCommands.push(command);
     return transport.send(command);
@@ -26,7 +29,8 @@ if (import.meta.env.DEV || import.meta.env.MODE === "mock") {
     </ClientContext>,
   );
 } else {
-  const { tauriTransport } = await import("@app/client/tauri");
+  const { onAccent, tauriTransport } = await import("@app/client/tauri");
+  onAccent(setAccent);
   root.render(
     <ClientContext value={createClient(tauriTransport())}><App /></ClientContext>,
   );

@@ -9,6 +9,9 @@ function on<T>(name: string, listener: (value: T) => void): () => void {
   return () => void stop.then((end) => end());
 }
 
+/** Tells of each change of the accent colour of Windows, as "#rrggbb". */
+export const onAccent = (listener: (accent: string) => void) => on("accent", listener);
+
 /** The connection to the real app. */
 export function tauriTransport(): Transport {
   // Events sent before anyone listens would be lost, so the first command waits.

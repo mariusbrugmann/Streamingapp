@@ -1,16 +1,6 @@
-/* A template. Everything here can be replaced; the behaviour is in the components. */
+/* The colours come from theme.ts, which makes them from the accent colour of Windows. */
 
 :root {
-  --ground: #1b2029;
-  --panel: #262d39;
-  --raised: #353e4e;
-  --line: #556176;
-  --text: #f2f4f8;
-  --dim: #b9c2d0;
-  --accent: #f3c35c;
-  --on-accent: #211a08;
-  --bad: #ffab9e;
-  --good: #a3dcb0;
   /* Grows slowly with the window, so a 4K screen without scaling stays readable. */
   font: 400 clamp(15px, 11.5px + 0.35vw, 26px) / 1.45 "Segoe UI Variable Text", "Segoe UI",
     system-ui, sans-serif;
@@ -18,7 +8,7 @@
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
-body { background: var(--ground); color: var(--text); overflow: hidden; color-scheme: dark; }
+body { background: var(--ground); color: var(--text); overflow: hidden; }
 /* While a video plays, the window behind the page shows through. */
 .video body { background: none; }
 #root { display: flex; flex-direction: column; }
@@ -98,7 +88,7 @@ main { flex: 1; min-height: 0; overflow: hidden auto; padding: 1.5rem; }
   align-items: center;
   max-width: min(40rem, 90vw);
   padding: 0.8rem 1.2rem;
-  background: #4a2a27;
+  background: var(--panel);
   border: 1px solid var(--bad);
   border-radius: 0.35rem;
   z-index: 10;
@@ -316,7 +306,7 @@ dialog .foot {
   border-top: 1px solid var(--line);
 }
 dialog .foot [role="status"] { margin-right: auto; }
-.danger { background: var(--bad); color: #2a0f0b; font-weight: 650; }
+.danger { background: var(--bad); color: var(--ground); font-weight: 650; }
 
 /* Player. Everything that lies over the video has its own solid ground. */
 

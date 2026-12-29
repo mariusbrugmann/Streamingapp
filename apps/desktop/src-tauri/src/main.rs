@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod accent;
+#[cfg(windows)]
 mod layering;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod startup;

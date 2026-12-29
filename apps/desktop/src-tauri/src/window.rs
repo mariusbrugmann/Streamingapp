@@ -28,6 +28,7 @@ use tokio::sync::mpsc;
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 use crate::{
+    accent::Accent,
     layering,
     startup::{StartupError, is_own_page, is_web_address, is_youtube, link_in},
     stremio_links::windows::Registration,
@@ -125,15 +126,18 @@ fn bring_forward(app: &AppHandle) {
     }
 }
 
-fn build_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+fn build_window(app: &AppHandle, accent: Option<&Accent>) -> tauri::Result<WebviewWindow> {
     let config = &app.config().app.windows[0];
     let browser = app.clone();
+    // Before the page loads, so that it never shows in another colour first.
+    let colour = accent.and_then(Accent::colour).unwrap_or_default();
     WebviewWindowBuilder::from_config(app, config)?
         // It would save whatever is typed, and so the private keys in addon links.
         .general_autofill_enabled(false)
         // Its cache would keep the addresses of posters, which can hold such keys too.
         .incognito(true)
         .prevent_overflow()
+        .initialization_script(format!("window.accentColour = {colour:?};"))
         .on_navigation(is_own_page)
         .on_new_window(move |url, _| {
             if is_youtube(&url) {
@@ -363,7 +367,17 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
-            let window = build_window(&handle)?;
+            let accent = Accent::new();
+            let window = build_window(&handle, accent.as_ref())?;
+            if let Some(accent) = accent {
+                let page = window.clone();
+                accent.on_change(move |colour| {
+                    trace(&format!("accent {colour}"));
+                    // Only fails while the window is closing.
+                    let _ = page.emit("accent", colour);
+                });
+                app.manage(accent);
+            }
             let running = match start(&handle, &window) {
                 Ok(running) => Some(running),
                 Err(error) => {

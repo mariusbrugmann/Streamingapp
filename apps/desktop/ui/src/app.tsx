@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { InstallDialog } from "./parts/InstallDialog.tsx";
 import { Menu } from "./parts/Menu.tsx";
 import { Notice } from "./parts/Notice.tsx";
@@ -19,6 +19,7 @@ import { Search, SHORTEST_SEARCH } from "./screens/Search.tsx";
 import { Settings } from "./screens/Settings.tsx";
 import { YouTube } from "./screens/YouTube.tsx";
 import { attempt, closeTitle, setProblem, useApp, useClient, useProblem } from "./state.ts";
+import { keepDark } from "./theme.ts";
 
 /** These fill the window. They keep the title they came from, so that going back finds its sources. */
 const WATCHING: Route["page"][] = ["player", "youtube"];
@@ -35,6 +36,8 @@ export function App({ extra }: {
   const profile = useApp((s) => s.profiles.find((p) => p.active)?.id);
   const page = useRef<HTMLElement>(null);
   useRestoredPage(page);
+  // Before it is painted, so that the player never flashes.
+  useLayoutEffect(() => keepDark(WATCHING.includes(route.page)), [route.page]);
 
   useEffect(() => setProblem(null), [place.key]);
   useEffect(() => {
