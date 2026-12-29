@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Streamingapp: a media player for Windows that starts empty</title>
+    <meta name="description" content="A free media player for Windows. You add the addons, it finds the best source for a film and plays it. It comes without films and without addons.">
+    <meta name="theme-color" content="#038387">
+    <link rel="canonical" href="https://mariusbrugmann.github.io/Streamingapp/">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://mariusbrugmann.github.io/Streamingapp/">
+    <meta property="og:title" content="Streamingapp: it starts empty, you fill it">
+    <meta property="og:description" content="A free media player for Windows that plays films and series from the addons you choose.">
+    <meta property="og:image" content="https://mariusbrugmann.github.io/Streamingapp/pictures/social.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="app/favicon.svg" type="image/svg+xml" vite-ignore>
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="film.css">
+    <script type="module" src="site.ts"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to the content</a>
+
+    <header class="opening">
+      <nav aria-label="This page">
+        <a class="brand" href="#top" id="top">
+          <svg viewBox="0 0 64 64" aria-hidden="true"><path class="behind" d="M6.5 8.5A4 4 0 0 1 12.37 4.96L23.93 11.06L15.21 57.54L12.37 59.04A4 4 0 0 1 6.5 55.5z"/><path class="front" d="M27.11 12.74L56.87 28.46A4 4 0 0 1 56.87 35.54L19.1 55.49z"/></svg>
+          Streamingapp
+        </a>
+        <ul>
+          <li><a href="#try">Try it here</a></li>
+          <li><a href="#what">What it is</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="https://github.com/mariusbrugmann/Streamingapp">Code</a></li>
+        </ul>
+      </nav>
+      <div class="offer">
+        <h1>It starts empty. You fill it.</h1>
+        <div>
+          <p>Streamingapp is a free media player for Windows. You add the addons. It finds the best source for a film, and plays it.</p>
+          <a class="button" href="https://github.com/mariusbrugmann/Streamingapp/releases/latest">Download for Windows</a>
+        </div>
+      </div>
+      <figure>
+        <div class="film" aria-hidden="true"><img src="pictures/film.jpg" alt="" width="1920" height="1080" vite-ignore></div>
+        <figcaption>
+          <span class="hidden">A silent film of the app. It opens without anything in it. An addon is added by its link, and film posters fill the window. A film is opened, its sources are tested, and it plays. The source fails, and the next one goes on in the same place. At the end the window changes its colour.</span>
+          <button type="button" id="film-button" hidden>Pause the film</button>
+        </figcaption>
+      </figure>
+    </header>
+
+    <main id="main" aria-label="About the app">
+      <section id="try" aria-labelledby="try-title">
+        <div class="lead">
+          <h2 id="try-title">Try it here</h2>
+          <p>This is the real interface, running in your browser. The films and addons in it are invented, and nothing you do here leaves this page.</p>
+        </div>
+        <div class="bench">
+          <div class="controls">
+            <fieldset>
+              <legend>Begin with</legend>
+              <div class="choices">
+                <button type="button" data-scene="demo-empty#/addons" aria-pressed="true">Nothing installed</button>
+                <button type="button" data-scene="demo#/" aria-pressed="false">Films in it</button>
+                <button type="button" data-scene="demo-title#/title/movie/m1" aria-pressed="false">A film with a dead source</button>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Your Windows colour</legend>
+              <div class="colours">
+                <label><input type="radio" name="accent" value="#038387" checked><span style="--c:#038387">Teal</span></label>
+                <label><input type="radio" name="accent" value="#0078d4"><span style="--c:#0078d4">Blue</span></label>
+                <label><input type="radio" name="accent" value="#ca5010"><span style="--c:#ca5010">Orange</span></label>
+                <label><input type="radio" name="accent" value="#e3008c"><span style="--c:#e3008c">Pink</span></label>
+                <label><input type="radio" name="accent" value="#ffb900"><span style="--c:#ffb900">Gold</span></label>
+                <label><input type="radio" name="accent" value="#10893e"><span style="--c:#10893e">Green</span></label>
+                <label class="own"><input type="color" id="own" value="#744da9"><span>Another</span></label>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Light or dark</legend>
+              <div class="choices">
+                <button type="button" data-dark="false" aria-pressed="false">Light</button>
+                <button type="button" data-dark="true" aria-pressed="false">Dark</button>
+              </div>
+            </fieldset>
+          </div>
+          <p class="hint" role="status" id="hint">Choose “Install an addon” and paste any address, such as https://films.example/manifest.json. Every address works here.</p>
+          <div class="screen"><iframe id="app" title="Streamingapp, with invented films" loading="lazy"></iframe></div>
+        </div>
+      </section>
+
+      <section id="what" class="split" aria-labelledby="what-title">
+        <h2 id="what-title" class="hidden">What it is and what it isn’t</h2>
+        <div class="is">
+          <h3>What it is</h3>
+          <ul>
+            <li><strong>A player for Windows 10 and 11.</strong> It plays films and series in one window.</li>
+            <li><strong>One place for your addons.</strong> It works with addons made for the open Stremio addon protocol, and asks them all at once.</li>
+            <li><strong>A memory.</strong> It keeps your library and knows where you stopped.</li>
+            <li><strong>Free software.</strong> Everyone can read, check and change its code.</li>
+          </ul>
+        </div>
+        <div class="isnt">
+          <h3>What it isn’t</h3>
+          <ul>
+            <li><strong>Not a streaming service.</strong> It has no films, and nobody sells you any.</li>
+            <li><strong>Not a place to find addons.</strong> It comes with none and suggests none. You choose them, and what you use them for is up to you.</li>
+            <li><strong>Not from Stremio.</strong> It is a separate project without any connection to them.</li>
+            <li><strong>Not for phones, TVs, Mac or Linux.</strong> Windows only.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="sources" aria-labelledby="sources-title">
+        <div class="lead">
+          <h2 id="sources-title">When a source fails, the film goes on</h2>
+          <p>One film often has many sources. Some are slow, and some no longer work. When you open a title, the app tests up to 12 links, so that Play can begin with a good one that starts fast. If that one stops, the next takes over where you were.</p>
+        </div>
+        <div class="breaker">
+          <div class="picture" aria-hidden="true"><div id="picture"></div><p id="picture-time">0:41:07</p></div>
+          <div>
+            <p class="simulation">A simulation. Break it yourself:</p>
+            <ol id="chain"></ol>
+            <p role="status" id="chain-says"></p>
+            <button type="button" class="button" id="break">Make this source fail</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="more" aria-labelledby="more-title">
+        <h2 id="more-title">Around the film</h2>
+        <div class="views">
+          <figure class="large">
+            <img src="pictures/library.png" alt="The library: posters of films and series, each with how far it was watched" width="2560" height="1440" loading="lazy" vite-ignore>
+            <figcaption><h3>Your library</h3><p>Keep what you want to see, and go on where you stopped. After an episode comes the next one.</p></figcaption>
+          </figure>
+          <figure>
+            <img src="pictures/search.png" alt="Search results for “the”, shown while typing" width="2560" height="1440" loading="lazy" vite-ignore>
+            <figcaption><h3>Search that answers at once</h3><p>The app keeps your addons’ lists on your PC. So titles appear while you type, also without internet.</p></figcaption>
+          </figure>
+          <figure>
+            <img src="pictures/subtitles.png" alt="The player with its list of subtitles open" width="2560" height="1440" loading="lazy" vite-ignore>
+            <figcaption><h3>Subtitles and sound</h3><p>From the video, from addons, or from a file of yours. Say once which languages you want.</p></figcaption>
+          </figure>
+        </div>
+        <p class="also">There are also filters for sources you do not want, such as files that are too large, and profiles that each have their own addons.</p>
+      </section>
+
+      <section id="privacy" aria-labelledby="privacy-title">
+        <div class="lead">
+          <h2 id="privacy-title">Who learns what</h2>
+          <p>There is no account, no statistics and no crash report. The makers of the app learn nothing. But a player has to ask others for films, and whoever it asks sees your IP address.</p>
+        </div>
+        <dl>
+          <div><dt>The makers</dt><dd>Nothing.</dd></div>
+          <div><dt>Your addons</dt><dd>Which titles you open, and what you search for.</dd></div>
+          <div><dt>Sites with pictures and videos</dt><dd>That your PC fetches them. The app also tests links when you open a title, before you press Play. You can turn the tests off.</dd></div>
+          <div><dt>GitHub</dt><dd>That the app looks for a new version, once a day. You can turn that off too.</dd></div>
+          <div><dt>YouTube</dt><dd>Which trailer or video you open there. Nothing before you do.</dd></div>
+        </dl>
+        <p><a href="https://github.com/mariusbrugmann/Streamingapp/blob/main/docs/privacy.md">Read everything about privacy</a></p>
+      </section>
+
+      <section id="torrents" aria-labelledby="torrents-title">
+        <h2 id="torrents-title">Torrents stay off until you say yes</h2>
+        <div>
+          <p>Some addons offer torrents. With those, strangers see your IP address and get parts of the film from you. So the app first tells you that, and asks.</p>
+          <p>If you say yes, you can limit how much it sends and stores, or let torrents go through a SOCKS5 proxy. If the proxy fails, torrents stop. They never go around it.</p>
+        </div>
+      </section>
+
+      <section id="install" aria-labelledby="install-title">
+        <h2 id="install-title">Install it in three steps</h2>
+        <ol>
+          <li><h3>Download it</h3><p>Get the file that ends in <b>-setup.exe</b>. You need a 64-bit Windows 10 or 11.</p>
+            <a class="button" href="https://github.com/mariusbrugmann/Streamingapp/releases/latest">Download for Windows</a></li>
+          <li><h3>Run it</h3><p>It needs no administrator. Windows may warn you about an unknown publisher: choose <b>More info</b>, then <b>Run anyway</b>.</p></li>
+          <li><h3>Add an addon</h3><p>Open <b>Addons</b> and paste the link of one that you trust.</p></li>
+        </ol>
+        <details>
+          <summary>Why does Windows warn me, and how can I check the file?</summary>
+          <p>Windows warns about programs without a certificate from a company it knows. Those cost money every year, and this project has none.</p>
+          <p>To be sure that you have the file that was published, open PowerShell in your Downloads folder, run this, and compare the result with <b>SHA256SUMS</b> on the download page.</p>
+          <pre tabindex="0" aria-label="Command for PowerShell"><code>Get-FileHash (Get-Item *-setup.exe)</code></pre>
+        </details>
+      </section>
+
+      <section id="questions" aria-labelledby="questions-title">
+        <h2 id="questions-title">Questions</h2>
+        <div>
+          <details><summary>Where do I get addons?</summary><p>Not from this project. It does not name or recommend any. An addon is a web address, and you decide which ones you trust.</p></details>
+          <details><summary>Does it cost anything?</summary><p>No. The app is free. Some addons or services may want money, but that is between you and them.</p></details>
+          <details><summary>Is it legal?</summary><p>The app is a player, like a browser is for web pages. What you may watch depends on the source and on where you live. You are responsible for that.</p></details>
+          <details><summary>Does it update itself?</summary><p>It looks once a day and tells you. It installs a new version only when you say so and the signature is right.</p></details>
+          <details><summary>How do I remove everything?</summary><p>Remove it in Windows like any other program, and tick <b>Delete the application data</b>. Files that you exported stay in your Downloads folder.</p></details>
+          <details><summary>Something does not work. What now?</summary><p><a href="https://github.com/mariusbrugmann/Streamingapp/issues/new/choose">Open an issue</a>. Never post an addon link with your settings in it, or the link of a stream. Others could use your accounts with them.</p></details>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <p>Streamingapp is free software under the <a href="https://github.com/mariusbrugmann/Streamingapp/blob/main/LICENSE">GPL 3.0 or later</a>. All films on this page are invented.</p>
+      <ul>
+        <li><a href="https://github.com/mariusbrugmann/Streamingapp">Code on GitHub</a></li>
+        <li><a href="https://github.com/mariusbrugmann/Streamingapp/blob/main/docs/development.md">For developers</a></li>
+        <li><a href="https://github.com/mariusbrugmann/Streamingapp/releases">All versions</a></li>
+      </ul>
+      <p>This page loads nothing from other sites and counts nobody. GitHub hosts it and sees your IP address.</p>
+    </footer>
+  </body>
+</html>

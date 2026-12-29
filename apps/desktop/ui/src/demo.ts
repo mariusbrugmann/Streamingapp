@@ -13,3 +13,16 @@ export function pretendVideo() {
   new MutationObserver(show).observe(document.documentElement, { attributeFilter: ["class"] });
   show();
 }
+
+/**
+ * Whoever loads the page around this one has not chosen it yet. Then taking the focus would make
+ * that page jump here, so that waits until someone does something in it.
+ */
+export function waitForFocus() {
+  const { focus } = HTMLElement.prototype;
+  HTMLElement.prototype.focus = () => {};
+  const begin = () => { HTMLElement.prototype.focus = focus; };
+  for (const type of ["pointerdown", "keydown"]) {
+    addEventListener(type, begin, { capture: true, once: true });
+  }
+}

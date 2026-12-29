@@ -55,8 +55,8 @@ export type Scenario = {
   };
   /** The title's own text, when it matters. */
   title?: MetaPreview;
-  /** Without a rating, which would name a real site next to an invented film. */
-  unrated?: true;
+  /** On the website: without ratings, which name a real site, and without warnings about addons. */
+  shown?: true;
   /** Trailers, and pages about the title. */
   more?: Pick<Meta, "trailers" | "links">;
   asked?: SourcePlan[];
@@ -207,16 +207,18 @@ const SHOWN_SAVED = (): Saved[] => [
   saved(series(8), { "e1-3": left(6_000_000), "e1-2": seen(), "e1-1": seen() }),
   saved(title(5), { m5: left(4_000_000) }, false),
   saved(title(3), { m3: left(1_200_000) }, false),
-  saved(title(0)),
+  ...[0, 2, 4, 6, 9, 13, 17, 19, 22].map((n) => saved(title(n))),
 ];
+/** Every name once. */
+const SHOWN_LISTS = { titles: titles(0, 24) };
 const SHOWN_SOURCES = (): SourcePlan[] => {
   const from = (name: string, change: Partial<StreamItem>) =>
     stream(name, { description: "English, with subtitles", ...change });
   return [
     { installId: "details", name: "Example Films", afterMs: 250, status: "done", streams: [
-      from("Paper Lanterns 1080p, dead link", { addonNames: ["Example Films"], status: "slow" }),
+      from("Paper Lanterns 1080p, dead link", { addonNames: ["Example Films"], status: "fast" }),
       from("Paper Lanterns 1080p", { addonNames: ["Example Films"], status: "fast", videoCodec: "H.264" }),
-      from("Paper Lanterns 720p", { addonNames: ["Example Films"], status: "fast" }),
+      from("Paper Lanterns 720p", { addonNames: ["Example Films"], status: "slow" }),
     ] },
     { installId: "second", name: "Example Backup", afterMs: 700, status: "done", streams: [
       from("Paper Lanterns 2160p", {
@@ -726,18 +728,18 @@ const all = {
 
   // For the website. These use words that everyone can see, not those that try the layout.
   demo: {
-    about: "The website: with addons", route: "/", unrated: true, addons: SHOWN_ADDONS,
+    about: "The website: with addons", route: "/", shown: true, addons: SHOWN_ADDONS, lists: SHOWN_LISTS,
     saved: SHOWN_SAVED, catalogs: shownCatalogs("details"),
     plans: SHOWN_ROWS, asked: SHOWN_SOURCES(),
   },
   "demo-empty": {
-    about: "The website: as installed", route: "/", unrated: true, addons: [],
+    about: "The website: as installed", route: "/", shown: true, addons: [], lists: SHOWN_LISTS,
     // The first addon that is installed, whatever its address, supplies them.
-    catalogs: shownCatalogs("installed-1", "Your addon"), plans: SHOWN_ROWS,
+    catalogs: shownCatalogs("installed-1", "your addon"), plans: SHOWN_ROWS,
     asked: SHOWN_SOURCES(),
   },
   "demo-title": {
-    about: "The website: a film whose best source is dead", route: MOVIE, unrated: true, addons: SHOWN_ADDONS,
+    about: "The website: a film whose best source is dead", route: MOVIE, shown: true, addons: SHOWN_ADDONS,
     catalogs: shownCatalogs("details"), plans: SHOWN_ROWS, asked: SHOWN_SOURCES(),
   },
   "demo-playing": {

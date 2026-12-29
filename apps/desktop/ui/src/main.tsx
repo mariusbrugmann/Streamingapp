@@ -22,8 +22,9 @@ if (import.meta.env.DEV || import.meta.env.MODE === "mock") {
   // On the website, which has its own buttons for this.
   const demo = new URLSearchParams(location.search).has("demo");
   if (demo) {
-    const { pretendVideo } = await import("./pretendVideo.ts");
+    const { pretendVideo, waitForFocus } = await import("./demo.ts");
     pretendVideo();
+    waitForFocus();
   }
   const send = (command: Command) => {
     sentCommands.push(command);

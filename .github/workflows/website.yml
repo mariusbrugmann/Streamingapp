@@ -1,0 +1,45 @@
+name: Website
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - website/**
+      - apps/desktop/ui/**
+      - packages/client/**
+      - package-lock.json
+      - .github/workflows/website.yml
+permissions:
+  contents: read
+concurrency:
+  group: website-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      # This builds the site too.
+      - run: npm run test:website
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: website/dist
+  # Fails until Settings, Pages, Source is set to GitHub Actions.
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v4

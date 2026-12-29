@@ -312,7 +312,7 @@ export function mockTransport(name: ScenarioName): Transport {
   function preview(kind: string, id: string): MetaPreview {
     const number = Number(id.slice(1)) || 1;
     const found = scenario.title ?? (kind === "series" ? series(number) : title(number));
-    return scenario.unrated ? { ...found, imdbRating: null } : found;
+    return scenario.shown ? { ...found, imdbRating: null } : found;
   }
 
   /** Without details, only the name is known. */
@@ -745,7 +745,7 @@ export function mockTransport(name: ScenarioName): Transport {
     return {
       name: `${host[0]?.toUpperCase()}${host.slice(1)} Addon`, version: "2.0.1",
       description: "An addon that exists only here.", logo: null, displayUrl,
-      resources: ["catalog", "stream"], types: ["movie"], warnings: [...warnings, "p2p"],
+      resources: ["catalog", "stream"], types: ["movie"], warnings: scenario.shown ? warnings : [...warnings, "p2p"],
       needsConfiguration: url.href === installHosts.needsSettings,
       installedAs: known?.installId ?? null, slow: url.href === installHosts.slow,
     };
