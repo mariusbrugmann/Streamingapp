@@ -100,7 +100,7 @@ jobs:
       matrix:
         part: [app, installer]
     runs-on: windows-latest
-    timeout-minutes: 55
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -123,9 +123,7 @@ jobs:
           path: updates
       - run: ./scripts/try-app.ps1 build ${{ matrix.part }}
         # Less than the job has, so that the screenshots are kept.
-        timeout-minutes: 38
-        env:
-          ROUNDS: 32
+        timeout-minutes: 25
       - uses: actions/upload-artifact@v4
         if: always()
         with:

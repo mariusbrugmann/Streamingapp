@@ -49,6 +49,9 @@ const END_TOLERANCE: f64 = 30.0;
 const RECOVERED_AFTER: Duration = Duration::from_secs(60);
 /// Two ends this close together are the same end.
 const SAME_PLACE: f64 = 10.0;
+/// A source that is lost this soon after a jump never got there. mpv then goes to the end of what
+/// it has, and says that it is there.
+const JUMP_FAILED_WITHIN: Duration = Duration::from_secs(2);
 const MAX_SWITCH_TESTS: usize = 4;
 const LOAD_NEXT_BEFORE_END: f64 = 300.0;
 /// Seconds before the credits.
@@ -105,6 +108,12 @@ struct Worker {
     revision: u64,
 }
 
+struct Jump {
+    to: f64,
+    /// Not known while it is under way.
+    over_at: Option<Instant>,
+}
+
 /// The title being started or played. Dropping it cancels its tests and requests.
 struct Current {
     title: OpenTitle,
@@ -124,6 +133,8 @@ struct Current {
     began_at: f64,
     /// Where playback is, or where the next source must start.
     position: f64,
+    /// The last jump in the current source.
+    jump: Option<Jump>,
     /// A seek made before the first picture.
     seek_when_shown: Option<f64>,
     duration: Option<f64>,
@@ -627,6 +638,7 @@ impl Worker {
             attempt: 0,
             began_at: start_seconds.max(0.0),
             position: start_seconds.max(0.0),
+            jump: None,
             seek_when_shown: None,
             duration: None,
             buffering: false,
@@ -764,6 +776,10 @@ impl Worker {
             current.seek_when_shown = Some(seconds);
             current.began_at = seconds;
         } else {
+            current.jump = Some(Jump {
+                to: seconds,
+                over_at: None,
+            });
             // If this fails, the next position event corrects the interface.
             let _ = self.player.seek_to(seconds);
         }
@@ -1031,6 +1047,7 @@ impl Worker {
         current.tracks_applied = false;
         current.buffered_until = 0.0;
         current.buffering_percent = None;
+        current.jump = None;
         current.seek_when_shown = None;
         current.began_at = current.position;
         let loaded = self.player.load(&LoadRequest {
@@ -1088,6 +1105,12 @@ impl Worker {
             PlayerEvent::Position { .. } if !matches!(current.stage, Stage::Playing) => Publish::No,
             PlayerEvent::Position { seconds, .. } => {
                 current.position = seconds;
+                // Short ones can be over before mpv tells of them.
+                if !current.seeking
+                    && let Some(jump) = &mut current.jump
+                {
+                    jump.over_at.get_or_insert_with(Instant::now);
+                }
                 current.get_next_ready();
                 match current.meet_credits(self.autoplay) {
                     true => Publish::Now,
@@ -1122,6 +1145,9 @@ impl Worker {
             }
             PlayerEvent::Seeking { seeking, .. } => {
                 current.seeking = seeking;
+                if let Some(jump) = &mut current.jump {
+                    jump.over_at = (!seeking).then(Instant::now);
+                }
                 current.show_seek_at = seeking.then(|| Instant::now() + LONG_SEEK);
                 Publish::Now
             }
@@ -1241,6 +1267,13 @@ impl Worker {
         };
         current.attempt = 0;
         current.pressed = Instant::now();
+        if let Some(jump) = current.jump.take()
+            && jump
+                .over_at
+                .is_none_or(|at| at.elapsed() < JUMP_FAILED_WITHIN)
+        {
+            current.position = jump.to;
+        }
         if let Some(switch) = current.switch.take() {
             // The user is leaving this source anyway, so go straight to the new one.
             current.starting_as = PlaybackPhase::Switching;
