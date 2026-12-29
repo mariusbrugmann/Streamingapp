@@ -169,6 +169,7 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
         ..PlayerConfig::default()
     };
     let (events, player_events) = mpsc::unbounded_channel();
+    let last_position = Mutex::new(0.0);
     let player = MpvPlayer::new(config, move |event| {
         match event {
             PlayerEvent::Opened { .. } | PlayerEvent::FirstFrame { .. } => {
@@ -176,6 +177,15 @@ fn start(app: &AppHandle, window: &WebviewWindow) -> Result<Running, AppError> {
                 layering::keep_video_below(main);
             }
             PlayerEvent::Failed { .. } => trace("failed"),
+            PlayerEvent::Ended { .. } | PlayerEvent::Seeking { .. } => trace(&format!("{event:?}")),
+            // Only jumps. The first one of a file is where it was asked to begin.
+            PlayerEvent::Position { seconds, .. } => {
+                let mut last = last_position.lock().unwrap_or_else(PoisonError::into_inner);
+                if (seconds - *last).abs() > 2.0 {
+                    trace(&format!("{event:?}, after {last:.1}"));
+                }
+                *last = seconds;
+            }
             _ => {}
         }
         // The app stops listening just before the player goes.

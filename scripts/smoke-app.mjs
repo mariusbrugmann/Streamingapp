@@ -626,20 +626,34 @@ try {
     await page.keyboard.press("Escape");
   });
 
-  await step("goes from a link that is gone to a torrent, at the same place", async () => {
+  /** The jump comes this long after the link is gone, in ms. After 4 s the player gives it up. */
+  const losesTheLink = async (after) => {
     await openFilm(page, /^Film with both/);
     await ready(sourceNamed(page, "Linked 1080p")).toContainText("Fast");
-    await button(page, "Play").click();
+    await button(page, /^(Play$|Start from the beginning)/).click();
     await picture(page);
     await playsFrom(page, "Linked 1080p", 10_000);
     addon.takeLinkAway();
+    await sleep(after);
     await seek(page, 150);
     const lost = Date.now();
     await playsFrom(page, "Shared 720p", 40_000);
     await moves(page, 20_000);
     console.log(`the torrent plays ${Date.now() - lost} ms later, at ${await position(page)} s`);
     expect(Math.abs((await position(page)) - 150)).toBeLessThan(20);
+  };
+  await step("goes from a link that is gone to a torrent, at the same place", async () => {
+    await losesTheLink(0);
     look("link-to-torrent");
+    await page.keyboard.press("Escape");
+    addon.linkIsGone = false;
+  }, { goOn: true });
+
+  // The player then goes to the end of what it has, which is not where the torrent must begin.
+  await step("does so too when the jump comes after the link was given up", async () => {
+    if (app.child.exitCode !== null) page = await launch();
+    addon.linkIsGone = false;
+    await losesTheLink(4500);
     await page.keyboard.press("Escape");
     addon.linkIsGone = false;
   }, { goOn: true });

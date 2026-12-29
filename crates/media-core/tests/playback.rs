@@ -917,6 +917,59 @@ async fn loss_after_a_seek_uses_the_new_position() {
     assert_eq!(r.last_start(), 3000.0);
 }
 
+/// After a dead link, mpv goes to the end of what it has, says so, and ends. Seen on Windows.
+#[tokio::test(start_paused = true)]
+async fn a_jump_after_the_link_died_is_not_forgotten() {
+    let r = rig();
+    r.playing(&["1080p", "720p"], 5.0).await;
+    r.duration(200.0).await;
+    r.engine().seek_to(150.0);
+    settle().await;
+    let load_id = 1;
+    r.at(150.017).await;
+    r.send(Event::Seeking {
+        load_id,
+        seeking: true,
+    });
+    r.at(73.958).await;
+    r.send(Event::Seeking {
+        load_id,
+        seeking: false,
+    });
+    r.send(Event::Ended { load_id });
+    settle().await;
+    r.wait_out_reopening().await;
+    assert_eq!(r.last_start(), 150.0);
+    // The link is gone, so the next source goes on there as well.
+    r.fail().await;
+    assert_eq!(r.loaded().last().unwrap(), "720p");
+    assert_eq!(r.last_start(), 150.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_jump_counts_only_until_it_plays_on() {
+    // With and without word of the jump: a quick one can be over before mpv tells.
+    for told in [true, false] {
+        let r = rig();
+        r.playing(&["1080p"], 5.0).await;
+        r.engine().seek_to(150.0);
+        settle().await;
+        if told {
+            for seeking in [true, false] {
+                r.send(Event::Seeking {
+                    load_id: 1,
+                    seeking,
+                });
+            }
+        }
+        r.at(150.0).await;
+        wait_ms(5000).await;
+        r.at(155.0).await;
+        r.fail().await;
+        assert_eq!(r.last_start(), 155.0, "{told}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn chosen_source_lost_twice_is_offered() {
     let r = rig();
