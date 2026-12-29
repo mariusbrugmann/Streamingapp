@@ -29,7 +29,7 @@ use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 use crate::{
     accent::Accent,
-    layering,
+    layering, logo,
     startup::{StartupError, is_own_page, is_web_address, is_youtube, link_in},
     stremio_links::windows::Registration,
     torrents::Torrents,
@@ -371,8 +371,13 @@ pub fn run() {
             let window = build_window(&handle, accent.as_ref())?;
             if let Some(accent) = accent {
                 let page = window.clone();
+                let handle = window.hwnd()?.0 as isize;
+                if let Some(colour) = accent.colour() {
+                    logo::windows::show(handle, &colour);
+                }
                 accent.on_change(move |colour| {
                     trace(&format!("accent {colour}"));
+                    logo::windows::show(handle, &colour);
                     // Only fails while the window is closing.
                     let _ = page.emit("accent", colour);
                 });

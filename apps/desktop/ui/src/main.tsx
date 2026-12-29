@@ -2,7 +2,7 @@ import { createRoot } from "react-dom/client";
 import { createClient, type Command } from "@app/client";
 import { App } from "./app.tsx";
 import { ClientContext } from "./state.ts";
-import { setAccent } from "./theme.ts";
+import { setAccent, setDark } from "./theme.ts";
 import "./style.css";
 
 // The window says it before the page loads, so that no other colour is seen first.
@@ -18,14 +18,20 @@ if (import.meta.env.DEV || import.meta.env.MODE === "mock") {
   const transport = mockTransport(name);
   // Lets tests see what the interface asked for.
   const sentCommands: Command[] = [];
-  Object.assign(window, { sentCommands, setAccent });
+  Object.assign(window, { sentCommands, setAccent, setDark });
+  // On the website, which has its own buttons for this.
+  const demo = new URLSearchParams(location.search).has("demo");
+  if (demo) {
+    const { pretendVideo } = await import("./pretendVideo.ts");
+    pretendVideo();
+  }
   const send = (command: Command) => {
     sentCommands.push(command);
     return transport.send(command);
   };
   root.render(
     <ClientContext value={createClient({ ...transport, send })}>
-      <App extra={<ScenarioMenu scenarios={scenarios} name={name} />} />
+      <App extra={!demo && <ScenarioMenu scenarios={scenarios} name={name} />} />
     </ClientContext>,
   );
 } else {

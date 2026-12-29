@@ -1,33 +1,11 @@
 import type {
   AddonItem, CatalogInfo, Meta, MetaPreview, Notice, PosterShape, StreamItem, Video,
 } from "../generated/api.ts";
-
-/** Invented titles only. */
-const NAMES = [
-  "The Quiet Harbour", "Paper Lanterns", "Nine Winters", "Glass Orchard", "The Cartographer",
-  "Salt and Signal", "Low Tide Radio", "A Field of Clocks", "Northbound", "The Last Greenhouse",
-  "Copper Rain", "Small Hours", "Tin Horizon", "The Understudy", "Moth Season", "Far Ferry",
-  "Every Other Tuesday", "Hollow Pines", "The Lighthouse Exam", "Second Snow", "Marble Street",
-  "Slow Comet", "The Borrowed House", "Kite Weather",
-];
+import { NAMES, art } from "./art.ts";
 
 const SIZES: Record<PosterShape, [number, number]> = {
   poster: [270, 400], square: [300, 300], landscape: [480, 270],
 };
-
-/** A picture that needs no network. */
-export function art(name: string, number: number, [width, height]: [number, number]): string {
-  const hue = (number * 47) % 360;
-  const x = 20 + ((number * 31) % 60);
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">` +
-    `<rect width="100%" height="100%" fill="hsl(${hue} 35% 26%)"/>` +
-    `<circle cx="${x}%" cy="35%" r="${width / 4}" fill="hsl(${hue + 40} 55% 58%)"/>` +
-    `<path d="M0 ${height * 0.75} L${width * 0.4} ${height * 0.5} L${width} ${height * 0.8}` +
-    ` V${height} H0Z" fill="hsl(${hue} 40% 14%)"/>` +
-    `<title>${name}</title></svg>`;
-  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
-}
 
 export function title(number: number, shape: PosterShape = "poster"): MetaPreview {
   const index = number % NAMES.length;
