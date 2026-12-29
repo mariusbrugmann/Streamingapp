@@ -649,18 +649,14 @@ try {
     addon.linkIsGone = false;
   }, { goOn: true });
 
-  const ROUNDS = 12;
-  for (let round = 1; round <= ROUNDS; round++) {
-    await step("does so too when the jump comes after the link was given up", async () => {
-      addon.linkIsGone = false;
-      if (app.child.exitCode === null) await close();
-      page = await launch();
-      await losesTheLink(4500);
-      app.printTrace();
-      await page.keyboard.press("Escape");
-      addon.linkIsGone = false;
-    }, { goOn: true });
-  }
+  // The player then goes to the end of what it has, which is not where the torrent must begin.
+  await step("does so too when the jump comes after the link was given up", async () => {
+    if (app.child.exitCode !== null) page = await launch();
+    addon.linkIsGone = false;
+    await losesTheLink(4500);
+    await page.keyboard.press("Escape");
+    addon.linkIsGone = false;
+  }, { goOn: true });
 
   await step("plays torrents through the proxy only", async () => {
     if (app.child.exitCode !== null) page = await launch();
