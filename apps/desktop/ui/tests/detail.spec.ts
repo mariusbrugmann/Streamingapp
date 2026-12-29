@@ -130,9 +130,22 @@ test("a picture that cannot be loaded leaves no hole", async ({ page }) => {
   const art = page.locator(".artwork");
   await expect(art).toBeVisible();
   expect((await title.boundingBox())!.y).toBeGreaterThan(250);
-  await art.evaluate((image) => image.dispatchEvent(new Event("error")));
+  await art.locator("img").evaluate((image) => image.dispatchEvent(new Event("error")));
   await expect(art).toBeHidden();
   expect((await title.boundingBox())!.y).toBeLessThan(120);
+});
+
+test("Play stays where it is once the details are there", async ({ page }) => {
+  const place = async (scenario: ScenarioName) => {
+    await open(page, scenario);
+    await expect(control(page, /^Play$/)).toBeVisible();
+    return (await page.locator(".about h1").boundingBox())!.y;
+  };
+  const before = await place("detail-loading");
+  await page.goto("about:blank");
+  await place("detail");
+  await expect(page.getByText("1h 52min")).toBeVisible();
+  expect((await page.locator(".about h1").boundingBox())!.y).toBe(before);
 });
 
 test("Play is in sight below the picture", async ({ page }) => {

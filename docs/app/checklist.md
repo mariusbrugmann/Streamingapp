@@ -63,6 +63,7 @@ Search, tests and updates:
 - [ ] 38. Stop a torrent and wait ten seconds. The folder `%LOCALAPPDATA%\io.github.mariusbrugmann.streamingapp\cache\torrents` holds no large files.
 - [ ] 39. **Settings**, **Updates** shows the versions of the app, the player and the torrent engine. **Check for updates** says that this is the newest version, or that no release was found while there is none.
 - [ ] 40. Once there are two releases: the older one offers the newer, downloads it while a film plays, and installs only after **Restart and install**. Your place in the film is kept.
+- [ ] 41. In the settings of Windows, choose another accent colour, and then the other of light and dark, while the app is open. The app follows both at once. Everything stays easy to read, and a playing film always has dark controls.
 
 Comparing with Stremio (from the folder `start-compare`, on the same PC and connection):
 

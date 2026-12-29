@@ -4,6 +4,7 @@ import { Choice } from "../parts/Choice.tsx";
 import { Confirm } from "../parts/Confirm.tsx";
 import { Dialog } from "../parts/Dialog.tsx";
 import { InstallDialog } from "../parts/InstallDialog.tsx";
+import { Menu } from "../parts/Menu.tsx";
 import { Notice } from "../parts/Notice.tsx";
 import { kindName, supplies, wantsToKnow, warningText } from "../format.ts";
 import { paths } from "../router.ts";
@@ -16,7 +17,7 @@ export function Addons() {
   const [open, setOpen] = useState<"install" | { remove: AddonItem } | null>(null);
   const list = useRef<HTMLUListElement>(null);
   const [shown, setShown] = useState<string | null>(null);
-  /** A button that moves with its addon loses the keyboard on the way. */
+  /** A menu that moves with its addon loses the keyboard on the way. */
   const [moved, setMoved] = useState<{ installId: string; by: -1 | 1 } | null>(null);
 
   const card = (installId: string) =>
@@ -30,9 +31,9 @@ export function Addons() {
   useEffect(() => {
     if (!moved) return;
     const [up, down] = [-1, 1].map((by) =>
-      card(moved.installId)?.querySelector<HTMLButtonElement>(`[data-move="${by}"]`));
+      card(moved.installId)?.querySelector<HTMLButtonElement>(`[data-item="${by}"]`));
     const [first, second] = moved.by === -1 ? [up, down] : [down, up];
-    (first?.disabled ? second : first)?.focus();
+    (first?.ariaDisabled === "true" ? second : first)?.focus();
     setMoved(null);
   }, [addons, moved]);
 
@@ -51,7 +52,7 @@ export function Addons() {
 
   const install = (
     <div className="actions">
-      <a className="button" href="#/profiles">Profiles</a>
+      <a className="button quiet" href="#/profiles">Profiles</a>
       <button type="button" className="primary" onClick={() => setOpen("install")}>
         Install an addon
       </button>
@@ -201,6 +202,10 @@ function Card({ addon, first, last, move, remove }: {
     setChecking(false);
   };
 
+  const actions: Record<string, () => void> = {
+    "-1": () => move(-1), 1: () => move(1), configure, refresh: () => void refresh(), remove,
+  };
+
   return (
     <article aria-label={name}>
       <div className="what">
@@ -208,7 +213,8 @@ function Card({ addon, first, last, move, remove }: {
         <p className="dim">
           <span>{addon.displayUrl ?? "Pasted, without a link"}</span> <span>version {addon.version}</span>
         </p>
-        <Health addon={addon} accept={() => void update({})} />
+        <p role="status" className="dim">{checking ? "Checking" : ""}</p>
+        <Health addon={addon} accept={() => void update({})} configure={configure} />
         {addon.description && <p className="text">{addon.description}</p>}
         {supplied.length > 0 && (
           <p>
@@ -247,7 +253,25 @@ function Card({ addon, first, last, move, remove }: {
         </details>
       </div>
       <div className="controls">
-        <Toggle label="In use" on={addon.enabled} set={(enabled) => update({ enabled })} />
+        <div className="first">
+          <Toggle label="In use" on={addon.enabled} set={(enabled) => update({ enabled })} />
+          <Menu
+            label={`More for ${name}`}
+            groups={[
+              { name: "Order", items: [
+                { key: "-1", name: "Move up", off: first, stays: true },
+                { key: "1", name: "Move down", off: last, stays: true },
+              ] },
+              { name: "Addon", items: [
+                ...(addon.configurable ? [{ key: "configure", name: "Configure" }] : []),
+                { key: "refresh", name: "Check again", off: checking },
+                { key: "remove", name: "Remove" },
+              ] },
+            ]}
+            choose={(key) => actions[key]?.()}
+            onOpen={nothing}
+          />
+        </div>
         <Choice
           label="Role"
           value={addon.tier}
@@ -272,34 +296,6 @@ function Card({ addon, first, last, move, remove }: {
             }}
           />
         ))}
-        <div className="actions">
-          {([-1, 1] as const).map((by) => (
-            <button
-              key={by}
-              type="button"
-              data-move={by}
-              aria-label={`Move ${name} ${by < 0 ? "up" : "down"}`}
-              disabled={by < 0 ? first : last}
-              onClick={() => move(by)}
-            >
-              {by < 0 ? "Up" : "Down"}
-            </button>
-          ))}
-          {addon.configurable && (
-            <button type="button" aria-label={`Configure ${name}`} onClick={configure}>
-              Configure
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label={`${checking ? "Checking" : "Check again"}: ${name}`}
-            disabled={checking}
-            onClick={() => void refresh()}
-          >
-            {checking ? "Checking" : "Check again"}
-          </button>
-          <button type="button" aria-label={`Remove ${name}`} onClick={remove}>Remove</button>
-        </div>
       </div>
       {asking && (
         <Dialog title={`Share this with ${name}?`} close={() => setAsking(null)}>
@@ -324,13 +320,28 @@ function Card({ addon, first, last, move, remove }: {
   );
 }
 
-function Health({ addon, accept }: { addon: AddonItem; accept: () => void }) {
+const nothing = () => {};
+
+function Health({ addon, accept, configure }: {
+  addon: AddonItem;
+  accept: () => void;
+  configure: () => void;
+}) {
   switch (addon.health) {
     case "ok": return null;
     case "unreachable":
       return <p className="bad">It could not be reached.</p>;
     case "needsConfiguration":
-      return <p className="bad">It needs its settings. Open its page and install the new link.</p>;
+      return (
+        <div className="failure">
+          <span>It needs its settings. Open its page and install the new link.</span>
+          {addon.configurable && (
+            <button type="button" aria-label={`Configure ${addon.name}`} onClick={configure}>
+              Configure
+            </button>
+          )}
+        </div>
+      );
     case "changed":
       return (
         <div className="failure">
@@ -352,6 +363,7 @@ function Toggle({ label, on, set }: {
     <label className="toggle">
       <input
         type="checkbox"
+        className="switch"
         checked={saving ?? on}
         onChange={(event) => {
           setSaving(event.target.checked);

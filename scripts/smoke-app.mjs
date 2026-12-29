@@ -26,13 +26,11 @@ const close = () => app.close();
 const look = (name) => app.look(name);
 const step = (...args) => app.step(...args);
 
-/** Video is colourful and moves; the bars above and below it are one plain colour. */
-function showsVideoAndControls(first, second) {
+/** Video is colourful and moves; the bar with the controls is one plain colour. */
+function showsVideoAndControls(first, second, bar) {
   const middle = (rows) => rows.slice(5, 13).flatMap((row) => row.slice(1, 19));
   expect(new Set(middle(first)).size).toBeGreaterThan(5);
   expect(middle(first)).not.toEqual(middle(second));
-  const bar = "262d39";
-  expect(first[0].filter((colour) => colour === bar).length).toBeGreaterThan(5);
   expect(first.slice(16).flat().filter((colour) => colour === bar).length).toBeGreaterThan(5);
 }
 
@@ -192,7 +190,11 @@ try {
     await wake(page);
     const first = look("playing");
     await wake(page);
-    showsVideoAndControls(first, look("playing-later"));
+    // It depends on the accent colour of the computer.
+    const bar = await page.locator("footer.bar").evaluate((part) =>
+      getComputedStyle(part).backgroundColor.match(/\d+/g)
+        .map((n) => Number(n).toString(16).padStart(2, "0")).join(""));
+    showsVideoAndControls(first, look("playing-later"), bar);
     await page.keyboard.press("Escape");
     await ready(button(page, "Fullscreen")).toBeVisible();
     await ready(page).toHaveURL(/#\/player$/);
@@ -713,6 +715,33 @@ try {
     console.log(`the link plays ${Date.now() - lost} ms later, at ${await position(page)} s`);
     expect(Math.abs((await position(page)) - 180)).toBeLessThan(15);
     look("torrent-to-link");
+    await close();
+  }, { goOn: true });
+
+  await step("follows the colours of Windows while it runs", async () => {
+    page = await launch();
+    await settingsPage(page);
+    const shown = () => page.evaluate(() => ({
+      accent: window.accentColour,
+      scheme: document.documentElement.style.colorScheme,
+      ground: document.documentElement.style.getPropertyValue("--ground"),
+    }));
+    const before = await shown();
+    console.log("colours", before);
+    expect(before.accent).toMatch(/^#[0-9a-f]{6}$/);
+    look("colours-before");
+    const script = join(import.meta.dirname, "app-colours.ps1");
+    const other = before.scheme === "dark" ? "light" : "dark";
+    try {
+      powershell("-File", script, other);
+      await ready.poll(async () => (await shown()).scheme).toBe(other);
+      expect((await shown()).ground).not.toBe(before.ground);
+      // The window heard of it as well, so it would also have told a new accent.
+      await ready.poll(() => readFileSync(trace, "utf8")).toMatch(/: accent #[0-9a-f]{6}/);
+      look("colours-after");
+    } finally {
+      powershell("-File", script, before.scheme);
+    }
     await close();
   }, { goOn: true });
 

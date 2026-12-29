@@ -240,16 +240,11 @@ main.title { padding: 0; overflow: hidden; }
 .about h1 { position: relative; font-size: clamp(2rem, 3.4vw, 4rem); letter-spacing: -0.025em; }
 /* The name of the title begins where the picture has faded. */
 .artwork {
-  display: block;
-  width: calc(100% + 3rem);
   height: 40vh;
   margin: -1.8rem -1.5rem -2.4rem;
-  object-fit: cover;
-  object-position: 50% 25%;
   mask-image: linear-gradient(#000 45%, transparent);
 }
-.artwork[hidden] { display: none; }
-.artwork[hidden] + h1 { margin-top: 0; }
+.artwork img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 25%; }
 .backdrop { position: absolute; inset: 0; width: 100%; object-fit: cover; opacity: 0.2; }
 .line, .facts, .why { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; }
 .play { display: grid; gap: 0.6rem; }
@@ -356,6 +351,7 @@ dt { flex: 0 0 5.5rem; color: var(--dim); }
 
 @media (prefers-reduced-motion: no-preference) {
   .scroller { scroll-behavior: smooth; }
+  .switch::before { transition: left 120ms ease-out; }
 }
 
 /* Addons */
@@ -364,18 +360,51 @@ dt { flex: 0 0 5.5rem; color: var(--dim); }
 .heading + p { margin: 0.4rem 0 1.2rem; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .addon-list { display: grid; gap: 0.8rem; max-width: 80rem; }
-.addon-list > li { border-radius: 0.35rem; background: var(--panel); }
+.addon-list > li { border-radius: 0.6rem; background: var(--panel); }
 .addon-list > li:focus { outline: 3px solid var(--accent); }
 .addon-list article {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 24rem;
+  grid-template-columns: minmax(0, 1fr) 16rem;
   gap: 1.5rem;
   padding: 1.2rem;
 }
 .addon-list .what { display: grid; gap: 0.5rem; align-content: start; }
+.addon-list .what > :empty { display: none; }
 .addon-list .controls { display: grid; gap: 0.7rem; align-content: start; justify-items: start; }
+.addon-list .first { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 2.2rem; }
 .toggle { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; }
 .toggle input { width: 1.2rem; height: 1.2rem; min-height: 0; accent-color: var(--accent); }
+/* Like the switches of Windows. */
+.toggle .switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 2.5rem;
+  height: 1.3rem;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--dim);
+  border-radius: 0.65rem;
+  background: none;
+  cursor: pointer;
+}
+.switch::before {
+  content: "";
+  position: absolute;
+  left: 0.2rem;
+  top: calc(50% - 0.4rem);
+  width: 0.8rem;
+  height: 0.8rem;
+  border-radius: 50%;
+  background: var(--dim);
+}
+.toggle .switch:checked { background: var(--accent); border-color: var(--accent); }
+.switch:checked::before { left: calc(100% - 1rem); background: var(--on-accent); }
+/* Windows' own high contrast colours only reach controls that it draws itself. */
+@media (forced-colors: active) {
+  .toggle .switch { appearance: auto; }
+  .switch::before { content: none; }
+}
 summary { cursor: pointer; width: max-content; }
 details .choices { margin-top: 0.6rem; }
 .notices details { margin-top: 0.4rem; }
@@ -388,7 +417,7 @@ dialog {
   overflow: hidden auto;
   padding: 1.5rem;
   border: 1px solid var(--line);
-  border-radius: 0.5rem;
+  border-radius: 0.8rem;
   background: var(--panel);
   color: var(--text);
 }
@@ -452,9 +481,28 @@ iframe { flex: 1; width: 100%; border: 0; background: #000; }
 .surface { position: absolute; inset: 0; }
 .bar { position: relative; background: var(--panel); padding: 0.7rem 1.2rem; }
 header.bar { display: flex; align-items: center; gap: 1.2rem; }
-header.bar h1 { font-size: 1.2rem; }
+header.bar h1 { font-size: 1.2rem; letter-spacing: 0; }
 header.bar div { min-width: 0; }
 header.bar h1, header.bar p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Over a video they float, with an edge that also shows on a black one. */
+.overlay .bar { border: 1px solid var(--raised); border-radius: 1.2rem; }
+.overlay header.bar {
+  align-self: start;
+  gap: 0.6rem;
+  max-width: calc(100% - 2rem);
+  margin: 1rem 1rem 0;
+  padding: 0.5rem 1.4rem 0.5rem 0.5rem;
+}
+.overlay footer.bar {
+  width: calc(100% - 2rem);
+  max-width: 84rem;
+  margin: 0 auto 1rem;
+  padding: 0.7rem 1rem;
+}
+.overlay .bar .quiet:hover { background: var(--raised); }
+.overlay .icon { border-radius: 50%; padding: 0.45rem; min-height: 0; }
+.buttons .end .quiet:not(.icon) { padding-inline: 0.5rem; }
+.buttons .primary { padding: 0.6rem; margin-inline: 0.2rem; }
 .asleep .bar { visibility: hidden; }
 .no-pointer main { cursor: none; }
 .now {
@@ -464,11 +512,11 @@ header.bar h1, header.bar p { overflow: hidden; text-overflow: ellipsis; white-s
   place-items: center;
   pointer-events: none;
 }
-.now p { position: relative; padding: 0.6rem 1.2rem; background: var(--panel); border-radius: 0.35rem; }
+.now p { position: relative; padding: 0.7rem 1.4rem; background: var(--panel); border-radius: 1.4rem; }
 
-.buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.5rem; }
-.buttons .end { display: flex; flex-wrap: wrap; justify-content: end; gap: 0.4rem; margin-left: auto; }
-input[type="range"] { accent-color: var(--accent); padding: 0; min-height: 0; width: 7rem; }
+.buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 0.15rem; margin-top: 0.4rem; }
+.buttons .end { display: flex; flex-wrap: wrap; justify-content: end; align-items: center; gap: 0.15rem; margin-left: auto; }
+input[type="range"] { accent-color: var(--accent); padding: 0; min-height: 0; width: clamp(4rem, 8vw, 7rem); }
 .menu { position: relative; }
 .menu .value {
   display: inline-block;
@@ -481,17 +529,24 @@ input[type="range"] { accent-color: var(--accent); padding: 0; min-height: 0; wi
 [role="menu"] {
   position: absolute;
   right: 0;
-  bottom: calc(100% + 0.8rem);
+  /* Above the bar, so that the time stays in sight. */
+  bottom: calc(100% + 3.2rem);
   z-index: 2;
   display: flex;
   flex-direction: column;
   min-width: 12rem;
   max-width: min(26rem, 80vw);
-  max-height: calc(100vh - 10rem);
+  max-height: calc(100vh - 12rem);
   padding: 0.4rem;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 0.35rem;
+  border-radius: 0.7rem;
+  box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 0.3);
+}
+[role="menu"] .items [role="group"] + [role="group"]:not([data-heading]) {
+  margin-top: 0.3rem;
+  padding-top: 0.3rem;
+  border-top: 1px solid var(--line);
 }
 [role="menu"] .items { overflow: hidden auto; }
 [role="menu"] .items [role="group"] { display: grid; }
@@ -529,6 +584,7 @@ input[type="range"] { accent-color: var(--accent); padding: 0; min-height: 0; wi
   left: 0;
   top: calc(50% - 0.2rem);
   height: 0.4rem;
+  border-radius: 0.2rem;
   background: var(--raised);
 }
 .track::before { width: 100%; }
@@ -547,26 +603,30 @@ input[type="range"] { accent-color: var(--accent); padding: 0; min-height: 0; wi
 .side {
   position: absolute;
   z-index: 3;
-  inset: 0 0 0 auto;
+  inset: 1rem 1rem 1rem auto;
   width: min(30rem, 60vw);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: var(--panel);
+  border: 1px solid var(--raised);
+  border-radius: 1.2rem;
 }
 .side > .actions { padding: 0.8rem 1rem 0; justify-content: space-between; }
-.side .actions button { margin-left: auto; }
+.side > .actions button { margin-left: auto; }
 .side .sources { flex: 1; }
 
 .countdown {
   position: absolute;
   right: 1.2rem;
-  bottom: 9rem;
+  bottom: 10rem;
   display: grid;
   gap: 0.6rem;
   max-width: 24rem;
   padding: 1rem 1.2rem;
   background: var(--panel);
-  border-radius: 0.35rem;
+  border: 1px solid var(--raised);
+  border-radius: 1.2rem;
 }
 
 /* Settings */
@@ -579,17 +639,29 @@ input[type="range"] { accent-color: var(--accent); padding: 0; min-height: 0; wi
 }
 .settings-page > h1 { grid-column: 1 / -1; }
 .settings-page > nav { position: sticky; top: 0; display: grid; gap: 0.15rem; }
-.settings-page > nav button { text-align: left; background: none; }
-.settings-page > nav button:hover { background: var(--raised); }
+.settings-page > nav button { text-align: left; background: none; color: var(--dim); }
+.settings-page > nav button:hover { background: var(--panel); border-color: transparent; color: var(--text); }
 .settings-page section { display: grid; gap: 0.9rem; justify-items: start; padding-bottom: 2.4rem; }
 .settings-page section > :is(.fields, fieldset, .field, .scroller) { width: 100%; }
 .settings-page section > h2 { font-size: 1.4rem; scroll-margin-top: 0.5rem; }
 .settings-page section > h2:focus { outline: none; }
 .settings-page [role="status"]:empty { display: none; }
-.settings-page .toggle + p { margin: 0.15rem 0 0 1.7rem; max-width: 38rem; }
+/* One setting to a row, with its control at the end, as in the settings of Windows. */
+.setting, .settings-page section > .choice, .settings-page [aria-label="Size"] {
+  width: 100%;
+  padding: 0.8rem 1rem;
+  border-radius: 0.6rem;
+  background: var(--panel);
+}
+.setting .toggle, .settings-page section > .choice { flex-direction: row; justify-content: space-between; gap: 1rem; }
+.setting .toggle { flex-direction: row-reverse; }
+.settings-page section > .choice > span { color: inherit; }
+.settings-page [aria-label="Size"] > :first-child { margin-right: auto; }
+.setting > p { margin: 0.15rem 4rem 0 0; max-width: 38rem; font-size: 0.93rem; }
+.settings-page section > :is(.setting, .choice, .languages) + :is(.setting, .choice, .languages, [aria-label="Size"]) { margin-top: -0.6rem; }
 .settings-page section > p { max-width: 40rem; }
 .settings-page .scroller { margin: 0; padding: 0; }
-.languages { display: grid; gap: 0.5rem; justify-items: start; }
+.languages { display: grid; gap: 0.5rem; justify-items: start; width: 100%; padding: 0.8rem 1rem; border-radius: 0.6rem; background: var(--panel); }
 .languages h3 { font-size: 1rem; font-weight: 400; }
 ol { list-style: none; margin: 0; padding: 0; }
 .languages ol { display: grid; gap: 0.3rem; }
@@ -609,7 +681,7 @@ th { font-weight: 400; color: var(--dim); }
   justify-content: space-between;
   gap: 0.6rem 1.5rem;
   padding: 0.9rem 1.2rem;
-  border-radius: 0.35rem;
+  border-radius: 0.6rem;
   background: var(--panel);
 }
 .profile-list > li:focus { outline: 3px solid var(--accent); }
@@ -618,6 +690,7 @@ th { font-weight: 400; color: var(--dim); }
 .missing li { display: flex; align-items: center; gap: 0.4rem; }
 .missing li span { flex: 0 1 18rem; }
 dialog dt, .settings-page dt { flex-basis: 7rem; }
-/* The menu in the top bar opens downwards. */
+/* The menus outside the player open downwards. */
 .top .menu > button { white-space: nowrap; }
+.addon-list [role="menu"] { bottom: auto; top: calc(100% + 0.3rem); }
 .top [role="menu"] { bottom: auto; top: calc(100% + 0.6rem); z-index: 5; width: max-content; }

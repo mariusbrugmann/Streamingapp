@@ -194,7 +194,8 @@ test("the same search asks again after addons have changed", async ({ page }) =>
   await expect(result).toBeVisible();
   await expect(page.getByText("Still searching")).toHaveCount(0, { timeout: 1 });
   await page.getByRole("link", { name: "Addons", exact: true }).click();
-  await control(page, "Remove Quick Links").click();
+  await control(page, "More for Quick Links").click();
+  await page.getByRole("menuitem", { name: "Remove" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Remove" }).click();
   await expect(page.getByText("Quick Links")).toHaveCount(0);
   await page.goBack();
@@ -249,7 +250,7 @@ test("browse to Play using only the keyboard", async ({ page }) => {
   await expect(at).toHaveAccessibleName(/Paper Lanterns/);
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Paper Lanterns");
-  await expect(page.getByRole("button", { name: "Play" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled();
   for (let n = 0; n < 20 && !(await at.textContent())?.startsWith("Play"); n++) {
     await page.keyboard.press("Tab");
     await hasVisibleFocus(page);

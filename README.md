@@ -2,7 +2,7 @@
 
 A media player for Windows that finds films and series through addons you choose, and starts them quickly. It speaks the open [Stremio addon protocol](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md). It is an independent project, **not affiliated with Stremio**.
 
-![The start page, with rows of invented films from an addon](docs/images/home.png)
+![The start page, with the film watched last on top. The films are invented](docs/images/home.png)
 
 **It ships empty.** There are no bundled addons, suggested addons, scrapers or content. You install the addons you choose and are responsible for what you use them for.
 
@@ -12,6 +12,7 @@ A media player for Windows that finds films and series through addons you choose
 - It remembers where you stopped, keeps a library, and goes on to the next episode.
 - It shows subtitles from the video, from addons and from your own files.
 - Filters hide sources you do not want, such as those that are too large.
+- It takes its colours from the accent colour of Windows, in light and in dark.
 - Profiles keep different sets of addons, and can be moved to another PC.
 - Torrents play too, but stay off until you accept what they do. They can go through a SOCKS5 proxy.
 

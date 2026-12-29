@@ -1,6 +1,6 @@
 # UI/UX architecture breakdown
 
-For whoever designs the final interface. It lists what the app can show and do. Layout, style and wording are open; the template UI is disposable. Behaviour is defined in the [design](2026-12-24-media-client-design.md).
+It lists what the app can show and do, and was written before the interface was designed. How it looks is in the [look](2026-12-29-look-design.md). Behaviour is defined in the [design](2026-12-24-media-client-design.md).
 
 ## 1. Map
 
