@@ -48,6 +48,13 @@ for (const [name, text, message] of problems) {
   });
 }
 
+test("the menu of the last addon opens in sight", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 600 });
+  await open(page, "addons");
+  await page.getByRole("button", { name: /^More for / }).last().click();
+  await expect(page.getByRole("menuitem", { name: "Remove" })).toBeInViewport({ ratio: 1 });
+});
+
 test("install: paste, check, review, install", async ({ page }) => {
   await open(page, "addons-none");
   await check(page, "http://good.example/secret-key/manifest.json");
@@ -100,12 +107,14 @@ test("cancelling a check ignores its late answer", async ({ page }) => {
 
 test("removing asks first and says what is lost", async ({ page }) => {
   await open(page, "addons");
-  await control(page, "Remove Quick Links").click();
+  await control(page, "More for Quick Links").click();
+  await page.getByRole("menuitem", { name: "Remove" }).click();
   await expect(dialog(page)).toContainText("its address and settings are deleted from this PC");
   await accessible(page);
   await dialog(page).getByRole("button", { name: "Keep it" }).click();
   await expect(cards(page)).toHaveCount(3);
-  await control(page, "Remove Quick Links").click();
+  await control(page, "More for Quick Links").click();
+  await page.getByRole("menuitem", { name: "Remove" }).click();
   await dialog(page).getByRole("button", { name: "Remove" }).click();
   await expect(cards(page)).toHaveCount(2);
   await expect(page.getByText("Quick Links")).toHaveCount(0);
@@ -115,17 +124,21 @@ test("removing asks first and says what is lost", async ({ page }) => {
 
 test("reorder with the keyboard", async ({ page }) => {
   await open(page, "addons");
-  const up = control(page, "Move Slow Links up");
-  await up.focus();
+  await control(page, "More for Slow Links").press("Enter");
+  const up = page.getByRole("menuitem", { name: "Move up" });
+  await expect(up).toBeFocused();
+  await accessible(page);
   await page.keyboard.press("Enter");
   await expect(cards(page).nth(1)).toContainText("Slow Links");
   await expect(up).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(cards(page).first()).toContainText("Slow Links");
-  await expect(up).toBeDisabled();
-  // Focus moves on to a button that still does something.
-  await expect(control(page, "Move Slow Links down")).toBeFocused();
+  await expect(up).toHaveAttribute("aria-disabled", "true");
+  // Focus moves on to an item that still does something.
+  await expect(page.getByRole("menuitem", { name: "Move down" })).toBeFocused();
   await hasVisibleFocus(page);
+  await page.keyboard.press("Escape");
+  await expect(control(page, "More for Slow Links")).toBeFocused();
 });
 
 test("switches change the addon", async ({ page }) => {

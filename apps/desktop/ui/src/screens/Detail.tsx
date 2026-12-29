@@ -26,6 +26,8 @@ export function Detail({ kind, id, videoId }: {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const { meta, error } = details;
+  const artwork = meta?.background;
+  const [broken, setBroken] = useState<string | null>(null);
   // An addon can be gone while its titles are still saved.
   const saved = useApp((s) => [...s.library, ...s.continueWatching].find(
     (item) => item.meta.kind === kind && item.meta.id === id)?.meta);
@@ -87,14 +89,18 @@ export function Detail({ kind, id, videoId }: {
   return (
     <div className="detail">
       <div className="about">
-        {meta?.background && (
-          <img
-            className="backdrop"
-            src={meta.background}
-            alt=""
-            referrerPolicy="no-referrer"
-            onError={(event) => (event.currentTarget.hidden = true)}
-          />
+        {/* Its place is kept until the details are there, or Play would move under the pointer. */}
+        {(!settled || (artwork && artwork !== broken)) && (
+          <div className="artwork">
+            {artwork && (
+              <img
+                src={artwork}
+                alt=""
+                referrerPolicy="no-referrer"
+                onError={() => setBroken(artwork)}
+              />
+            )}
+          </div>
         )}
         <h1>{name || (settled ? "Unknown title" : "Loading")}</h1>
         {about && (

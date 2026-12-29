@@ -59,6 +59,7 @@ export function Profiles() {
           const button = (what: "rename" | "duplicate" | "export" | "delete", label: string) => (
             <button
               type="button"
+              className="quiet"
               aria-label={`${label} ${name}`}
               onClick={() => setOpen({ what, profile })}
             >

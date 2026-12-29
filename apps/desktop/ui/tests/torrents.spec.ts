@@ -8,14 +8,17 @@ const NOTICE = "To see which torrents work, the app tests several of them as soo
 
 const notice = (page: Page) => page.getByRole("dialog", { name: "Torrents work differently" });
 const sources = (page: Page) => page.getByRole("list", { name: "Sources", exact: true });
+const playButton = (page: Page, name: string) =>
+  sources(page).getByRole("listitem").filter({ hasText: name }).first()
+    .getByRole("button", { name: /^Play / });
 const pick = (page: Page, name: string) =>
-  sources(page).getByRole("button").filter({ hasText: name }).first().click();
+  playButton(page, name).click();
 const answers = async (page: Page) => (await sent(page, "answerTorrentNotice")).map((c) => c.accept);
 
 test("the notice says when others see you", async ({ page }) => {
   await open(page, "detail");
   await expect(page.getByText("6 found")).toBeVisible();
-  await sources(page).getByRole("button").filter({ hasText: "48 seeders" }).press("Enter");
+  await playButton(page, "48 seeders").press("Enter");
   await expect(notice(page).getByText(NOTICE)).toBeVisible();
   await expect(control(page, "Keep torrents off")).toBeFocused();
   await hasVisibleFocus(page);
@@ -207,6 +210,8 @@ test("tests a source by hand", async ({ page }) => {
   const torrent = sources(page).getByRole("listitem").filter({ hasText: "120 seeders" });
   const button = torrent.getByRole("button", { name: /^Test / });
   await expect(torrent.getByText("Not tested")).toBeVisible();
+  await expect(button).toBeHidden();
+  await torrent.getByRole("button", { name: /120 seeders/ }).press("Enter");
   await button.press("Enter");
   await control(page, "Use torrents").click();
   await expect(torrent.getByText("Testing")).toBeVisible();

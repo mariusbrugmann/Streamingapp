@@ -292,7 +292,9 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
     >
       <div ref={surface} className="surface" onDoubleClick={actions.fullscreen} />
       <header className="bar">
-        <button type="button" onClick={leave}>Back</button>
+        <button type="button" className="icon quiet" aria-label="Back" title="Back" onClick={leave}>
+          <Icon name="left" />
+        </button>
         <div>
           <h1>{title?.name}</h1>
           {title?.label && <p>{title.label}</p>}
@@ -308,7 +310,15 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
               </span>
             )}
             {player.torrent && <span className="dim">{activityName(player.torrent)}</span>}
-            <button type="button" onClick={() => setSourcesOpen(false)}>Close</button>
+            <button
+              type="button"
+              className="icon quiet"
+              aria-label="Close"
+              title="Close"
+              onClick={() => setSourcesOpen(false)}
+            >
+              <Icon name="close" />
+            </button>
           </div>
           <SourceList
             session={session}
@@ -338,6 +348,7 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
             name={paused ? "Play" : "Pause"}
             icon={paused ? "play" : "pause"}
             press={actions.pause}
+            main
           />
           <Button name="Ahead 10 seconds" icon="ahead" press={actions.ahead} />
           {next && <Button name="Next episode" icon="next" press={actions.next} />}
@@ -390,6 +401,7 @@ function Playing({ player, leave }: { player: PlayerSnapshot; leave: () => void 
             {session && (
               <button
                 type="button"
+                className="quiet"
                 aria-expanded={sourcesOpen}
                 onClick={() => setSourcesOpen(!sourcesOpen)}
               >
@@ -417,13 +429,21 @@ function useLength({ sessionId, durationMs }: PlayerSnapshot): number | null {
   return last.current.durationMs;
 }
 
-function Button({ name, icon, press }: {
+function Button({ name, icon, press, main }: {
   name: string;
   icon: Parameters<typeof Icon>[0]["name"];
   press: () => void;
+  /** Stands out from the others. */
+  main?: boolean;
 }) {
   return (
-    <button type="button" className="icon" aria-label={name} title={name} onClick={press}>
+    <button
+      type="button"
+      className={main ? "icon primary" : "icon quiet"}
+      aria-label={name}
+      title={name}
+      onClick={press}
+    >
       <Icon name={icon} />
     </button>
   );

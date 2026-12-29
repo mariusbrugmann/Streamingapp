@@ -47,6 +47,7 @@ async function main() {
     await app.step("tests the torrent", async () => {
       await page.getByRole("link", { name: "Home" }).click();
       await page.getByRole("link", { name: /^Chosen film/ }).first().click({ timeout: 10_000 });
+      await source(page).getByRole("button", { expanded: false }).click({ timeout: 10_000 });
       await button(page, "Test The torrent").click({ timeout: 10_000 });
       const asked = Date.now();
       await button(page.getByRole("dialog"), "Use torrents").click();

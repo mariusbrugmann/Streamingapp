@@ -231,6 +231,14 @@ const all = {
     about: "Titles to go on with", route: "/", saved: SAVED,
     rows: { page: "home", statuses: ["ready", "ready", "ready", "ready"] },
   },
+  "home-continue-odd": {
+    about: "A hostile name first, without a picture", route: "/",
+    saved: () => [{
+      ...SAVED()[0]!,
+      meta: { ...ODD, name: `${ODD.name} ${"Endless ".repeat(30)}`, poster: null },
+    }],
+    rows: { page: "home", statuses: ["ready", "ready", "ready", "ready"] },
+  },
   "home-offline": {
     about: "Offline, with titles to go on with", route: "/", saved: SAVED,
     plans: [failed, failed, failed, failed],

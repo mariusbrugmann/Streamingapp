@@ -9,10 +9,11 @@ export function Switch({ label, on, change, children }: {
 }) {
   const about = useId();
   return (
-    <div>
+    <div className="setting">
       <label className="toggle">
         <input
           type="checkbox"
+          className="switch"
           checked={on}
           aria-describedby={children ? about : undefined}
           onChange={(event) => change(event.target.checked)}

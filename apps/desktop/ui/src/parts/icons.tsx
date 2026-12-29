@@ -9,6 +9,12 @@ const PATHS = {
   muted: "M3 9v6h4l6 5V4L7 9zM16 9l2 2 2-2 1 1-2 2 2 2-1 1-2-2-2 2-1-1 2-2-2-2z",
   fullscreen: "M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z",
   window: "M8 4h2v6H4V8h4zM14 4h2v4h4v2h-6zM4 14h6v6H8v-4H4zM14 14h6v2h-4v4h-2z",
+  close: "M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z",
+  left: "M15.4 5 17 6.6 11.6 12l5.4 5.4-1.6 1.6-7-7z",
+  right: "M8.6 5 7 6.6l5.4 5.4L7 17.4 8.6 19l7-7z",
+  open: "M5 8.6 6.6 7l5.4 5.4L17.4 7 19 8.6l-7 7z",
+  more: "M4 10h4v4H4zM10 10h4v4h-4zM16 10h4v4h-4z",
+  sources: "M4 6h16v2H4zM4 11h16v2H4zM4 16h10v2H4z",
 };
 
 export function Icon({ name }: { name: keyof typeof PATHS }) {

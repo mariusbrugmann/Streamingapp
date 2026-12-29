@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Icon } from "./icons.tsx";
 
 export type Item = {
   key: string;
@@ -21,7 +22,8 @@ export type Group = {
 /** A button that shows its current value and opens a list of others. */
 export function Menu({ label, value, groups, foot = [], choose, onOpen }: {
   label: string;
-  value: string;
+  /** Missing for a menu of things to do, which then shows only a sign. */
+  value?: string;
   groups: Group[];
   /** Below the list, and always in sight. */
   foot?: Group[];
@@ -38,6 +40,7 @@ export function Menu({ label, value, groups, foot = [], choose, onOpen }: {
     if (!open) return;
     onOpen(true);
     (items().find((item) => item.ariaChecked === "true") ?? items()[0])?.focus();
+    list.current?.scrollIntoView({ block: "nearest" });
     const outside = (event: PointerEvent) => {
       const at = event.target as Node;
       if (!list.current?.contains(at) && !button.current?.contains(at)) setOpen(false);
@@ -92,6 +95,7 @@ export function Menu({ label, value, groups, foot = [], choose, onOpen }: {
           aria-checked={item.chosen}
           aria-disabled={item.off}
           tabIndex={-1}
+          data-item={item.key}
           onClick={(event) => {
             if (item.off) return;
             if (!item.stays) {
@@ -116,10 +120,14 @@ export function Menu({ label, value, groups, foot = [], choose, onOpen }: {
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`${label} ${value}`}
+        className={value === undefined ? "icon quiet" : "quiet"}
+        aria-label={value === undefined ? label : `${label} ${value}`}
+        title={value === undefined ? label : undefined}
         onClick={() => setOpen(!open)}
       >
-        <span className="dim">{label}</span> <span className="value">{value}</span>
+        {value === undefined ? <Icon name="more" /> : (
+          <><span className="dim">{label}</span> <span className="value">{value}</span></>
+        )}
       </button>
       {open && (
         <div role="menu" aria-label={label} ref={list} onKeyDown={move}>

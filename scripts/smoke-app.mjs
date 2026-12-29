@@ -26,13 +26,11 @@ const close = () => app.close();
 const look = (name) => app.look(name);
 const step = (...args) => app.step(...args);
 
-/** Video is colourful and moves; the bars above and below it are one plain colour. */
-function showsVideoAndControls(first, second) {
+/** Video is colourful and moves; the bar with the controls is one plain colour. */
+function showsVideoAndControls(first, second, bar) {
   const middle = (rows) => rows.slice(5, 13).flatMap((row) => row.slice(1, 19));
   expect(new Set(middle(first)).size).toBeGreaterThan(5);
   expect(middle(first)).not.toEqual(middle(second));
-  const bar = "262d39";
-  expect(first[0].filter((colour) => colour === bar).length).toBeGreaterThan(5);
   expect(first.slice(16).flat().filter((colour) => colour === bar).length).toBeGreaterThan(5);
 }
 
@@ -63,7 +61,7 @@ const home = (page) => page.getByRole("link", { name: "Home" }).click();
 const openFilm = async (page, name = /^Test film/) => {
   await home(page);
   await page.getByRole("link", { name }).first().click({ timeout: 10_000 });
-  await ready(button(page, /^(Play|Resume from)/)).toBeEnabled();
+  await ready(button(page, /^(Play$|Resume from)/)).toBeEnabled();
 };
 
 const searchFor = (page, text) =>
@@ -192,7 +190,11 @@ try {
     await wake(page);
     const first = look("playing");
     await wake(page);
-    showsVideoAndControls(first, look("playing-later"));
+    // It depends on the accent colour of the computer.
+    const bar = await page.locator("footer.bar").evaluate((part) =>
+      getComputedStyle(part).backgroundColor.match(/\d+/g)
+        .map((n) => Number(n).toString(16).padStart(2, "0")).join(""));
+    showsVideoAndControls(first, look("playing-later"), bar);
     await page.keyboard.press("Escape");
     await ready(button(page, "Fullscreen")).toBeVisible();
     await ready(page).toHaveURL(/#\/player$/);
@@ -464,7 +466,7 @@ try {
     look("sharing");
     await openFilm(page);
     await button(page, "In library").click();
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await picture(page);
     await ready.poll(() => addon.heard).toContain("player start film");
     await page.keyboard.press("k");
@@ -570,7 +572,7 @@ try {
     const before = await uploaded();
     const during = await uploaded();
     await page.keyboard.press("Escape");
-    await ready(button(page, /^(Play|Resume from)/)).toBeVisible();
+    await ready(button(page, /^(Play$|Resume from)/)).toBeVisible();
     // The page can test it once more, which takes a small part of it.
     const stopped = await uploaded();
     let after = stopped;
@@ -594,7 +596,7 @@ try {
   });
 
   await step("closes within 2 s during a torrent", async () => {
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await torrentPicture(page);
     await expect(dialog()).toHaveCount(0);
     await close();
@@ -605,7 +607,7 @@ try {
     page = await launch();
     await ready.poll(parts).toEqual([]);
     await openFilm(page, /^Shared film/);
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await torrentPicture(page);
     await expect(dialog()).toHaveCount(0);
     await page.keyboard.press("Escape");
@@ -618,7 +620,7 @@ try {
     await expect(sourceNamed(page, "Shared 720p")).toContainText("Slow, 1 person has it", { timeout: 20_000 });
     look("torrent-tested");
     const pressed = Date.now();
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await torrentPicture(page);
     console.log(`picture ${Date.now() - pressed} ms after Play`);
     await page.keyboard.press("Escape");
@@ -656,7 +658,7 @@ try {
     await ready(torrents.getByText("It works.", { exact: false })).toBeVisible();
     look("proxy");
     await openFilm(page, /^Shared film/);
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await torrentPicture(page);
     await moves(page, 10_000);
     const tracker = new URL(addon.torrent.tracker).host;
@@ -672,7 +674,7 @@ try {
     const { asked } = addon.torrent;
     const sent = await uploaded();
     await openFilm(page, /^Shared film/);
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await sleep(8000);
     await expect(page.locator("html.video")).toHaveCount(0);
     look("proxy-gone");
@@ -702,7 +704,7 @@ try {
     // Then the torrent comes first, although it is the slower one.
     await page.getByLabel("Usual quality").selectOption("720p");
     await openFilm(page, /^Film with both/);
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await torrentPicture(page);
     await playsFrom(page, "Shared 720p", 10_000);
     addon.torrent.stop();
@@ -713,6 +715,33 @@ try {
     console.log(`the link plays ${Date.now() - lost} ms later, at ${await position(page)} s`);
     expect(Math.abs((await position(page)) - 180)).toBeLessThan(15);
     look("torrent-to-link");
+    await close();
+  }, { goOn: true });
+
+  await step("follows the colours of Windows while it runs", async () => {
+    page = await launch();
+    await settingsPage(page);
+    const shown = () => page.evaluate(() => ({
+      accent: window.accentColour,
+      scheme: document.documentElement.style.colorScheme,
+      ground: document.documentElement.style.getPropertyValue("--ground"),
+    }));
+    const before = await shown();
+    console.log("colours", before);
+    expect(before.accent).toMatch(/^#[0-9a-f]{6}$/);
+    look("colours-before");
+    const script = join(import.meta.dirname, "app-colours.ps1");
+    const other = before.scheme === "dark" ? "light" : "dark";
+    try {
+      powershell("-File", script, other);
+      await ready.poll(async () => (await shown()).scheme).toBe(other);
+      expect((await shown()).ground).not.toBe(before.ground);
+      // The window heard of it as well, so it would also have told a new accent.
+      await ready.poll(() => readFileSync(trace, "utf8")).toMatch(/: accent #[0-9a-f]{6}/);
+      look("colours-after");
+    } finally {
+      powershell("-File", script, before.scheme);
+    }
     await close();
   }, { goOn: true });
 
@@ -737,7 +766,7 @@ try {
   await step("exports a profile and the log without private parts", async () => {
     page = await launch();
     await openFilm(page);
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await picture(page);
     await page.keyboard.press("Escape");
     await page.getByRole("link", { name: "Addons" }).click();

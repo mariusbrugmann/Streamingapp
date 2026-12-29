@@ -298,7 +298,7 @@ test("the bar stays as it is while another source opens", async ({ page }) => {
 test("a failed choice offers the next source", async ({ page }) => {
   await open(page, "detail");
   await expect(page.getByText("6 found")).toBeVisible();
-  await page.getByRole("button", { name: /^1080p.*1080p dead/ }).click();
+  await page.getByRole("button", { name: "Play 1080p dead" }).click();
   await expect(page.getByText("The source you chose did not play")).toBeVisible();
   await control(page, "Try the next one").click();
   await expect(control(page, "Pause")).toBeVisible();
@@ -355,6 +355,22 @@ test("controls are readable over white, black and moving video", async ({ page }
       await page.evaluate((color) => (document.documentElement.style.background = color), video);
       await accessible(page);
     }
+  }
+});
+
+test("the controls float clear of the edges", async ({ page }) => {
+  for (const size of SIZES) {
+    await page.setViewportSize(size);
+    await open(page, "player-paused");
+    await expect(control(page, "Play")).toBeVisible();
+    for (const bar of await page.locator(".bar").all()) {
+      const box = (await bar.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(10);
+      expect(box.y).toBeGreaterThanOrEqual(10);
+      expect(box.x + box.width).toBeLessThanOrEqual(size.width - 10);
+      expect(box.y + box.height).toBeLessThanOrEqual(size.height - 10);
+    }
+    await page.goto("about:blank");
   }
 });
 

@@ -6,13 +6,16 @@ const EMBED = "https://www.youtube-nocookie.com/embed/";
 test.beforeEach(({ page }) => page.route(`${EMBED}**`, (route) =>
   route.fulfill({ contentType: "text/html", body: "<title>Video</title><button>Play</button>" })));
 
+const sourceItem = (page: Page, text: string) =>
+  page.getByRole("list", { name: "Sources" }).getByRole("listitem").filter({ hasText: text });
+/** What starts it. */
 const source = (page: Page, text: string) =>
-  page.getByRole("list", { name: "Sources" }).getByRole("button").filter({ hasText: text });
+  sourceItem(page, text).getByRole("button", { name: /^(Play|Open) / });
 
 test("a web link names its site before it opens in the browser", async ({ page }) => {
   await open(page, "sources-links");
   const shop = source(page, "Shop");
-  await expect(shop).toContainText("Opens shop.example");
+  await expect(sourceItem(page, "Shop")).toContainText("Opens shop.example");
   await shop.click();
   const dialog = page.getByRole("dialog", { name: "Open a web page?" });
   await expect(dialog).toContainText("shop.example");

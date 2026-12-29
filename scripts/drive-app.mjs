@@ -148,7 +148,10 @@ export class Driver {
     const find = () => pages().find((p) => p.url().includes("tauri.localhost"));
     // Its address can still be on its way.
     await ready.poll(() => find() !== undefined, { message: "the app's page" }).toBe(true);
-    return find();
+    const page = find();
+    // Playwright would tell the page that Windows is light, whatever it is.
+    await page.emulateMedia({ colorScheme: null });
+    return page;
   }
 
   async close() {

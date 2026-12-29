@@ -122,9 +122,45 @@ test("remove moves the focus to the next title", async ({ page }) => {
 test("buttons below a small poster keep their words whole", async ({ page }) => {
   await page.setViewportSize(SIZES[0]!);
   await open(page, "home-continue");
-  const heights = await watching(page).getByRole("button").evaluateAll((all) =>
+  const heights = await watching(page).locator(".strip").getByRole("button").evaluateAll((all) =>
     all.map((button) => button.getBoundingClientRect().height));
   expect(Math.max(...heights)).toBeLessThan(40);
+});
+
+test("the last watched title opens Home, as wide as the page", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  for (const size of SIZES) {
+    await page.setViewportSize(size);
+    await open(page, "home-continue");
+    const band = page.locator(".band");
+    await expect(band.getByRole("link")).toContainText("Paper Lanterns");
+    await expect(band.getByRole("button", { name: "Resume Paper Lanterns" })).toBeInViewport({ ratio: 1 });
+    const box = (await band.boundingBox())!;
+    expect([box.x, box.width]).toEqual([0, await page.locator("main").evaluate((m) => m.clientWidth)]);
+    // Something of what follows is in sight as well.
+    expect(box.height).toBeLessThan(size.height * 0.6);
+  }
+});
+
+test("when the first title is removed, the next one takes its place", async ({ page }) => {
+  await open(page, "home-continue");
+  const band = page.locator(".band");
+  await band.getByRole("button", { name: /^Remove/ }).press("Enter");
+  await expect(band.getByRole("link")).toContainText("Nine Winters");
+  await expect(band.getByRole("link")).toBeFocused();
+  await hasVisibleFocus(page);
+});
+
+test("a very long name and a missing picture leave the band whole", async ({ page }) => {
+  await open(page, "home-continue-odd");
+  const band = page.locator(".band");
+  await expect(band).toBeVisible();
+  for (const size of SIZES) {
+    await page.setViewportSize(size);
+    await fits(page);
+    await expect(band.getByRole("button", { name: /^Resume/ })).toBeInViewport({ ratio: 1 });
+  }
+  await accessible(page);
 });
 
 test("arrow keys reach what to continue and the rows below", async ({ page }) => {
