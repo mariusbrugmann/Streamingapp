@@ -89,7 +89,7 @@ export function Detail({ kind, id, videoId }: {
       <div className="about">
         {meta?.background && (
           <img
-            className="backdrop"
+            className="artwork"
             src={meta.background}
             alt=""
             referrerPolicy="no-referrer"

@@ -1,9 +1,10 @@
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import type { AddonProgress, StreamItem, StreamSession } from "@app/client";
 import { facts, statusName } from "../format.ts";
 import { currentPlace, go, paths, replace } from "../router.ts";
 import { attempt, useApp, useClient } from "../state.ts";
 import { Choice } from "./Choice.tsx";
+import { Icon } from "./icons.tsx";
 import { FilterDialog } from "./FilterDialog.tsx";
 import { LinkDialog, type WebLink } from "./LinkDialog.tsx";
 import { InstallLink } from "./Notice.tsx";
@@ -101,7 +102,7 @@ export function SourceList({ session, name, play }: {
       <header>
         <h2>Sources</h2>
         <div className="actions">
-          <button type="button" onClick={() => setFiltering(true)}>Filters</button>
+          <button type="button" className="quiet" onClick={() => setFiltering(true)}>Filters</button>
           <CopyReport session={session} />
         </div>
         <Choice
@@ -118,15 +119,12 @@ export function SourceList({ session, name, play }: {
           onChange={setFrom}
         />
       </header>
-      <ul className="progress" aria-label="Addons asked">
-        {session.addons.map((addon) => (
-          <Progress
-            key={addon.installId}
-            addon={addon}
-            retry={() => ask(client.retryAddon(session.sessionId, addon.installId))}
-          />
-        ))}
-      </ul>
+      {session.addons.length > 0 && (
+        <Asked
+          session={session}
+          retry={(installId) => ask(client.retryAddon(session.sessionId, installId))}
+        />
+      )}
       <div className="status" role="status">
         {waiting > 0 ? (
           <button type="button" className="primary" onClick={showNew}>
@@ -229,14 +227,68 @@ function Status({ session, showHidden, editFilters, loadRest }: {
   return <span>No sources found.</span>;
 }
 
+const hasFailed = ({ status }: AddonProgress) => status === "error" || status === "timeout";
+const saidBy = (addon: AddonProgress) =>
+  addon.message || WORDS[addon.status] || `${addon.count} found`;
+
+/** What the addons answered, in one line that opens. */
+function Asked({ session: { addons, streams, phase }, retry }: {
+  session: StreamSession;
+  retry: (installId: string) => void;
+}) {
+  const id = useId();
+  const [chosen, setOpen] = useState<boolean | null>(null);
+  const waiting = addons.filter((addon) => addon.status === "waiting").length;
+  const failed = addons.filter(hasFailed);
+  // Opening by itself would move the sources below, so it only does so without any.
+  const open = chosen ?? (phase !== "fetching" && !streams.length && failed.length > 0);
+  const only = failed.length === 1 ? failed[0] : undefined;
+  let text = `${counted(addons.length)} asked`;
+  if (waiting) text = `Waiting for ${counted(waiting)}`;
+  if (failed.length > 1) text = `${failed.length} of ${counted(addons.length)} failed`;
+  if (only) text = `${only.name}: ${saidBy(only)}`;
+  return (
+    <div>
+      <div className="asked">
+        <button
+          type="button"
+          className={failed.length ? "quiet bad" : "quiet dim"}
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => setOpen(!open)}
+        >
+          <span title={text}>{text}</span>
+          <Icon name="open" />
+        </button>
+        {only && !open && (
+          <button
+            type="button"
+            aria-label={`Retry ${only.name}`}
+            onClick={() => retry(only.installId)}
+          >
+            Retry
+          </button>
+        )}
+      </div>
+      <ul className="progress" id={id} aria-label="Addons asked" hidden={!open}>
+        {addons.map((addon) => (
+          <Progress key={addon.installId} addon={addon} retry={() => retry(addon.installId)} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+const counted = (addons: number) => (addons === 1 ? "1 addon" : `${addons} addons`);
+
 const WORDS: Record<AddonProgress["status"], string> = {
   waiting: "Waiting", done: "", empty: "Nothing found", timeout: "Too slow", error: "Failed",
   skipped: "Not needed", unsupported: "Does not cover this title",
 };
 
 function Progress({ addon, retry }: { addon: AddonProgress; retry: () => void }) {
-  const failed = addon.status === "error" || addon.status === "timeout";
-  const text = addon.message || WORDS[addon.status] || `${addon.count} found`;
+  const failed = hasFailed(addon);
+  const text = saidBy(addon);
   return (
     <li className={failed ? "bad" : undefined}>
       <span className="addon">{addon.name}</span>
@@ -253,6 +305,7 @@ function Progress({ addon, retry }: { addon: AddonProgress; retry: () => void })
 
 const TONE: Partial<Record<StreamItem["status"], string>> = { fast: "good", dead: "bad" };
 
+/** One row: play it, or open it for everything the addon says about it. */
 function Source({ item, failure, picked, playing, test, choose }: {
   item: StreamItem;
   failure?: string;
@@ -261,21 +314,21 @@ function Source({ item, failure, picked, playing, test, choose }: {
   test: () => void;
   choose: () => void;
 }) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
   const testing = item.status === "testing";
+  const testable = item.kind === "direct" || item.kind === "torrent";
+  const name = item.name ?? "this source";
   // Facts and reasons can change while someone is about to click, so each has one line.
-  const about = (
+  const row = (
     <>
       <span className="facts">
         {facts(item).map((fact, n) => <span key={n}>{fact}</span>)}
+        {!facts(item).length && <span>{item.name ?? item.filename ?? "Nothing known"}</span>}
       </span>
-      {item.name && <span className="name">{item.name}</span>}
-      {item.description && <span className="text">{item.description}</span>}
-      {!item.description && item.filename && <span className="text">{item.filename}</span>}
       <span className="why dim">
         {failure && <span className="bad">Did not play: {failure}</span>}
-        {(item.kind === "direct" || item.kind === "torrent") && (
-          <span className={TONE[item.status]}>{statusName(item)}</span>
-        )}
+        {testable && <span className={TONE[item.status]}>{statusName(item)}</span>}
         {item.labelledCached && <span className="good">Ready at its host</span>}
         {[playing ? "Playing now" : picked && "Best pick",
           item.youtubeId && "Plays on YouTube",
@@ -287,27 +340,53 @@ function Source({ item, failure, picked, playing, test, choose }: {
       {item.unsupportedReason && <span className="bad">{item.unsupportedReason}</span>}
     </>
   );
+  const more = (
+    <>
+      {item.name && <p className="name">{item.name}</p>}
+      {item.description && <p className="text">{item.description}</p>}
+      {item.filename && item.filename !== item.name && <p className="text">{item.filename}</p>}
+      {failure && <p className="bad">Did not play: {failure}</p>}
+    </>
+  );
+  if (item.unsupportedReason) {
+    return <li className="source unplayable"><div className="row-text">{row}{more}</div></li>;
+  }
   return (
-    <li>
-      {item.unsupportedReason
-        ? <div className="source unplayable">{about}</div>
-        : (
-          <button type="button" className="source" data-focus={item.streamId} onClick={choose}>
-            {about}
+    <li className={playing ? "source now-playing" : "source"}>
+      <button
+        type="button"
+        className="icon quiet start"
+        data-focus={item.streamId}
+        aria-label={`${item.destination ? "Open" : "Play"} ${name}`}
+        title={item.destination ? "Open" : "Play"}
+        onClick={choose}
+      >
+        <Icon name="play" />
+      </button>
+      <button
+        type="button"
+        className="row-text quiet"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+      >
+        {row}
+        <Icon name="open" />
+      </button>
+      <div className="more" id={id} hidden={!open}>
+        {more}
+        {testable && (
+          <button
+            type="button"
+            aria-label={`Test ${name}`}
+            // Not `disabled`, which would lose the focus.
+            aria-disabled={testing}
+            onClick={() => !testing && test()}
+          >
+            Test
           </button>
         )}
-      {!item.unsupportedReason && (item.kind === "direct" || item.kind === "torrent") && (
-        <button
-          type="button"
-          className="test"
-          aria-label={`Test ${item.name ?? "this source"}`}
-          // Not `disabled`, which would lose the focus.
-          aria-disabled={testing}
-          onClick={() => !testing && test()}
-        >
-          Test
-        </button>
-      )}
+      </div>
     </li>
   );
 }
@@ -322,7 +401,7 @@ function CopyReport({ session }: { session: StreamSession }) {
     setTimeout(() => setCopied(false), 3000);
   };
   return (
-    <button type="button" className="copy" onClick={() => void copy()}>
+    <button type="button" className="quiet" onClick={() => void copy()}>
       {copied ? "Copied" : "Copy report"}
     </button>
   );

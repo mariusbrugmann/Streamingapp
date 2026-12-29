@@ -298,7 +298,7 @@ test("the bar stays as it is while another source opens", async ({ page }) => {
 test("a failed choice offers the next source", async ({ page }) => {
   await open(page, "detail");
   await expect(page.getByText("6 found")).toBeVisible();
-  await page.getByRole("button", { name: /^1080p.*1080p dead/ }).click();
+  await page.getByRole("button", { name: "Play 1080p dead" }).click();
   await expect(page.getByText("The source you chose did not play")).toBeVisible();
   await control(page, "Try the next one").click();
   await expect(control(page, "Pause")).toBeVisible();

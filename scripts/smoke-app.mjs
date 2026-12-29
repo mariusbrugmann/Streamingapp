@@ -63,7 +63,7 @@ const home = (page) => page.getByRole("link", { name: "Home" }).click();
 const openFilm = async (page, name = /^Test film/) => {
   await home(page);
   await page.getByRole("link", { name }).first().click({ timeout: 10_000 });
-  await ready(button(page, /^(Play|Resume from)/)).toBeEnabled();
+  await ready(button(page, /^(Play$|Resume from)/)).toBeEnabled();
 };
 
 const searchFor = (page, text) =>
@@ -464,7 +464,7 @@ try {
     look("sharing");
     await openFilm(page);
     await button(page, "In library").click();
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await picture(page);
     await ready.poll(() => addon.heard).toContain("player start film");
     await page.keyboard.press("k");
@@ -570,7 +570,7 @@ try {
     const before = await uploaded();
     const during = await uploaded();
     await page.keyboard.press("Escape");
-    await ready(button(page, /^(Play|Resume from)/)).toBeVisible();
+    await ready(button(page, /^(Play$|Resume from)/)).toBeVisible();
     // The page can test it once more, which takes a small part of it.
     const stopped = await uploaded();
     let after = stopped;
@@ -594,7 +594,7 @@ try {
   });
 
   await step("closes within 2 s during a torrent", async () => {
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await torrentPicture(page);
     await expect(dialog()).toHaveCount(0);
     await close();
@@ -605,7 +605,7 @@ try {
     page = await launch();
     await ready.poll(parts).toEqual([]);
     await openFilm(page, /^Shared film/);
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await torrentPicture(page);
     await expect(dialog()).toHaveCount(0);
     await page.keyboard.press("Escape");
@@ -618,7 +618,7 @@ try {
     await expect(sourceNamed(page, "Shared 720p")).toContainText("Slow, 1 person has it", { timeout: 20_000 });
     look("torrent-tested");
     const pressed = Date.now();
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await torrentPicture(page);
     console.log(`picture ${Date.now() - pressed} ms after Play`);
     await page.keyboard.press("Escape");
@@ -656,7 +656,7 @@ try {
     await ready(torrents.getByText("It works.", { exact: false })).toBeVisible();
     look("proxy");
     await openFilm(page, /^Shared film/);
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await torrentPicture(page);
     await moves(page, 10_000);
     const tracker = new URL(addon.torrent.tracker).host;
@@ -672,7 +672,7 @@ try {
     const { asked } = addon.torrent;
     const sent = await uploaded();
     await openFilm(page, /^Shared film/);
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await sleep(8000);
     await expect(page.locator("html.video")).toHaveCount(0);
     look("proxy-gone");
@@ -702,7 +702,7 @@ try {
     // Then the torrent comes first, although it is the slower one.
     await page.getByLabel("Usual quality").selectOption("720p");
     await openFilm(page, /^Film with both/);
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await torrentPicture(page);
     await playsFrom(page, "Shared 720p", 10_000);
     addon.torrent.stop();
@@ -737,7 +737,7 @@ try {
   await step("exports a profile and the log without private parts", async () => {
     page = await launch();
     await openFilm(page);
-    await button(page, /^(Play|Resume from)/).click();
+    await button(page, /^(Play$|Resume from)/).click();
     await picture(page);
     await page.keyboard.press("Escape");
     await page.getByRole("link", { name: "Addons" }).click();

@@ -88,6 +88,61 @@ test("what matters most about a source is never cut off", async ({ page }) => {
   }
 });
 
+test("a source opens for the rest, and plays with one click", async ({ page }) => {
+  await open(page, "detail");
+  await expect(page.getByText("6 found")).toBeVisible();
+  const first = sources(page).first();
+  const height = (await first.boundingBox())!.height;
+  expect(height).toBeLessThan(75);
+  const row = first.getByRole("button", { name: /HEVC/ });
+  await expect(row).toHaveAttribute("aria-expanded", "false");
+  await expect(first.getByText("WEB-DL")).toBeHidden();
+  await row.click();
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await expect(first.getByText("WEB-DL")).toBeVisible();
+  await expect(first.getByRole("button", { name: /^Test / })).toBeVisible();
+  await accessible(page);
+  await fits(page);
+  expect(await sent(page, "playStream")).toEqual([]);
+  await first.getByRole("button", { name: /^Play / }).click();
+  await expect(page).toHaveURL(/#\/player$/);
+  expect(await sent(page, "playStream")).toHaveLength(1);
+});
+
+test("one line says what the addons answered, and opens", async ({ page }) => {
+  const asked = page.getByRole("list", { name: "Addons asked" });
+  await open(page, "sources-finding");
+  await expect(asked).toBeHidden();
+  await page.getByRole("button", { name: "Waiting for 2 addons" }).click();
+  await expect(asked.getByRole("listitem")).toHaveCount(2);
+  await accessible(page);
+  // A failed one is named at once. With nothing else to see, all of them are.
+  await open(page, "sources-timeout");
+  await expect(page.getByRole("button", { name: /^Slow Links: The addon did not/ })).toBeVisible();
+  await expect(asked).toBeHidden();
+  await open(page, "sources-all-failed");
+  await expect(asked).toBeVisible();
+});
+
+test("a picture that cannot be loaded leaves no hole", async ({ page }) => {
+  await open(page, "detail");
+  const title = page.getByRole("heading", { level: 1 });
+  const art = page.locator(".artwork");
+  await expect(art).toBeVisible();
+  expect((await title.boundingBox())!.y).toBeGreaterThan(250);
+  await art.evaluate((image) => image.dispatchEvent(new Event("error")));
+  await expect(art).toBeHidden();
+  expect((await title.boundingBox())!.y).toBeLessThan(120);
+});
+
+test("Play is in sight below the picture", async ({ page }) => {
+  for (const size of SIZES) {
+    await page.setViewportSize(size);
+    await open(page, "detail-series");
+    await expect(control(page, "Play")).toBeInViewport({ ratio: 1 });
+  }
+});
+
 test("sources can be sorted, filtered and shown when hidden", async ({ page }) => {
   await open(page, "detail");
   await expect(sources(page)).toHaveCount(6);
@@ -126,7 +181,7 @@ test("details found by trying again bring the first episode and its sources", as
 test("copied diagnostics hold no link", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await open(page, "sources-timeout");
-  await expect(page.getByText("The addon did not reply in time.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /did not reply in time/ })).toBeVisible();
   await control(page, "Copy report").click();
   await expect(page.getByText("Copied")).toBeVisible();
   const text = await page.evaluate(() => navigator.clipboard.readText());

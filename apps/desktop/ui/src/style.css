@@ -234,19 +234,23 @@ main { flex: 1; min-height: 0; overflow: hidden auto; padding: 1.5rem; }
 
 main.title { padding: 0; overflow: hidden; }
 .detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(24rem, 38%); height: 100%; }
-.about { position: relative; isolation: isolate; overflow: hidden auto; padding: 2rem 1.5rem; }
+.about { overflow: hidden auto; padding: 1.8rem 1.5rem; }
 .about > * + * { margin-top: 1rem; }
-.about > p.text { max-width: 44rem; }
-.backdrop {
-  position: absolute;
-  inset: 0 0 auto;
-  z-index: -1;
-  width: 100%;
-  height: 24rem;
-  margin: 0;
+.about > p.text { max-width: 42rem; }
+.about h1 { position: relative; font-size: clamp(2rem, 3.4vw, 4rem); letter-spacing: -0.025em; }
+/* The name of the title begins where the picture has faded. */
+.artwork {
+  display: block;
+  width: calc(100% + 3rem);
+  height: 40vh;
+  margin: -1.8rem -1.5rem -2.4rem;
   object-fit: cover;
-  opacity: 0.16;
+  object-position: 50% 25%;
+  mask-image: linear-gradient(#000 45%, transparent);
 }
+.artwork[hidden] { display: none; }
+.artwork[hidden] + h1 { margin-top: 0; }
+.backdrop { position: absolute; inset: 0; width: 100%; object-fit: cover; opacity: 0.2; }
 .line, .facts, .why { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; }
 .play { display: grid; gap: 0.6rem; }
 .play .primary, .play button { min-width: 8rem; padding-block: 0.6rem; }
@@ -276,16 +280,29 @@ dt { flex: 0 0 5.5rem; color: var(--dim); }
   flex-direction: column;
   min-height: 0;
   padding: 1.2rem 1rem 0;
-  gap: 0.8rem;
+  gap: 0.5rem;
   background: var(--panel);
 }
-.sources header { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 1rem; }
-.sources header .actions { flex-wrap: nowrap; justify-content: end; margin-left: -4rem; }
-.sources header .actions button { font-size: 0.85rem; }
+.sources header { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem 1rem; }
+.sources header .actions { flex-wrap: nowrap; justify-content: end; gap: 0; margin: 0 -0.6rem 0 -4rem; }
+.sources header .actions button { padding-inline: 0.6rem; font-size: 0.9rem; }
 .sources .choice { min-width: 0; }
 .sources select { min-width: 0; flex: 1; }
-.progress { font-size: 0.9rem; flex: none; max-height: 9.6rem; overflow-y: auto; }
-.progress li { display: flex; align-items: center; gap: 0.8rem; height: 2.4rem; }
+.asked { display: flex; align-items: center; gap: 0.5rem; height: 2.2rem; margin-top: 0.3rem; }
+.asked .quiet {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  margin-left: -0.5rem;
+  padding-inline: 0.5rem;
+}
+.asked .quiet span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asked button:not(.quiet) { margin-left: auto; }
+.asked svg, .row-text svg { flex: none; width: 1.1rem; height: 1.1rem; fill: currentColor; }
+[aria-expanded="true"] > svg { rotate: 180deg; }
+.progress { font-size: 0.9rem; max-height: 9.6rem; overflow-y: auto; }
+.progress li { display: flex; align-items: center; gap: 0.8rem; height: 2.2rem; }
 .progress .addon, .progress .said {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -294,35 +311,48 @@ dt { flex: 0 0 5.5rem; color: var(--dim); }
 .progress .addon { flex: 0 1 9rem; }
 .progress .said { flex: 1; }
 .progress button { padding-block: 0.1rem; min-height: 1.8rem; }
-.sources .status { display: flex; align-items: center; gap: 0.8rem; flex: none; height: 3rem; }
+.sources .status { display: flex; align-items: center; gap: 0.8rem; flex: none; height: 2.4rem; }
 .sources .status span { line-height: 1.2; }
 .sources .list { overflow: hidden auto; margin: 0 -1rem; padding: 0.3rem 1rem 1rem; }
-.sources .list li { display: flex; gap: 0.4rem; }
-.sources .list li + li { margin-top: 0.4rem; }
-.sources .test { flex: none; }
-.sources .test[aria-disabled="true"] { color: var(--dim); cursor: default; }
 .source {
   display: grid;
-  gap: 0.25rem;
-  flex: 1;
-  min-width: 0;
-  padding: 0.7rem 0.9rem;
-  text-align: left;
-  border-radius: 0.35rem;
+  grid-template-columns: auto minmax(0, 1fr);
+  border-radius: 0.5rem;
   background: var(--ground);
 }
-.source .facts, .source .why { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.source .facts > * + *, .source .why > * + * { margin-left: 1rem; }
-.source .facts { font-weight: 650; }
-.source .text, .source .why, .source .name { font-size: 0.9rem; }
-.source .text, .source .name {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-  overflow: hidden;
+.source + .source { margin-top: 0.35rem; }
+.source.now-playing { box-shadow: inset 0 0 0 2px var(--accent); }
+.start { padding-inline: 0.8rem 0.6rem; border-radius: 0.5rem; }
+.start svg { width: 1.5rem; height: 1.5rem; }
+.start:hover { background: var(--accent); color: var(--on-accent); }
+.row-text {
+  position: relative;
+  display: grid;
+  gap: 0.1rem;
+  min-width: 0;
+  padding: 0.5rem 2.2rem 0.5rem 0.4rem;
+  border-radius: 0.5rem;
+  text-align: left;
 }
-.source.unplayable { border: 1px dashed var(--line); }
-.source.unplayable .facts { font-weight: 400; }
+.row-text > svg { position: absolute; right: 0.7rem; top: calc(50% - 0.55rem); color: var(--dim); }
+.source .facts, .source .why { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source .facts > * + *, .source .why > * + * { margin-left: 0.8rem; }
+.source .facts > :first-child { font-weight: 650; }
+.source .why, .source .bad { font-size: 0.9rem; }
+.source .more {
+  grid-column: 2;
+  display: grid;
+  gap: 0.4rem;
+  justify-items: start;
+  padding: 0.2rem 0.8rem 0.8rem 0.4rem;
+  font-size: 0.9rem;
+}
+.source .more[hidden] { display: none; }
+.source .more [aria-disabled="true"] { color: var(--dim); cursor: default; }
+.source .more [aria-label] { margin-top: 0.3rem; }
+.source.unplayable { grid-template-columns: minmax(0, 1fr); border: 1px dashed var(--line); background: none; }
+.source.unplayable .row-text { padding: 0.6rem 0.8rem; }
+.source.unplayable p { font-size: 0.9rem; }
 
 @media (prefers-reduced-motion: no-preference) {
   .scroller { scroll-behavior: smooth; }
@@ -400,7 +430,7 @@ dialog .foot [role="status"] { margin-right: auto; }
 main.player { padding: 0; overflow: hidden; }
 div.player { position: relative; height: 100%; background: var(--ground); }
 .video div.player { background: none; }
-.player .backdrop { height: 100%; z-index: 0; }
+.player .backdrop { height: 100%; }
 main.youtube { padding: 0; overflow: hidden; }
 .youtube > div { display: flex; flex-direction: column; height: 100%; }
 .youtube .actions { margin-left: auto; flex: none; }
