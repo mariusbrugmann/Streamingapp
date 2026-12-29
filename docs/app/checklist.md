@@ -6,7 +6,7 @@ The app starts empty. Use your own addons, for things you have the right to watc
 
 Mark each item pass or fail, with a note if something looked wrong or was hard to understand.
 
-New in version 0.2.0: 45 and 46. New in version 0.1.1. If you went through this list with version 0.1.0, these are enough:
+New in version 0.2.1: 47. New in version 0.2.0: 45 and 46. New in version 0.1.1. If you went through this list with version 0.1.0, these are enough:
 
 - [ ] 41. Version 0.1.0 offers version 0.1.1 under **Settings**, **Updates**. **Restart and install** starts the new version, with your addons, library and positions in place.
 - [ ] 42. Play an episode until its credits. A card offers the next one and counts down from 10. **Play now** starts it at once, and **Watch credits** lets this one run to its end. Pausing stops the countdown.
@@ -65,6 +65,7 @@ Search, tests and updates:
 - [ ] 40. Once there are two releases: the older one offers the newer, downloads it while a film plays, and installs only after **Restart and install**. Your place in the film is kept.
 - [ ] 45. In the settings of Windows, choose another accent colour, and then the other of light and dark, while the app is open. The app follows both at once. Everything stays easy to read, and a playing film always has dark controls.
 - [ ] 46. The logo, a play sign with another one behind it, is in the window and on the taskbar, without a background. It takes your accent colour, and changes together with the app. In the Start menu it stays teal.
+- [ ] 47. Version 0.2.0 offers version 0.2.1 under **Settings**, **Updates**, and **Restart and install** starts it, with your addons, library and positions in place.
 
 Comparing with Stremio (from the folder `start-compare`, on the same PC and connection):
 
