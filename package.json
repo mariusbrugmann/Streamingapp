@@ -8,9 +8,11 @@
     "apps/desktop/ui"
   ],
   "scripts": {
-    "typecheck": "npm run typecheck --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present && tsc -p website --noEmit",
     "test": "vitest run --dir scripts && npm test --workspaces --if-present",
     "test:ui": "npm run test:ui -w apps/desktop/ui",
+    "test:website": "playwright test -c website/playwright.config.ts",
+    "website": "node website/build.mjs",
     "build": "npm run build -w apps/desktop/ui",
     "installer": "cd apps/desktop/src-tauri && tauri build --config tauri.installer.json"
   },

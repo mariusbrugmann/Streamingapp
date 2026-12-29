@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { InstallDialog } from "./parts/InstallDialog.tsx";
+import { Logo } from "./parts/Logo.tsx";
 import { Menu } from "./parts/Menu.tsx";
 import { Notice } from "./parts/Notice.tsx";
 import { UpdateBar } from "./parts/UpdateBar.tsx";
@@ -55,6 +56,7 @@ export function App({ extra }: {
     <>
       {!WATCHING.includes(route.page) && (
         <header className="top">
+          <Logo />
           <nav aria-label="Main">
             <Link to="/" now={route.page === "home"}>Home</Link>
             <Link to="/discover" now={route.page === "discover"}>Discover</Link>

@@ -1,0 +1,106 @@
+/* The stage of the film is always 1920 by 1080, and made smaller as a whole. */
+
+@font-face {
+  font-family: "Familjen Grotesk";
+  src: url("/font/familjen-grotesk.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+.film { position: relative; aspect-ratio: 16 / 9; overflow: hidden; }
+.film-stage {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  transform-origin: 0 0;
+  background: var(--band);
+  color: var(--on-band);
+  font-family: "Familjen Grotesk", system-ui, sans-serif;
+  user-select: none;
+  pointer-events: none;
+}
+/* At the top it is as plain as the page above it. */
+.film-planes {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 78% 20%, color-mix(in srgb, var(--band), #fff 9%), transparent 60%);
+  mask: linear-gradient(transparent, #000 38%);
+}
+.film-planes i {
+  position: absolute;
+  top: -10%;
+  width: 420px;
+  height: 120%;
+  background: linear-gradient(color-mix(in srgb, var(--band), var(--away) 13%), color-mix(in srgb, var(--band), var(--away) 4%));
+}
+.film-planes i:nth-child(2) { width: 260px; background: color-mix(in srgb, var(--band), #fff 5%); }
+.film-planes i:nth-child(3) { width: 640px; }
+
+.film-window {
+  position: absolute;
+  width: 1280px;
+  height: 756px;
+  overflow: hidden;
+  transform-origin: 0 0;
+  background: var(--ground);
+  box-shadow: 0 30px 90px rgb(0 0 0 / 0.42), 0 0 0 1px rgb(255 255 255 / 0.14);
+}
+.film-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding-left: 13px;
+  background: var(--panel);
+  color: var(--text);
+  font: 400 13px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+.film-title svg { width: 17px; }
+.film-title .film-buttons { width: 138px; margin-left: auto; fill: none; stroke: var(--text); }
+.film .behind { fill: var(--mark-behind); }
+.film .front { fill: var(--mark); }
+.film-panes { position: relative; height: 720px; overflow: hidden; }
+.film-pane, .film-picture, .film-pane iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.film-pane { background: var(--ground); }
+.film-pane iframe { color-scheme: dark; }
+.film-picture svg { display: block; width: 100%; height: 100%; }
+.film-pointer {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 0;
+  width: 24px;
+  transform-origin: 0 0;
+  fill: #fff;
+  stroke: #111;
+  stroke-width: 1.2;
+  filter: drop-shadow(0 2px 3px rgb(0 0 0 / 0.5));
+}
+
+.film-slab {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, var(--band) 20%, color-mix(in srgb, var(--band), var(--away) 14%));
+}
+.film-captions p { position: absolute; margin: 0; font-weight: 600; line-height: 1.02; letter-spacing: -0.03em; }
+.film-captions span { display: block; white-space: nowrap; }
+.film-captions b { display: inline-block; overflow: hidden; margin: -0.1em 0.2em -0.16em -0.06em; padding: 0.1em 0.06em 0.16em; font-weight: inherit; }
+.film-captions i { display: inline-block; font-style: normal; }
+
+.film-end {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 56px;
+  font-size: 190px;
+  font-weight: 600;
+  letter-spacing: -0.045em;
+}
+.film-end svg { width: 250px; overflow: visible; }
+.film-end .front { fill: var(--on-band); }
+.film-end .behind { fill: color-mix(in srgb, var(--on-band), var(--band) 45%); }
+.film-end span { padding: 0 0.06em 0.12em 0; }

@@ -1,0 +1,173 @@
+import { existsSync } from "node:fs";
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+
+type Film = { seek: (t: number) => void; playing: boolean };
+
+/** Opens the page, and waits for the film. */
+async function open(page: Page) {
+  await page.goto("/");
+  await expect(page.locator("#film-button")).toBeVisible();
+}
+const app = (page: Page) => page.frameLocator("#app");
+const band = (page: Page) =>
+  page.evaluate(() => document.documentElement.style.getPropertyValue("--band"));
+
+async function accessible(page: Page) {
+  // The app has its own tests for this, and the film is not for screen readers.
+  const { violations } = await new AxeBuilder({ page }).exclude(".film").exclude("#app").analyze();
+  expect(violations.map(({ id, nodes }) => `${id}: ${nodes.map((n) => n.target).join(", ")}`)).toEqual([]);
+}
+
+test("loads without faults, without other sites, and stays at its top", async ({ page, baseURL }) => {
+  const faults: string[] = [];
+  page.on("pageerror", (error) => faults.push(error.message));
+  page.on("console", (message) => message.type() === "error" && faults.push(message.text()));
+  page.on("response", (answer) => answer.status() >= 400 && faults.push(answer.url()));
+  page.on("request", (request) => {
+    if (!request.url().startsWith(baseURL!) && !request.url().startsWith("data:")) faults.push(request.url());
+  });
+  await open(page);
+  await expect(app(page).getByText("Nothing is installed yet")).toBeAttached();
+  await page.waitForTimeout(1500);
+  expect(faults).toEqual([]);
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+});
+
+for (const colorScheme of ["dark", "light"] as const) {
+  test(`is accessible in ${colorScheme}, in every colour it offers`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await open(page);
+    for (const summary of await page.locator("summary").all()) await summary.click();
+    for (const colour of await page.getByRole("radio").all()) {
+      await colour.check();
+      await accessible(page);
+    }
+  });
+}
+
+test("fits every width", async ({ page }) => {
+  await open(page);
+  for (const width of [360, 414, 600, 832, 1024, 1440, 1920, 2560]) {
+    await page.setViewportSize({ width, height: 800 });
+    const over = await page.evaluate(() => {
+      const wide = document.documentElement.clientWidth;
+      // Those that reach outside are cut off there on purpose.
+      return [...document.querySelectorAll("main *, .opening nav *, .offer *, footer *")]
+        .filter((one) => !one.closest(".picture, .screen, pre, .hidden"))
+        .filter((one) => one.getBoundingClientRect().right > wide + 1)
+        .map((one) => `${one.tagName} ${one.textContent?.slice(0, 30)}`);
+    });
+    expect(over, `${width} pixels`).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+});
+
+test("a colour changes the page, the app and the film, also with the keyboard", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await open(page);
+  const before = await band(page);
+  await page.getByRole("radio", { name: "Teal" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("radio", { name: "Blue" })).toBeChecked();
+  const after = await band(page);
+  expect(after).not.toBe(before);
+  await expect.poll(() => page.frame({ url: /\/app\// })!.evaluate(() =>
+    document.documentElement.style.getPropertyValue("--band"))).toBe(after);
+  expect(await page.locator(".film-stage").evaluate((stage: HTMLElement) =>
+    stage.style.getPropertyValue("--band"))).toBe(after);
+  await page.getByRole("button", { name: "Light", exact: true }).press("Enter");
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
+  await expect(app(page).locator("html")).toHaveCSS("color-scheme", "light");
+});
+
+test("someone fills the empty app", async ({ page }) => {
+  await open(page);
+  await app(page).getByRole("button", { name: "Install an addon" }).click();
+  await app(page).getByRole("textbox", { name: /addon’s link/ }).fill("https://films.example/manifest.json");
+  await app(page).getByRole("button", { name: "Check", exact: true }).click();
+  await app(page).getByRole("button", { name: "Install", exact: true }).click();
+  await app(page).getByRole("button", { name: "Done" }).click();
+  await app(page).getByRole("link", { name: "Home", exact: true }).click();
+  await expect(app(page).getByRole("link", { name: /Paper Lanterns/ }).first()).toBeVisible();
+});
+
+test("the app goes on after a dead source", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "A film with a dead source" }).click();
+  await app(page).getByRole("button", { name: "Play", exact: true }).click();
+  await expect(app(page).getByRole("heading", { name: "Trying another source" })).toBeVisible();
+  await expect(app(page).getByRole("button", { name: "Pause" })).toBeAttached();
+});
+
+test("the simulation goes through every source and begins again", async ({ page }) => {
+  await open(page);
+  const fail = page.locator("#break");
+  const states = () => page.locator("#chain li").evaluateAll((all) =>
+    all.map((one) => (one as HTMLElement).dataset["state"]).join(" "));
+  expect(await states()).toBe("playing waiting waiting waiting");
+  for (const expected of ["failed playing waiting waiting", "failed failed playing waiting",
+    "failed failed failed playing", "failed failed failed failed"]) {
+    await fail.press("Enter");
+    await expect.poll(states).toBe(expected);
+  }
+  await expect(page.locator("#chain-says")).toContainText("Every source has failed");
+  await expect(fail).toHaveText("Start again");
+  await fail.press("Enter");
+  expect(await states()).toBe("playing waiting waiting waiting");
+});
+
+test("the film can be stopped, and waits for those who want no motion", async ({ page }) => {
+  await open(page);
+  const pointer = page.locator(".film-planes i").first();
+  const moves = async () => {
+    const before = await pointer.getAttribute("style");
+    await page.waitForTimeout(300);
+    return before !== await pointer.getAttribute("style");
+  };
+  expect(await moves()).toBe(true);
+  await page.getByRole("button", { name: "Pause the film" }).click();
+  expect(await moves()).toBe(false);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await open(page);
+  expect(await moves()).toBe(false);
+  await page.getByRole("button", { name: "Play the film" }).click();
+  expect(await moves()).toBe(true);
+});
+
+test("a second of the film always looks the same", async ({ page }) => {
+  await page.goto("/film.html?clean=1");
+  await page.waitForFunction(() => "film" in window);
+  const at = async (second: number) => {
+    await page.evaluate((t) => (window as unknown as { film: Film }).film.seek(t), second);
+    await page.waitForTimeout(100);
+    return page.screenshot();
+  };
+  const seconds = [5, 9, 13, 17.5, 21, 25];
+  const first = [];
+  for (const second of seconds) first.push(await at(second));
+  for (const [n, second] of [...seconds.entries()].reverse()) {
+    expect((await at(second)).equals(first[n]!), `second ${second}`).toBe(true);
+  }
+});
+
+test("its links lead somewhere", async ({ page }) => {
+  await open(page);
+  const links = await page.locator("a").evaluateAll((all) => all.map((a) => a.getAttribute("href")!));
+  for (const link of links) {
+    if (link.startsWith("#")) await expect(page.locator(link)).toBeAttached();
+    const file = /\/blob\/main\/(.+)$/.exec(link)?.[1];
+    if (file) expect(existsSync(new URL(`../../${file}`, import.meta.url)), file).toBe(true);
+  }
+});
+
+test.describe("without scripts", () => {
+  test.use({ javaScriptEnabled: false });
+  test("everything can still be read", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(page.locator(".film img")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "What it isn’t" }).last()).toBeVisible();
+    await expect(page.locator(".opening")).toHaveCSS("background-color", "rgb(3, 131, 135)");
+  });
+});

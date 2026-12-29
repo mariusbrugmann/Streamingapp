@@ -8,3 +8,4 @@ test-results/
 playwright-report/
 /notices.json
 /start-compare/
+/website/dist/

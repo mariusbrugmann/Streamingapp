@@ -33,6 +33,19 @@ const colours = (page: Page) => page.evaluate(() => {
     .map((name) => [name.slice(2), style.getPropertyValue(name)])) as Palette;
 });
 
+/** `logo.rs` expects the same of the window's icon. */
+test("the logo has two tones of the accent", async ({ page }) => {
+  await open(page, "home");
+  await expect(page.locator(".top .logo")).toBeVisible();
+  for (const [accent, mark, behind] of [
+    ["#0078d4", "#0078d4", "#7fbbe9"], ["#ffb900", "#ffb900", "#ffdc7f"],
+    ["#000000", "#4d4d4d", "#a6a6a6"],
+  ]) {
+    await setAccent(page, accent);
+    expect(await colours(page)).toMatchObject({ mark, "mark-behind": behind });
+  }
+});
+
 for (const colorScheme of ["dark", "light"] as const) {
   test(`every accent can be read in ${colorScheme} mode`, async ({ page }) => {
     await page.emulateMedia({ colorScheme });

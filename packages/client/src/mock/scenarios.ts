@@ -55,6 +55,8 @@ export type Scenario = {
   };
   /** The title's own text, when it matters. */
   title?: MetaPreview;
+  /** On the website: without ratings, which name a real site, and without warnings about addons. */
+  shown?: true;
   /** Trailers, and pages about the title. */
   more?: Pick<Meta, "trailers" | "links">;
   asked?: SourcePlan[];
@@ -85,6 +87,8 @@ export type Scenario = {
   rows?: { page: "home" | "search"; statuses: LoadStatus[] };
   sources?: { phase: StreamPhase; addons: AddonStatus[] };
   phase?: PlayerPhase;
+  /** The number of the film that plays then, instead of a series. */
+  film?: number;
 };
 
 const MOVIE = "/title/movie/m1";
@@ -181,6 +185,49 @@ const SUBTITLES: Track[] = [
     };
   })),
 ];
+
+const about = "Invented for this preview.";
+/** Every address becomes this one, so that the lists have something to show. */
+const SHOWN_ADDONS: AddonItem[] = [
+  addon("details", "Example Films", {
+    description: about, resources: ["catalog", "meta", "stream"], pinnedForMeta: true,
+  }),
+  addon("second", "Example Backup", { description: about, order: 2, tier: "backup" }),
+];
+const shownCatalogs = (installId: string, addonName = "Example Films") =>
+  CATALOGS.map((c) => ({ ...c, installId, addonName }));
+const SHOWN_ROWS: RowPlan[] = [
+  shown(1),
+  { afterMs: 400, items: titles(12, 12) },
+  { afterMs: 250, items: [5, 8, 2, 11, 14, 17, 20, 21].map(series) },
+  { afterMs: 600, items: [6, 0, 9, 15, 3, 23].map((n) => title(n, "landscape")) },
+];
+const SHOWN_SAVED = (): Saved[] => [
+  saved(title(1), { m1: left(2_592_000) }),
+  saved(series(8), { "e1-3": left(6_000_000), "e1-2": seen(), "e1-1": seen() }),
+  saved(title(5), { m5: left(4_000_000) }, false),
+  saved(title(3), { m3: left(1_200_000) }, false),
+  ...[0, 2, 4, 6, 9, 13, 17, 19, 22].map((n) => saved(title(n))),
+];
+/** Every name once. */
+const SHOWN_LISTS = { titles: titles(0, 24) };
+const SHOWN_SOURCES = (): SourcePlan[] => {
+  const from = (name: string, change: Partial<StreamItem>) =>
+    stream(name, { description: "English, with subtitles", ...change });
+  return [
+    { installId: "details", name: "Example Films", afterMs: 250, status: "done", streams: [
+      from("Paper Lanterns 1080p, dead link", { addonNames: ["Example Films"], status: "fast" }),
+      from("Paper Lanterns 1080p", { addonNames: ["Example Films"], status: "fast", videoCodec: "H.264" }),
+      from("Paper Lanterns 720p", { addonNames: ["Example Films"], status: "slow" }),
+    ] },
+    { installId: "second", name: "Example Backup", afterMs: 700, status: "done", streams: [
+      from("Paper Lanterns 2160p", {
+        addonNames: ["Example Backup"], hdr: "HDR10", reasons: ["4K", "Too heavy for this connection"],
+      }),
+      from("Paper Lanterns 480p", { addonNames: ["Example Backup"] }),
+    ] },
+  ];
+};
 
 const all = {
   "start-failed": {
@@ -677,6 +724,27 @@ const all = {
       addon("b", "Grown", { health: "changed", resources: ["stream", "subtitles"], order: 2 }),
       addon("c", "Undecided", { health: "needsConfiguration", configurable: true, order: 3 }),
     ],
+  },
+
+  // For the website. These use words that everyone can see, not those that try the layout.
+  demo: {
+    about: "The website: with addons", route: "/", shown: true, addons: SHOWN_ADDONS, lists: SHOWN_LISTS,
+    saved: SHOWN_SAVED, catalogs: shownCatalogs("details"),
+    plans: SHOWN_ROWS, asked: SHOWN_SOURCES(),
+  },
+  "demo-empty": {
+    about: "The website: as installed", route: "/", shown: true, addons: [], lists: SHOWN_LISTS,
+    // The first addon that is installed, whatever its address, supplies them.
+    catalogs: shownCatalogs("installed-1", "your addon"), plans: SHOWN_ROWS,
+    asked: SHOWN_SOURCES(),
+  },
+  "demo-title": {
+    about: "The website: a film whose best source is dead", route: MOVIE, shown: true, addons: SHOWN_ADDONS,
+    catalogs: shownCatalogs("details"), plans: SHOWN_ROWS, asked: SHOWN_SOURCES(),
+  },
+  "demo-playing": {
+    about: "The website: while it plays", route: "/player", phase: "playing", film: 1,
+    addons: SHOWN_ADDONS, catalogs: shownCatalogs("details"), plans: SHOWN_ROWS, asked: SHOWN_SOURCES(),
   },
 } satisfies Record<string, Scenario>;
 

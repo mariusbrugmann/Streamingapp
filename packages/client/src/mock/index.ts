@@ -17,6 +17,7 @@ const ALSO = "Also offered by another addon under a much longer name than usual"
 /** A start that worked. */
 const STARTED = { chosenMs: 200, loadSentMs: 210, openedMs: 450, firstFrameMs: 700, attempts: 1 };
 
+export { film } from "./art.ts";
 export { scenarios, type Scenario, type ScenarioName } from "./scenarios.ts";
 
 /** Hosts the install box treats specially; any other address works. */
@@ -310,7 +311,8 @@ export function mockTransport(name: ScenarioName): Transport {
 
   function preview(kind: string, id: string): MetaPreview {
     const number = Number(id.slice(1)) || 1;
-    return scenario.title ?? (kind === "series" ? series(number) : title(number));
+    const found = scenario.title ?? (kind === "series" ? series(number) : title(number));
+    return scenario.shown ? { ...found, imdbRating: null } : found;
   }
 
   /** Without details, only the name is known. */
@@ -673,7 +675,8 @@ export function mockTransport(name: ScenarioName): Transport {
 
   if (scenario.phase) seedPlayer();
   function seedPlayer() {
-    const { sessionId } = open("series", "s2", null);
+    const { sessionId } = scenario.film === undefined
+      ? open("series", "s2", null) : open("movie", `m${scenario.film}`, null);
     const failed = scenario.phase === "failed";
     const failure = { streamId: "gone", message: "The server replied with error 404." };
     player = {
@@ -742,7 +745,7 @@ export function mockTransport(name: ScenarioName): Transport {
     return {
       name: `${host[0]?.toUpperCase()}${host.slice(1)} Addon`, version: "2.0.1",
       description: "An addon that exists only here.", logo: null, displayUrl,
-      resources: ["catalog", "stream"], types: ["movie"], warnings: [...warnings, "p2p"],
+      resources: ["catalog", "stream"], types: ["movie"], warnings: scenario.shown ? warnings : [...warnings, "p2p"],
       needsConfiguration: url.href === installHosts.needsSettings,
       installedAs: known?.installId ?? null, slow: url.href === installHosts.slow,
     };

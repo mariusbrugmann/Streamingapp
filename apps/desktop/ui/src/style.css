@@ -57,11 +57,12 @@ input, textarea { background: var(--ground); border-color: var(--line); }
 .top {
   display: flex;
   align-items: center;
-  gap: 1.5rem;
-  padding: 0.6rem 1.5rem;
+  gap: clamp(1rem, 2vw, 1.5rem);
+  padding: 0.6rem clamp(1rem, 2vw, 1.5rem);
   background: var(--ground);
 }
-.top nav { display: flex; gap: 0.15rem; margin-left: -0.9rem; }
+.top .logo { flex: none; width: 1.5rem; height: 1.5rem; margin-right: -0.6rem; }
+.top nav { display: flex; gap: 0.15rem; }
 .top nav a {
   position: relative;
   padding: 0.35rem 0.9rem;
@@ -82,7 +83,7 @@ input, textarea { background: var(--ground); border-color: var(--line); }
 .top input {
   flex: 1;
   max-width: 28rem;
-  min-width: 8rem;
+  min-width: 7rem;
   margin-left: auto;
   padding-inline: 1rem;
   background: var(--panel);

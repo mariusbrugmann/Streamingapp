@@ -28,7 +28,7 @@ export function useRestoredPage(page: RefObject<HTMLElement | null>) {
     if (!spot) {
       main.scrollTop = 0;
       // Someone who is typing a search goes on typing.
-      if (!(document.activeElement instanceof HTMLInputElement)) main.focus();
+      if (!(document.activeElement instanceof HTMLInputElement)) main.focus({ preventScroll: true });
       return;
     }
     const put = () => {
