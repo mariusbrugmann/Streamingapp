@@ -626,6 +626,46 @@ try {
     await page.keyboard.press("Escape");
   });
 
+  // TEMPORARY: looks for the rare wrong place.
+  await close();
+  for (let round = 1; round <= Number(process.env.ROUNDS ?? 0); round++) {
+    const busy = [];
+    await step(`round ${round}`, async () => {
+      page = await launch();
+      await openFilm(page, /^Shared film/);
+      await expect(sourceNamed(page, "Shared 720p")).toContainText("Slow, 1 person has it", { timeout: 20_000 });
+      await button(page, /^(Play$|Resume from)/).click();
+      await torrentPicture(page);
+      await page.keyboard.press("Escape");
+      await openFilm(page, /^Film with both/);
+      await ready(sourceNamed(page, "Linked 1080p")).toContainText("Fast");
+      const again = page.getByRole("button", { name: /from the (beginning|start)|start over/i });
+      await ready(button(page, /^(Play$|Resume from)/)).toBeVisible();
+      if (await again.count()) await again.first().click();
+      else await button(page, /^(Play$|Resume from)/).click();
+      await picture(page);
+      await playsFrom(page, "Linked 1080p", 10_000);
+      if (round % 2 === 0) for (let n = 0; n < 6; n++) busy.push(spawn(process.execPath, ["-e", "for (;;);"]));
+      addon.takeLinkAway();
+      if (round % 4 === 3) await sleep(4500);
+      await seek(page, 150);
+      const lost = Date.now();
+      await playsFrom(page, "Shared 720p", 50_000);
+      await moves(page, 20_000);
+      const at = await position(page);
+      console.log(`ROUND ${round}: ${Date.now() - lost} ms, at ${at} s`);
+      if (Math.abs(at - 150) > 20) app.printTrace();
+      expect(Math.abs(at - 150)).toBeLessThan(20);
+      for (const one of busy) one.kill();
+      await page.keyboard.press("Escape");
+      addon.linkIsGone = false;
+      await close();
+    }, { goOn: true });
+    for (const one of busy) one.kill();
+    addon.linkIsGone = false;
+  }
+  page = await launch();
+
   await step("goes from a link that is gone to a torrent, at the same place", async () => {
     await openFilm(page, /^Film with both/);
     await ready(sourceNamed(page, "Linked 1080p")).toContainText("Fast");
