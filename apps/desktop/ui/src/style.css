@@ -62,10 +62,11 @@ input, textarea { background: var(--ground); border-color: var(--line); }
   background: var(--ground);
 }
 .top .logo { flex: none; width: 1.5rem; height: 1.5rem; margin-right: -0.6rem; }
-.top nav { display: flex; gap: 0.15rem; }
+/* Closer together in a small window, where a wide font and a long name have to fit too. */
+.top nav { --side: clamp(0.55rem, 1.2vw, 0.9rem); display: flex; gap: 0.15rem; }
 .top nav a {
   position: relative;
-  padding: 0.35rem 0.9rem;
+  padding: 0.35rem var(--side);
   border-radius: 0.4rem;
   color: var(--dim);
   text-decoration: none;
@@ -75,7 +76,7 @@ input, textarea { background: var(--ground); border-color: var(--line); }
 .top nav a[aria-current]::after {
   content: "";
   position: absolute;
-  inset: auto 0.9rem 0;
+  inset: auto var(--side) 0;
   height: 0.2rem;
   border-radius: 0.1rem;
   background: var(--accent);

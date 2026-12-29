@@ -91,12 +91,20 @@ test("a torrent says whom it has found", async ({ page }) => {
   await shows(page, { text: ["Opening the video", "Looking for peers"], action: "Cancel" });
   await accessible(page);
   await open(page, "torrents-on");
+  await expect(control(page, /^Play/)).toBeVisible();
+  // This stage is short. Speeds change every second, so only the first people are announced.
+  const said = await page.evaluateHandle(() => {
+    const all = new Set<string>();
+    new MutationObserver(() => {
+      if (document.body.textContent!.includes("3 peers, 1.2 MB/s")) all.add("shown");
+      for (const one of document.querySelectorAll('[role="status"]')) all.add(one.textContent!);
+    }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    return all;
+  });
   await control(page, /^Play/).click();
-  await expect(page.getByText("3 peers, 1.2 MB/s")).toBeVisible();
-  // Speeds change every second, so only the first people are announced.
-  const status = page.getByRole("status").filter({ hasText: "Opening the video" });
-  await expect(status).toContainText("Peers found");
-  await expect(status).not.toContainText("MB/s");
+  await expect.poll(() => said.evaluate((all) => [...all])).toEqual(
+    expect.arrayContaining(["shown", expect.stringMatching(/Opening the video.*Peers found/)]));
+  expect((await said.evaluate((all) => [...all])).join()).not.toContain("MB/s");
 });
 
 test("activity is shown with the sources", async ({ page }) => {

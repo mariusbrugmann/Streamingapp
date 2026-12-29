@@ -95,8 +95,19 @@ test("someone fills the empty app", async ({ page }) => {
 test("the app goes on after a dead source", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: "A film with a dead source" }).click();
-  await app(page).getByRole("button", { name: "Play", exact: true }).click();
-  await expect(app(page).getByRole("heading", { name: "Trying another source" })).toBeVisible();
+  const play = app(page).getByRole("button", { name: "Play", exact: true });
+  // It says so only for a moment, which a look now and then can miss.
+  const body = await app(page).locator("body").elementHandle();
+  await expect(play).toBeVisible();
+  const seen = await body!.evaluateHandle((inside) => {
+    const state = { done: false };
+    new MutationObserver(() => {
+      state.done ||= inside.textContent!.includes("Trying another source");
+    }).observe(inside, { subtree: true, childList: true, characterData: true });
+    return state;
+  });
+  await play.click();
+  await expect.poll(() => seen.evaluate((state) => state.done)).toBe(true);
   await expect(app(page).getByRole("button", { name: "Pause" })).toBeAttached();
 });
 
@@ -135,19 +146,58 @@ test("the film can be stopped, and waits for those who want no motion", async ({
   expect(await moves()).toBe(true);
 });
 
-test("a second of the film always looks the same", async ({ page }) => {
+/** Which share of the pixels clearly differs. */
+const difference = (page: Page, one: Buffer, other: Buffer) => page.evaluate(async (pictures) => {
+  const [a, b] = await Promise.all(pictures.map(async (picture) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${picture}`;
+    await image.decode();
+    const sheet = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+    sheet.drawImage(image, 0, 0);
+    return sheet.getImageData(0, 0, image.width, image.height).data;
+  })) as [Uint8ClampedArray, Uint8ClampedArray];
+  let count = 0;
+  for (let n = 0; n < a.length; n += 4) {
+    if ([0, 1, 2].some((part) => Math.abs(a[n + part]! - b[n + part]!) > 48)) count++;
+  }
+  return count / (a.length / 4);
+}, [one, other].map((picture) => picture.toString("base64")));
+
+test("a second of the film always looks the same", async ({ page }, info) => {
   await page.goto("/film.html?clean=1");
   await page.waitForFunction(() => "film" in window);
   const at = async (second: number) => {
     await page.evaluate((t) => (window as unknown as { film: Film }).film.seek(t), second);
+    // Everything the film sets, in the stage and in its windows.
+    const state = await page.evaluate(() => {
+      const stage = document.querySelector(".film-stage")!;
+      const windows = [...stage.querySelectorAll("iframe")].map((frame) => frame.contentDocument!);
+      return [stage, ...windows.map((one) => one.documentElement)].flatMap((root) => [
+        root.getAttribute("style"), root.textContent,
+        // What is hidden may still stand where it was last.
+        ...[...root.querySelectorAll("*")].map((one) => one.checkVisibility({ visibilityProperty: true })
+          && `${one.getAttribute("style") ?? ""}|${one.scrollTop}|${one.scrollLeft}`),
+        ...[...root.querySelectorAll("textarea")].map((one) => one.value),
+        ...[...root.querySelectorAll<SVGSVGElement>(".film-picture svg")].map((one) => one.getCurrentTime()),
+      ]);
+    });
     await page.waitForTimeout(100);
-    return page.screenshot();
+    return { state, picture: await page.screenshot() };
   };
   const seconds = [5, 9, 13, 17.5, 21, 25];
   const first = [];
   for (const second of seconds) first.push(await at(second));
   for (const [n, second] of [...seconds.entries()].reverse()) {
-    expect((await at(second)).equals(first[n]!), `second ${second}`).toBe(true);
+    const again = await at(second);
+    expect(again.state, `second ${second}`).toEqual(first[n]!.state);
+    // The browser may draw the edges of letters a little differently the second time.
+    const share = await difference(page, first[n]!.picture, again.picture);
+    if (share) {
+      info.annotations.push({ type: "difference", description: `second ${second}: ${share}` });
+      await info.attach(`${second}-first`, { body: first[n]!.picture, contentType: "image/png" });
+      await info.attach(`${second}-again`, { body: again.picture, contentType: "image/png" });
+    }
+    expect(share, `second ${second}`).toBeLessThan(0.001);
   }
 });
 
