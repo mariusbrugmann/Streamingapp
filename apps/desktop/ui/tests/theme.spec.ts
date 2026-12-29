@@ -48,6 +48,7 @@ for (const colorScheme of ["dark", "light"] as const) {
       }
       expect(contrast(now["on-accent"], now.accent), accent).toBeGreaterThanOrEqual(4.5);
       expect(contrast(now["on-accent"], now["accent-hover"]), accent).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(now["on-band"], now.band), accent).toBeGreaterThanOrEqual(4.5);
       expect(contrast(now.accent, now.ground), accent).toBeGreaterThanOrEqual(3);
     }
   });
@@ -69,6 +70,8 @@ test("the colours are those of AI Rewriter", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "light" });
   await expect.poll(() => colours(page)).toMatchObject({
     ground: "#f7f2ea", panel: "#ebe6de", text: "#1c1c22", "on-accent": "#14141a",
+    // Only the band can show this yellow as it is.
+    band: "#ffb900",
   });
 });
 

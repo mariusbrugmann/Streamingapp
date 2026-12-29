@@ -15,7 +15,7 @@ const READABLE = 4.5;
 
 export type Palette = Record<
   "ground" | "panel" | "raised" | "line" | "text" | "dim" | "accent" | "accent-hover"
-  | "on-accent" | "good" | "bad", string
+  | "on-accent" | "band" | "on-band" | "good" | "bad", string
 >;
 
 const parse = (hex: string): Rgb =>
@@ -80,6 +80,9 @@ export function palette(accentHex: string, dark: boolean): Palette {
 
   // First so that it can be seen, and then so that a label on it can be read.
   const visible = adjust(raw, step * 1.5, (c) => contrast(c, ground) >= 3);
+  // A large area is seen in any case, so there it stays as close to the real one as it can.
+  const band = adjust(raw, label(raw) === WHITE ? -0.01 : 0.01,
+    (c) => contrast(c, label(raw)) >= READABLE);
   const accent = adjust(visible, step, (c) => contrast(c, label(c)) >= READABLE);
   return {
     ground: hex(ground),
@@ -92,6 +95,8 @@ export function palette(accentHex: string, dark: boolean): Palette {
     "accent-hover": hex(
       withLightness(accent, lightness(accent) + (label(accent) === WHITE ? -0.05 : 0.05))),
     "on-accent": hex(label(accent)),
+    band: hex(band),
+    "on-band": hex(label(raw)),
     good: hex(readable(dark ? [110, 231, 160] : [16, 108, 50])),
     bad: hex(readable(dark ? [255, 138, 138] : [176, 28, 28])),
   };

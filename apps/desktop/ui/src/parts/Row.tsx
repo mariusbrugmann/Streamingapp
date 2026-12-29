@@ -2,6 +2,7 @@ import { useRef, type ReactNode } from "react";
 import type { CatalogRow, MetaPreview } from "@app/client";
 import { kindName } from "../format.ts";
 import { paths } from "../router.ts";
+import { Icon } from "./icons.tsx";
 import { Failure } from "./Notice.tsx";
 import { Posters } from "./Poster.tsx";
 
@@ -55,11 +56,21 @@ export function Strip({ id, name, label = name, note, items, link, about, childr
           {link}
           {items.length > 0 && (
             <>
-              <button type="button" aria-label={`Scroll ${name} left`} onClick={() => scroll(-1)}>
-                ‹
+              <button
+                type="button"
+                className="icon quiet"
+                aria-label={`Scroll ${name} left`}
+                onClick={() => scroll(-1)}
+              >
+                <Icon name="left" />
               </button>
-              <button type="button" aria-label={`Scroll ${name} right`} onClick={() => scroll(1)}>
-                ›
+              <button
+                type="button"
+                className="icon quiet"
+                aria-label={`Scroll ${name} right`}
+                onClick={() => scroll(1)}
+              >
+                <Icon name="right" />
               </button>
             </>
           )}

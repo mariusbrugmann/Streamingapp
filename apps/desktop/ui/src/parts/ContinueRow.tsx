@@ -2,17 +2,18 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { WatchItem } from "@app/client";
 import { go } from "../router.ts";
 import { attempt, openTitle, useApp, useClient } from "../state.ts";
+import { Icon } from "./icons.tsx";
 import { Poster } from "./Poster.tsx";
 import { WatchBar, WatchNote } from "./Watch.tsx";
 
 const keyOf = ({ meta }: WatchItem) => `${meta.kind}/${meta.id}`;
 
-/** Videos to go on with. They are saved on this computer, so no addon is needed to list them. */
+/** Videos to go on with, the last one large. They are saved on this computer, so no addon is needed to list them. */
 export function ContinueRow() {
   const client = useClient();
   const items = useApp((s) => s.continueWatching);
   const [active, setActive] = useState<string | null>(null);
-  const list = useRef<HTMLUListElement>(null);
+  const section = useRef<HTMLElement>(null);
   /** The title that is being removed, and the one to go to after that. */
   const removing = useRef<{ gone: string; next: string | null } | null>(null);
 
@@ -21,7 +22,7 @@ export function ContinueRow() {
     if (!gone || items.some((item) => keyOf(item) === gone)) return;
     removing.current = null;
     const index = items.findIndex((item) => keyOf(item) === next);
-    const link = list.current?.children[index]?.querySelector<HTMLElement>("a");
+    const link = section.current?.querySelectorAll<HTMLElement>("a.poster")[index];
     (link ?? document.querySelector("main"))?.focus();
   }, [items]);
 
@@ -40,46 +41,69 @@ export function ContinueRow() {
     if (!(await attempt(client.removeFromContinue(kind, id)))) removing.current = null;
   };
 
+  const [last, ...others] = items as [WatchItem, ...WatchItem[]];
+  const parts = (item: WatchItem, index: number) => {
+    const { meta, label, watch } = item;
+    const key = keyOf(item);
+    const tabIndex = key === reachable ? 0 : -1;
+    const verb = watch?.positionMs ? "Resume" : "Play";
+    return (
+      <>
+        <Poster item={meta} focusId={`continue/${key}`} reachable={key === reachable}>
+          {label && <span className="episode-name dim">{label}</span>}
+          <WatchNote watch={watch} />
+        </Poster>
+        <WatchBar watch={watch} />
+        <div className="actions">
+          <button
+            type="button"
+            className="resume"
+            tabIndex={tabIndex}
+            data-focus={`resume/${key}`}
+            aria-label={`${verb} ${meta.name}`}
+            onClick={() => void resume(item)}
+          >
+            <Icon name="play" /> {verb}
+          </button>
+          <button
+            type="button"
+            className="icon quiet"
+            tabIndex={tabIndex}
+            title="Remove from Continue watching"
+            aria-label={`Remove ${meta.name} from Continue watching`}
+            onClick={() => void remove(item, index)}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+      </>
+    );
+  };
+
   return (
-    <section className="row" aria-label="Continue watching">
-      <header><h2>Continue watching</h2></header>
-      <div className="scroller" data-strip="continue">
-        <ul className="strip" data-posters="continue" ref={list}>
-          {items.map((item, index) => {
-            const { meta, label, watch } = item;
-            const key = keyOf(item);
-            const tabIndex = key === reachable ? 0 : -1;
-            return (
-              <li key={key} className={meta.posterShape} onFocus={() => setActive(key)}>
-                <Poster item={meta} focusId={`continue/${key}`} reachable={key === reachable}>
-                  {label && <span className="episode-name dim">{label}</span>}
-                  <WatchNote watch={watch} />
-                </Poster>
-                <WatchBar watch={watch} />
-                <div className="actions">
-                  <button
-                    type="button"
-                    tabIndex={tabIndex}
-                    data-focus={`resume/${key}`}
-                    aria-label={`${watch?.positionMs ? "Resume" : "Play"} ${meta.name}`}
-                    onClick={() => void resume(item)}
-                  >
-                    {watch?.positionMs ? "Resume" : "Play"}
-                  </button>
-                  <button
-                    type="button"
-                    tabIndex={tabIndex}
-                    aria-label={`Remove ${meta.name} from Continue watching`}
-                    onClick={() => void remove(item, index)}
-                  >
-                    Remove
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+    // The arrow keys go from the large one to the others.
+    <section className="continue" aria-label="Continue watching" data-posters="continue" ref={section}>
+      <div className="band" onFocus={() => setActive(keyOf(last))}>
+        {parts(last, 0)}
       </div>
+      {others.length > 0 && (
+        <div className="row">
+          <header><h2>Continue watching</h2></header>
+          <div className="scroller" data-strip="continue">
+            <ul className="strip">
+              {others.map((item, index) => (
+                <li
+                  key={keyOf(item)}
+                  className={item.meta.posterShape}
+                  onFocus={() => setActive(keyOf(item))}
+                >
+                  {parts(item, index + 1)}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

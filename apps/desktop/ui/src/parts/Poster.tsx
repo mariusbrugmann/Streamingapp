@@ -65,8 +65,10 @@ export function Poster({ item, focusId, reachable, onFocus, children }: {
       <span className="art">
         <Picture key={addresses.join(" ")} addresses={addresses} name={item.name} />
       </span>
-      <span className="name">{item.name}</span>
-      {children ?? (item.releaseInfo && <span className="dim">{item.releaseInfo}</span>)}
+      <span className="words">
+        <span className="name">{item.name}</span>
+        {children ?? (item.releaseInfo && <span className="dim">{item.releaseInfo}</span>)}
+      </span>
     </a>
   );
 }
